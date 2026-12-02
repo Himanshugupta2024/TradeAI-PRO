@@ -13,42 +13,66 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from db.ohlcv_cache import (
+    connect_sqlite,
+    ensure_sqlite_table,
+    run_sqlite_for_table,
+    sqlite_session,
+)
 
 log = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = "trading.db"
 
+_SHADOW_INIT_LOCK = threading.Lock()
+_SHADOW_INITIALIZED_PATHS: dict[str, tuple[int, int, int]] = {}
+_SHADOW_SINGLETON_LOCK = threading.Lock()
+
+_SHADOW_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS shadow_signals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        v1_direction TEXT,
+        v1_confidence REAL,
+        v2_direction TEXT,
+        v2_calibrated_win_prob REAL,
+        v2_raw_score REAL,
+        trend_regime TEXT,
+        volatility_regime TEXT,
+        anomaly_tier TEXT,
+        is_vetoed INTEGER DEFAULT 0,
+        actual_outcome INTEGER DEFAULT NULL,
+        resolved_at TEXT DEFAULT NULL
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_shadow_symbol ON shadow_signals(symbol);",
+    "CREATE INDEX IF NOT EXISTS idx_shadow_time ON shadow_signals(timestamp);",
+)
+
+
+def _ensure_shadow_db(db_path: str = DEFAULT_DB_PATH, verify_table: bool = True) -> None:
+    ensure_sqlite_table(
+        db_path,
+        "shadow_signals",
+        _SHADOW_DDL,
+        initialized_paths=_SHADOW_INITIALIZED_PATHS,
+        lock=_SHADOW_INIT_LOCK,
+        verify_table=verify_table,
+    )
+
 
 def init_shadow_db(db_path: str = DEFAULT_DB_PATH) -> None:
     """Initialize the shadow_signals table in SQLite if not present."""
     try:
-        with sqlite3.connect(db_path) as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS shadow_signals (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp TEXT NOT NULL,
-                    symbol TEXT NOT NULL,
-                    v1_direction TEXT,
-                    v1_confidence REAL,
-                    v2_direction TEXT,
-                    v2_calibrated_win_prob REAL,
-                    v2_raw_score REAL,
-                    trend_regime TEXT,
-                    volatility_regime TEXT,
-                    anomaly_tier TEXT,
-                    is_vetoed INTEGER DEFAULT 0,
-                    actual_outcome INTEGER DEFAULT NULL,
-                    resolved_at TEXT DEFAULT NULL
-                );
-            """)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_shadow_symbol ON shadow_signals(symbol);")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_shadow_time ON shadow_signals(timestamp);")
-            conn.commit()
+        _ensure_shadow_db(db_path, verify_table=True)
     except Exception as exc:
         log.warning("[ShadowEvaluator] Failed to initialize DB table: %s", exc)
 
@@ -59,36 +83,28 @@ class ShadowEvaluator:
     def __init__(self, db_path: str = DEFAULT_DB_PATH, conn: sqlite3.Connection | None = None):
         self.db_path = db_path
         self._conn = conn
+        self._conn_lock = threading.Lock()
         if self._conn is None and db_path == ":memory:":
-            self._conn = sqlite3.connect(":memory:")
+            self._conn = connect_sqlite(":memory:", timeout=30.0, row_factory=None, check_same_thread=False)
 
         if self._conn is not None:
-            self._init_conn(self._conn)
+            with self._conn_lock:
+                self._init_conn(self._conn)
         else:
             init_shadow_db(db_path)
 
     def _init_conn(self, conn: sqlite3.Connection) -> None:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS shadow_signals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                symbol TEXT NOT NULL,
-                v1_direction TEXT,
-                v1_confidence REAL,
-                v2_direction TEXT,
-                v2_calibrated_win_prob REAL,
-                v2_raw_score REAL,
-                trend_regime TEXT,
-                volatility_regime TEXT,
-                anomaly_tier TEXT,
-                is_vetoed INTEGER DEFAULT 0,
-                actual_outcome INTEGER DEFAULT NULL,
-                resolved_at TEXT DEFAULT NULL
-            );
-        """)
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_shadow_symbol ON shadow_signals(symbol);")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_shadow_time ON shadow_signals(timestamp);")
+        for stmt in _SHADOW_DDL:
+            conn.execute(stmt)
         conn.commit()
+
+    def _run_file_op(self, op_fn: Any) -> Any:
+        return run_sqlite_for_table(
+            self.db_path,
+            ensure_fn=lambda verify: _ensure_shadow_db(self.db_path, verify_table=verify),
+            op_fn=op_fn,
+            initialized_paths=_SHADOW_INITIALIZED_PATHS,
+        )
 
     def record_shadow_signal(
         self,
@@ -121,15 +137,19 @@ class ShadowEvaluator:
         )
         try:
             if self._conn is not None:
-                cursor = self._conn.cursor()
-                cursor.execute(query, params)
-                self._conn.commit()
-                return cursor.lastrowid or 0
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute(query, params)
-                conn.commit()
-                return cursor.lastrowid or 0
+                with self._conn_lock:
+                    cursor = self._conn.cursor()
+                    cursor.execute(query, params)
+                    self._conn.commit()
+                    return cursor.lastrowid or 0
+
+            def _insert() -> int:
+                with sqlite_session(self.db_path, immediate=True, row_factory=None) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(query, params)
+                    return cursor.lastrowid or 0
+
+            return self._run_file_op(_insert)
         except Exception as exc:
             log.debug("[ShadowEvaluator] Record signal failed: %s", exc)
             return 0
@@ -146,12 +166,16 @@ class ShadowEvaluator:
         """
         try:
             if self._conn is not None:
-                self._conn.execute(query, (outcome, now, signal_id))
-                self._conn.commit()
+                with self._conn_lock:
+                    self._conn.execute(query, (outcome, now, signal_id))
+                    self._conn.commit()
                 return
-            with sqlite3.connect(self.db_path) as conn:
-                conn.execute(query, (outcome, now, signal_id))
-                conn.commit()
+
+            def _update() -> None:
+                with sqlite_session(self.db_path, immediate=True, row_factory=None) as conn:
+                    conn.execute(query, (outcome, now, signal_id))
+
+            self._run_file_op(_update)
         except Exception as exc:
             log.debug("[ShadowEvaluator] Resolve outcome failed: %s", exc)
 
@@ -159,10 +183,14 @@ class ShadowEvaluator:
         """Compute parallel comparison metrics between V1 and V2."""
         try:
             if self._conn is not None:
-                conn = self._conn
-                return self._compute_metrics_from_conn(conn)
-            with sqlite3.connect(self.db_path) as conn:
-                return self._compute_metrics_from_conn(conn)
+                with self._conn_lock:
+                    return self._compute_metrics_from_conn(self._conn)
+
+            def _read() -> dict[str, Any]:
+                with sqlite_session(self.db_path, immediate=False, row_factory=None) as conn:
+                    return self._compute_metrics_from_conn(conn)
+
+            return self._run_file_op(_read)
         except Exception as exc:
             log.debug("[ShadowEvaluator] Metric summary failed: %s", exc)
             return {"error": str(exc)}
@@ -222,5 +250,7 @@ _SHADOW_EVALUATOR: ShadowEvaluator | None = None
 def get_shadow_evaluator() -> ShadowEvaluator:
     global _SHADOW_EVALUATOR
     if _SHADOW_EVALUATOR is None:
-        _SHADOW_EVALUATOR = ShadowEvaluator()
+        with _SHADOW_SINGLETON_LOCK:
+            if _SHADOW_EVALUATOR is None:
+                _SHADOW_EVALUATOR = ShadowEvaluator()
     return _SHADOW_EVALUATOR

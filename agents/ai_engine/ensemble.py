@@ -42,9 +42,10 @@ Usage:
 
 from __future__ import annotations
 
-import logging
 import collections
+import logging
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Deque
 
@@ -52,6 +53,12 @@ import numpy as np
 import pandas as pd
 
 from config import settings
+from db.ohlcv_cache import (
+    connect_sqlite,
+    ensure_sqlite_table,
+    run_sqlite_for_table,
+    sqlite_session,
+)
 
 log = logging.getLogger(__name__)
 
@@ -71,10 +78,54 @@ _MIN_ACTIVE_WEIGHT = 0.10
 _MAX_ACTIVE_WEIGHT = 0.60
 _MAX_WEIGHT_STEP = 0.20
 
-import threading
 _ENSEMBLE_PRED_CACHE: dict[str, dict] = {}
 _ENSEMBLE_CACHE_LOCK = threading.Lock()
 _ENSEMBLE_CACHE_MAX_ENTRIES = 200
+
+_MODEL_PERF_INIT_LOCK = threading.Lock()
+_MODEL_PERF_INITIALIZED_PATHS: dict[str, tuple[int, int, int]] = {}
+_MODEL_PERF_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS model_performance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        model_name TEXT NOT NULL,
+        predicted TEXT NOT NULL,
+        actual TEXT NOT NULL,
+        symbol TEXT,
+        timestamp TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_model_perf_model_ts
+    ON model_performance(model_name, timestamp)
+    """,
+)
+
+
+def _db_path() -> Path:
+    try:
+        from db.connection import get_sqlite_path
+        return Path(get_sqlite_path())
+    except Exception:
+        return Path("trading.db")
+
+
+def _connect_sqlite(*, row_factory: object = sqlite3.Row) -> sqlite3.Connection:
+    """Open a WAL/busy-timeout configured SQLite connection for model_performance."""
+    return connect_sqlite(_db_path(), timeout=30.0, row_factory=row_factory)
+
+
+def _ensure_model_performance_table(verify_table: bool = True) -> None:
+    ensure_sqlite_table(
+        _db_path(),
+        "model_performance",
+        _MODEL_PERF_DDL,
+        initialized_paths=_MODEL_PERF_INITIALIZED_PATHS,
+        lock=_MODEL_PERF_INIT_LOCK,
+        verify_table=verify_table,
+        connect_fn=_connect_sqlite,
+    )
+
 
 # ── Dynamic Weight Tracker ─────────────────────────────────────────────────────
 
@@ -121,12 +172,18 @@ class _ModelPerformanceTracker:
             log.debug("SQLAlchemy model performance history restore failed, falling back: %s", e)
 
         try:
-            import sqlite3
-            conn = sqlite3.connect(str(_db_path()))
-            c = conn.cursor()
-            rows = c.execute(
-                "SELECT model_name, predicted, actual FROM model_performance ORDER BY id DESC LIMIT 200"
-            ).fetchall()
+            def _load_rows() -> list[sqlite3.Row]:
+                with sqlite_session(_db_path(), connect_fn=_connect_sqlite) as conn:
+                    return conn.execute(
+                        "SELECT model_name, predicted, actual FROM model_performance ORDER BY id DESC LIMIT 200"
+                    ).fetchall()
+
+            rows = run_sqlite_for_table(
+                _db_path(),
+                ensure_fn=_ensure_model_performance_table,
+                op_fn=_load_rows,
+                initialized_paths=_MODEL_PERF_INITIALIZED_PATHS,
+            )
             if rows:
                 for r in reversed(rows):
                     m_name, pred, act = str(r[0]), str(r[1]), str(r[2])
@@ -229,37 +286,6 @@ def _guardrailed_normalize_weights(
     return out
 
 
-def _db_path() -> Path:
-    try:
-        from db.connection import get_sqlite_path
-        return Path(get_sqlite_path())
-    except Exception:
-        return Path("trading.db")
-
-
-def _ensure_model_performance_table() -> None:
-    with sqlite3.connect(str(_db_path())) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS model_performance (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                model_name TEXT NOT NULL,
-                predicted TEXT NOT NULL,
-                actual TEXT NOT NULL,
-                symbol TEXT,
-                timestamp TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_model_perf_model_ts
-            ON model_performance(model_name, timestamp)
-            """
-        )
-        conn.commit()
-
-
 def _persist_prediction_outcome(model_name: str, predicted_direction: str, actual_direction: str, symbol: str | None = None) -> None:
     try:
         from db.connection import SessionLocal
@@ -277,15 +303,22 @@ def _persist_prediction_outcome(model_name: str, predicted_direction: str, actua
         log.debug("[Ensemble] SQLAlchemy model_performance persist failed, falling back: %s", exc)
 
     try:
-        with sqlite3.connect(str(_db_path())) as conn:
-            conn.execute(
-                """
-                INSERT INTO model_performance(model_name, predicted, actual)
-                VALUES (?, ?, ?)
-                """,
-                (model_name, predicted_direction, actual_direction),
-            )
-            conn.commit()
+        def _insert() -> None:
+            with sqlite_session(_db_path(), immediate=True, connect_fn=_connect_sqlite) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO model_performance(model_name, predicted, actual)
+                    VALUES (?, ?, ?)
+                    """,
+                    (model_name, predicted_direction, actual_direction),
+                )
+
+        run_sqlite_for_table(
+            _db_path(),
+            ensure_fn=_ensure_model_performance_table,
+            op_fn=_insert,
+            initialized_paths=_MODEL_PERF_INITIALIZED_PATHS,
+        )
     except Exception as exc:
         log.debug("[Ensemble] SQLite model_performance persist failed: %s", exc)
 
@@ -314,18 +347,24 @@ def _warm_start_tracker() -> None:
     except Exception as exc:
         log.debug("[Ensemble] SQLAlchemy model_performance warm start failed, falling back: %s", exc)
 
-    _ensure_model_performance_table()
     try:
-        with sqlite3.connect(str(_db_path())) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT model_name, predicted, actual
-                FROM model_performance
-                ORDER BY id DESC
-                LIMIT 400
-                """
-            ).fetchall()
+        def _load_rows() -> list[sqlite3.Row]:
+            with sqlite_session(_db_path(), connect_fn=_connect_sqlite) as conn:
+                return conn.execute(
+                    """
+                    SELECT model_name, predicted, actual
+                    FROM model_performance
+                    ORDER BY id DESC
+                    LIMIT 400
+                    """
+                ).fetchall()
+
+        rows = run_sqlite_for_table(
+            _db_path(),
+            ensure_fn=_ensure_model_performance_table,
+            op_fn=_load_rows,
+            initialized_paths=_MODEL_PERF_INITIALIZED_PATHS,
+        )
 
         for row in reversed(rows):
             model_name = str(row["model_name"])
