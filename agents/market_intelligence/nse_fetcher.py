@@ -411,6 +411,18 @@ def _normalise_df(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _resolve_live_tick_symbol(display_name: str) -> str:
+    """Resolve display name or ticker to the exchange symbol matching its OHLCV ticker."""
+    raw = (display_name or "").strip()
+    upper = raw.upper()
+    mapped = NSE_SYMBOLS.get(raw) or NSE_SYMBOLS.get(upper)
+    if not mapped and upper == "TATAMOTORS.NS":
+        mapped = NSE_SYMBOLS.get(_YF_TO_DISPLAY.get(upper, ""))
+    if mapped and not mapped.startswith("^"):
+        return mapped.replace(".NS", "").replace(".BO", "").strip()
+    return upper.replace(".NS", "").replace(".BO", "").strip()
+
+
 def _get_live_market_tick(
     display_name: str,
     prev_close: Optional[float] = None,
@@ -428,7 +440,7 @@ def _get_live_market_tick(
         validate_live_tick,
     )
 
-    clean = display_name.replace(".NS", "").replace(".BO", "").strip()
+    clean = _resolve_live_tick_symbol(display_name)
     feed_url = os.environ.get("FEED_SERVICE_URL", "").strip()
     if feed_url:
         try:
@@ -498,10 +510,12 @@ def fetch_ohlcv(display_name: str, period: str = "5d", interval: str = "5m") -> 
     """
     ensure_ohlcv_cache_table()
 
-    ticker = NSE_SYMBOLS.get(display_name)
+    canonical_name = display_name if display_name in NSE_SYMBOLS else (display_name or "").strip().upper()
+    ticker = NSE_SYMBOLS.get(canonical_name)
     if not ticker:
         logger.warning(f"Unknown symbol: {display_name}")
         return None
+    display_name = canonical_name
 
     # Each symbol gets its own cache key (ticker + period + interval)
     cache_key = f"{ticker}_{period}_{interval}"
@@ -516,7 +530,7 @@ def fetch_ohlcv(display_name: str, period: str = "5d", interval: str = "5m") -> 
                 is_simulated_snapshot,
                 validate_live_tick,
             )
-            clean_name = display_name.replace(".NS", "").replace(".BO", "").strip()
+            clean_name = _resolve_live_tick_symbol(display_name)
             snap = fetch_feed_snapshot_sync([clean_name], timeout=2.0)
             if snap and isinstance(snap, dict) and not is_simulated_snapshot(snap):
                 bars_dict = snap.get("bars", {})
@@ -878,7 +892,14 @@ def validate_nse_symbol(symbol: str) -> dict | None:
         dict with {price, currency, exchange} if valid, None otherwise.
     """
     try:
-        t = yf.Ticker(symbol)
+        upper = (symbol or "").strip().upper()
+        if upper in NSE_SYMBOLS:
+            resolved = NSE_SYMBOLS[upper]
+        elif upper == "TATAMOTORS.NS":
+            resolved = NSE_SYMBOLS.get("TATAMOTORS", "TMCV.NS")
+        else:
+            resolved = symbol
+        t = yf.Ticker(resolved)
         info = t.fast_info
         price = getattr(info, 'last_price', None)
         if price is None or price <= 0:
@@ -898,16 +919,39 @@ def fetch_arbitrary_symbol(ticker_or_name: str, period: str = "5d", interval: st
     Fetch OHLCV for any yFinance ticker. If the input matches a known
     display name in NSE_SYMBOLS, use that; otherwise treat as raw yf ticker.
     """
+    raw_in = (ticker_or_name or "").strip()
+    upper_in = raw_in.upper()
+
     # Check if it's a known display name
-    if ticker_or_name in NSE_SYMBOLS:
-        return fetch_ohlcv(ticker_or_name, period=period, interval=interval)
+    if raw_in in NSE_SYMBOLS:
+        return fetch_ohlcv(raw_in, period=period, interval=interval)
+    if upper_in in NSE_SYMBOLS:
+        return fetch_ohlcv(upper_in, period=period, interval=interval)
 
-    # Check if it's a known ticker
-    if ticker_or_name in _YF_TO_DISPLAY:
-        return fetch_ohlcv(_YF_TO_DISPLAY[ticker_or_name], period=period, interval=interval)
+    # Redirect known canonical / delisted tickers back to their NSE_SYMBOLS entry,
+    # while letting distinct demerged sibling tickers (e.g. TMPV.NS) fetch directly.
+    if upper_in == "TATAMOTORS.NS" or (
+        upper_in in _YF_TO_DISPLAY and NSE_SYMBOLS.get(_YF_TO_DISPLAY[upper_in]) == upper_in
+    ):
+        return fetch_ohlcv(_YF_TO_DISPLAY[upper_in], period=period, interval=interval)
 
-    # Try as raw yFinance ticker (e.g. "AAPL", "GOOGL", "TSLA")
-    ticker = ticker_or_name.upper().strip()
+    # Try as raw yFinance ticker (e.g. "AAPL", "GOOGL", "TSLA", or alias like "TMPV")
+    ticker = upper_in
+    alias_nse_bases: set[str] = set()
+    try:
+        from config.symbol_aliases import SYMBOL_ALIASES
+        if ticker in SYMBOL_ALIASES and SYMBOL_ALIASES[ticker]:
+            ticker = SYMBOL_ALIASES[ticker][0].upper()
+        for vals in SYMBOL_ALIASES.values():
+            for v in vals:
+                vu = v.upper()
+                if vu.endswith(".NS"):
+                    alias_nse_bases.add(vu[:-3])
+    except Exception:
+        pass
+    if ticker in alias_nse_bases and not ticker.endswith((".NS", ".BO")):
+        ticker = f"{ticker}.NS"
+
     cache_key = f"arb_{ticker}_{period}_{interval}"
 
     if _is_cache_valid(cache_key):
@@ -922,7 +966,7 @@ def fetch_arbitrary_symbol(ticker_or_name: str, period: str = "5d", interval: st
             auto_adjust=True,
             prepost=False,
         )
-        if raw.empty:
+        if raw.empty and not ticker.endswith((".NS", ".BO")) and not ticker.startswith("^"):
             # Try with .NS suffix for NSE stocks
             nse_ticker = f"{ticker}.NS"
             logger.info(f"Retrying with NSE suffix: {nse_ticker}")

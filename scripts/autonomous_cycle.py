@@ -22,6 +22,7 @@ import asyncio
 import gc
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -55,7 +56,8 @@ from agents.execution.session_guard import (
 )
 from agents.execution.autonomous_daemon import get_autonomous_daemon
 from agents.execution.paper_trading import PaperTradingEngine, PaperTrade
-from agents.market_intelligence.nse_fetcher import fetch_ohlcv
+from agents.market_intelligence.nse_fetcher import NSE_SYMBOLS, fetch_ohlcv
+from db.ohlcv_cache import ensure_ohlcv_cache_table
 from agents.data_ingestion.binance_fetcher import fetch_historical
 from agents.feature_engine.indicators import calculate_indicators
 from agents.feature_engine.regime_detector import detect_regime
@@ -175,6 +177,58 @@ def resolve_universe(universe_arg: str, max_symbols: int = 35) -> list[str]:
         symbols = crypto_syms + other_syms
 
     return symbols[:max_symbols]
+
+
+def _resolve_nse_yfinance_ticker(sym: str) -> str:
+    """Resolve display symbol (e.g. TATAMOTORS) to its canonical yfinance ticker (e.g. TMCV.NS)."""
+    return settings.NSE_TICKER_MAP.get(sym) or NSE_SYMBOLS.get(sym) or sym
+
+
+def _warm_corporate_event_cache(sym: str) -> None:
+    """Pre-warm corporate_events cache using mapped ticker so renamed/demerged names avoid 404."""
+    if "/" in sym:
+        return
+    mapped = _resolve_nse_yfinance_ticker(sym)
+    if not mapped or not mapped.endswith(".NS") or mapped == f"{sym}.NS":
+        return
+    try:
+        from agents.data_ingestion import corporate_events
+
+        if corporate_events.get_cached_days_to_next_event(sym) is not None:
+            return
+        days = corporate_events.get_symbol_days_to_next_event(mapped)
+        mapped_clean = mapped[:-3].strip().upper()
+        cache_map = getattr(corporate_events, "_event_days_cache", None)
+        if isinstance(cache_map, dict):
+            entry = cache_map.get(mapped_clean)
+            if isinstance(entry, dict):
+                cache_map[sym.strip().upper()] = dict(entry)
+            else:
+                cache_map[sym.strip().upper()] = {"days": days, "ts": time.time(), "ttl": 3600}
+    except Exception:
+        pass
+
+
+def _extract_candle_dt(df: pd.DataFrame, is_crypto: bool) -> Optional[datetime]:
+    """Extract the latest bar timestamp as a timezone-aware datetime."""
+    try:
+        if df is None or df.empty:
+            return None
+        c_ts = df["timestamp"].iloc[-1] if "timestamp" in df.columns and len(df["timestamp"]) > 0 else df.index[-1]
+        c_bar_dt = None
+        if isinstance(c_ts, str):
+            c_bar_dt = datetime.fromisoformat(c_ts.replace("Z", "+00:00"))
+        elif hasattr(c_ts, "to_pydatetime"):
+            c_bar_dt = c_ts.to_pydatetime()
+        elif isinstance(c_ts, datetime):
+            c_bar_dt = c_ts
+        if c_bar_dt is None:
+            return None
+        if c_bar_dt.tzinfo is None:
+            c_bar_dt = c_bar_dt.replace(tzinfo=timezone.utc if is_crypto else _IST)
+        return c_bar_dt
+    except Exception:
+        return None
 
 
 def _record_skipped_candidate(
@@ -439,6 +493,11 @@ async def run_single_autonomous_cycle(
         max_bar_dt: datetime | None = None
 
         # 5. Data Ingestion, Freshness Verification & Feature Computation (bounded concurrency)
+        try:
+            await asyncio.to_thread(ensure_ohlcv_cache_table)
+        except Exception as cache_exc:
+            logger.warning("[AutonomousWorker] OHLCV cache pre-init skipped (non-fatal): %s", cache_exc)
+
         sem = asyncio.Semaphore(4)
         last_hb_ts = time.monotonic()
 
@@ -514,6 +573,9 @@ async def run_single_autonomous_cycle(
                     except Exception:
                         prev_close_val = None
 
+                    if not is_crypto:
+                        _warm_corporate_event_cache(sym)
+
                     df, regime, sig_df = await asyncio.to_thread(_compute_symbol_signals, sym, df, htf_df)
 
                     now_mono = time.monotonic()
@@ -545,7 +607,7 @@ async def run_single_autonomous_cycle(
             if status == "insufficient":
                 continue
             if status == "error":
-                logger.debug("[Scan] Error scanning %s: %s", sym, res["error"])
+                logger.warning("[Scan] Error scanning %s: %s", sym, res["error"])
                 summary["errors"].append({"symbol": sym, "error": res["error"]})
                 continue
             if status == "freshness_skip":
@@ -587,22 +649,12 @@ async def run_single_autonomous_cycle(
 
             summary["symbols_scanned"] += 1
 
-            try:
-                c_ts = df["timestamp"].iloc[-1] if "timestamp" in df.columns and len(df["timestamp"]) > 0 else df.index[-1]
-                c_bar_dt = None
-                if isinstance(c_ts, str):
-                    c_bar_dt = datetime.fromisoformat(c_ts.replace("Z", "+00:00"))
-                elif hasattr(c_ts, "to_pydatetime"):
-                    c_bar_dt = c_ts.to_pydatetime()
-                elif isinstance(c_ts, datetime):
-                    c_bar_dt = c_ts
-                if c_bar_dt is not None:
-                    if c_bar_dt.tzinfo is None:
-                        c_bar_dt = c_bar_dt.replace(tzinfo=_IST)
-                    if max_bar_dt is None or c_bar_dt > max_bar_dt:
-                        max_bar_dt = c_bar_dt
-            except Exception:
-                pass
+            is_crypto_sym = bool(res.get("is_crypto"))
+            c_bar_dt = _extract_candle_dt(df, is_crypto_sym)
+            if c_bar_dt is not None:
+                c_bar_utc = c_bar_dt.astimezone(timezone.utc)
+                if max_bar_dt is None or c_bar_utc > max_bar_dt.astimezone(timezone.utc):
+                    max_bar_dt = c_bar_dt
 
             regimes[sym] = regime.value
             last = df.iloc[-1]
@@ -613,7 +665,7 @@ async def run_single_autonomous_cycle(
             change_pct_val = None
             if prev_close_val and prev_close_val > 0 and close_price > 0:
                 pct_raw = ((close_price - prev_close_val) / prev_close_val) * 100.0
-                if res.get("is_crypto") or abs(pct_raw) <= 20.0:
+                if is_crypto_sym or abs(pct_raw) <= 20.0:
                     change_pct_val = round(pct_raw, 2)
 
             price_entry = {
@@ -640,7 +692,7 @@ async def run_single_autonomous_cycle(
             if sig_df is not None and not sig_df.empty:
                 sig_last = sig_df.iloc[-1]
                 sig_action = str(sig_last.get("signal", "HOLD")).upper()
-                c_time = last.get("timestamp", now_iso)
+                c_time = c_bar_dt.isoformat() if c_bar_dt is not None else now_iso
                 try:
                     ev_days = int(sig_last.get("days_to_next_event", 99) or 99)
                 except (TypeError, ValueError):
@@ -648,18 +700,39 @@ async def run_single_autonomous_cycle(
                 if ev_days == 99 and "/" not in sym:
                     try:
                         from agents.data_ingestion.corporate_events import get_symbol_days_to_next_event
-                        ev_days = get_symbol_days_to_next_event(sym)
+                        ev_days = get_symbol_days_to_next_event(_resolve_nse_yfinance_ticker(sym))
                     except Exception:
                         ev_days = 99
 
                 ctx_warn = sig_last.get("context_warning")
                 if sig_action in ("LONG", "SHORT", "BUY", "SELL"):
                     norm_dir = "LONG" if sig_action in ("LONG", "BUY") else "SHORT"
-                    quant_score = float(sig_last.get("quant_score", sig_last.get("confidence", 65.0)))
-                    ai_conf = float(sig_last.get("confidence", 65.0))
-                    entry_pr = float(sig_last.get("close", close_price))
-                    sl_pr = float(sig_last.get("stop_loss", 0.0))
-                    tp_pr = float(sig_last.get("target", 0.0))
+                    raw_qs = sig_last.get("quality_score")
+                    if raw_qs is None or pd.isna(raw_qs):
+                        raw_qs = sig_last.get("quant_score")
+                    if raw_qs is None or pd.isna(raw_qs):
+                        raw_qs = sig_last.get("confidence", 65.0)
+                    quant_score = float(raw_qs)
+
+                    raw_conf = sig_last.get("confidence", 65.0)
+                    ai_conf = float(raw_conf) if raw_conf is not None and pd.notna(raw_conf) else 65.0
+
+                    raw_entry = sig_last.get("close", close_price)
+                    entry_pr = float(raw_entry) if raw_entry is not None and pd.notna(raw_entry) else close_price
+
+                    raw_sl = sig_last.get("stop_loss")
+                    sl_pr = (
+                        float(raw_sl)
+                        if raw_sl is not None and pd.notna(raw_sl) and math.isfinite(float(raw_sl))
+                        else 0.0
+                    )
+
+                    raw_tp = sig_last.get("target")
+                    tp_pr = (
+                        float(raw_tp)
+                        if raw_tp is not None and pd.notna(raw_tp) and math.isfinite(float(raw_tp))
+                        else 0.0
+                    )
                     strategy_name = str(sig_last.get("signal_type", "AUTONOMOUS_V1"))
 
                     risk = abs(entry_pr - sl_pr)
@@ -1007,13 +1080,23 @@ async def run_single_autonomous_cycle(
                         continue
 
                     eff_min_qs, eff_min_conf = daemon._get_regime_thresholds(cand["regime"])
-                    if cand["quant_score"] > 0 and cand["quant_score"] < eff_min_qs:
+                    if cand["quant_score"] < eff_min_qs:
+                        qs_reason = f"BELOW_MIN_QS ({cand['quant_score']:.1f} < {eff_min_qs:.1f})"
+                        logger.info(
+                            "[Risk] SKIPPED %s %s: %s (conf=%.1f%%, R:R=%.2f, regime=%s)",
+                            direction,
+                            sym,
+                            qs_reason,
+                            cand["confidence"],
+                            cand["risk_reward"],
+                            cand["regime"],
+                        )
                         _record_skipped_candidate(
                             cand,
                             sig_prefix="lowqs",
                             run_id=run_id,
                             today_str=today_str,
-                            reason=f"BELOW_MIN_QS ({cand['quant_score']:.1f} < {eff_min_qs:.1f})",
+                            reason=qs_reason,
                             posture=posture,
                             daemon=daemon,
                             engine_inst=engine_inst,
@@ -1022,12 +1105,22 @@ async def run_single_autonomous_cycle(
                         continue
 
                     if cand["confidence"] < eff_min_conf:
+                        conf_reason = f"BELOW_MIN_CONF ({cand['confidence']:.1f} < {eff_min_conf:.1f})"
+                        logger.info(
+                            "[Risk] SKIPPED %s %s: %s (QS=%.1f, R:R=%.2f, regime=%s)",
+                            direction,
+                            sym,
+                            conf_reason,
+                            cand["quant_score"],
+                            cand["risk_reward"],
+                            cand["regime"],
+                        )
                         _record_skipped_candidate(
                             cand,
                             sig_prefix="lowconf",
                             run_id=run_id,
                             today_str=today_str,
-                            reason=f"BELOW_MIN_CONF ({cand['confidence']:.1f} < {eff_min_conf:.1f})",
+                            reason=conf_reason,
                             posture=posture,
                             daemon=daemon,
                             engine_inst=engine_inst,
@@ -1038,7 +1131,15 @@ async def run_single_autonomous_cycle(
                     # Minimum R:R check (>= 1.5)
                     if cand["risk_reward"] < 1.5:
                         rr_reason = f"RR_{cand['risk_reward']:.2f}_BELOW_MIN_1.5"
-                        logger.debug("[Risk] %s %s. Skipping.", sym, rr_reason)
+                        logger.info(
+                            "[Risk] SKIPPED %s %s: %s (QS=%.1f, conf=%.1f%%, regime=%s)",
+                            direction,
+                            sym,
+                            rr_reason,
+                            cand["quant_score"],
+                            cand["confidence"],
+                            cand["regime"],
+                        )
                         _record_skipped_candidate(
                             cand,
                             sig_prefix="lowrr",
@@ -1056,6 +1157,14 @@ async def run_single_autonomous_cycle(
                     if (direction == "LONG" and not (cand["stop_loss"] < cand["entry"] < cand["target"])) or \
                        (direction == "SHORT" and not (cand["target"] < cand["entry"] < cand["stop_loss"])):
                         geom_reason = f"INVALID_GEOMETRY (SL {cand['stop_loss']} Entry {cand['entry']} TP {cand['target']})"
+                        logger.warning(
+                            "[Risk] SKIPPED %s %s: %s (QS=%.1f, conf=%.1f%%)",
+                            direction,
+                            sym,
+                            geom_reason,
+                            cand["quant_score"],
+                            cand["confidence"],
+                        )
                         _record_skipped_candidate(
                             cand,
                             sig_prefix="badgeom",
@@ -1103,12 +1212,16 @@ async def run_single_autonomous_cycle(
                             overflow.append(cand)
 
                 for cand in overflow:
+                    slot_reason = (
+                        f"MAX_POSITIONS_SLOT_RANKED (open {open_count}/{daemon.max_positions}, selected top {remaining_slots})"
+                    )
+                    logger.info("[Risk] SKIPPED %s %s: %s", cand["direction"], cand["symbol"], slot_reason)
                     _record_skipped_candidate(
                         cand,
                         sig_prefix="slotrank",
                         run_id=run_id,
                         today_str=today_str,
-                        reason=f"MAX_POSITIONS_SLOT_RANKED (open {open_count}/{daemon.max_positions}, selected top {remaining_slots})",
+                        reason=slot_reason,
                         posture=posture,
                         daemon=daemon,
                         engine_inst=engine_inst,
@@ -1295,6 +1408,11 @@ async def run_single_autonomous_cycle(
         try:
             from db import intraday_store
             scan_duration_ms = int(elapsed * 1000)
+            source_last_candle_utc = (
+                max_bar_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                if max_bar_dt is not None
+                else None
+            )
             await asyncio.to_thread(
                 intraday_store.save_scan,
                 candidate_signals,
@@ -1303,7 +1421,7 @@ async def run_single_autonomous_cycle(
                 scan_id=f"iscan-{run_id}",
                 started_at=datetime.fromisoformat(now_iso.replace("Z", "+00:00")),
                 completed_at=datetime.now(timezone.utc),
-                source_last_candle_at=max_bar_dt,
+                source_last_candle_at=source_last_candle_utc,
                 market_session_date=now_ist.date(),
                 provider="yfinance" if any("/" not in s for s in active_symbols) else "binance",
                 provider_freshness="15m Delayed",

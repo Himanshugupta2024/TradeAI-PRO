@@ -3,7 +3,7 @@ Symbol alias mappings for renamed, transitioned, or multi-ticker instruments.
 """
 
 SYMBOL_ALIASES = {
-    "TATAMOTORS": ["TMPV.NS", "TMPV", "TMCV.NS", "TATAMOTORSCV.NS", "TATAMOTORS.NS"],
+    "TATAMOTORS": ["TMCV.NS", "TMCV", "TMPV.NS", "TMPV", "TATAMOTORSCV.NS"],
     "ZOMATO": ["ETERNAL.NS", "ETERNAL", "ZOMATO.NS"],
     "LTI": ["LTIM.NS", "LTIM"],
     "MINDTREE": ["LTIM.NS", "LTIM"],
