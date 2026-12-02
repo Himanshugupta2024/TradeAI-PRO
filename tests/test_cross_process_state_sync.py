@@ -384,11 +384,14 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
     sig_shared = f"sig-merge-shared-{uuid.uuid4().hex[:6]}"
     isolated_feed_state.extend([sig_enter, sig_skip, sig_shared])
 
+    base_utc = datetime.now(timezone.utc) + timedelta(hours=1)
+    base_naive = base_utc.replace(tzinfo=None)
+
     # Stale autonomous_feed:v1 only has consecutive MARKET_CLOSED entries + sig_shared (missing sig_enter & sig_skip)
     stale_runtime_feed = [
         {
             "id": "mc-stale-2",
-            "timestamp": "2026-12-02T03:00:00Z",
+            "timestamp": (base_utc + timedelta(minutes=10)).isoformat(),
             "action": "MARKET_CLOSED",
             "symbol": "NSE",
             "direction": "NEUTRAL",
@@ -397,7 +400,7 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
         },
         {
             "id": "mc-stale-1",
-            "timestamp": "2026-12-02T02:00:00Z",
+            "timestamp": (base_utc + timedelta(minutes=5)).isoformat(),
             "action": "MARKET_CLOSED",
             "symbol": "NSE",
             "direction": "NEUTRAL",
@@ -406,7 +409,7 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
         },
         {
             "id": sig_shared,
-            "timestamp": "2026-12-02T04:00:00Z",
+            "timestamp": (base_utc + timedelta(minutes=20)).isoformat(),
             "action": "AUTO_ENTER",
             "symbol": "INFY",
             "direction": "LONG",
@@ -423,7 +426,7 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
             AutonomousDecisionRecord(
                 signal_id=sig_shared,
                 run_id="run-shared",
-                timestamp=datetime(2026, 12, 2, 4, 0, 0),
+                timestamp=base_naive + timedelta(minutes=20),
                 symbol="INFY",
                 action="AUTO_ENTER",
                 direction="LONG",
@@ -439,7 +442,7 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
             AutonomousDecisionRecord(
                 signal_id=sig_enter,
                 run_id="run-gh-2",
-                timestamp=datetime(2026, 12, 2, 5, 30, 0),
+                timestamp=base_naive + timedelta(minutes=30),
                 symbol="RELIANCE",
                 action="AUTO_ENTER",
                 direction="LONG",
@@ -455,7 +458,7 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
             AutonomousDecisionRecord(
                 signal_id=sig_skip,
                 run_id="run-gh-3",
-                timestamp=datetime(2026, 12, 2, 6, 15, 0),
+                timestamp=base_naive + timedelta(minutes=45),
                 symbol="TCS",
                 action="SKIPPED",
                 direction="LONG",
@@ -493,10 +496,13 @@ def test_api_autonomous_feed_merges_stale_runtime_state_with_db_records(isolated
 
 def test_api_autonomous_feed_respects_100_item_cap_across_merged_sources(isolated_feed_state):
     """Merged autonomous feed enforces 100-item upper bound even when >100 items exist across sources."""
+    base_utc = datetime.now(timezone.utc) + timedelta(hours=1)
+    base_naive = base_utc.replace(tzinfo=None)
+
     runtime_items = [
         {
             "id": f"rt-{i}",
-            "timestamp": (datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc) + timedelta(minutes=i)).isoformat(),
+            "timestamp": (base_utc + timedelta(minutes=i)).isoformat(),
             "action": "NO_TRADE",
             "symbol": "CYCLE",
             "direction": "NEUTRAL",
@@ -516,7 +522,7 @@ def test_api_autonomous_feed_respects_100_item_cap_across_merged_sources(isolate
                 AutonomousDecisionRecord(
                     signal_id=sig_id,
                     run_id="run-cap",
-                    timestamp=datetime(2026, 12, 2, 3, 0, 0) + timedelta(minutes=i),
+                    timestamp=base_naive + timedelta(hours=2, minutes=i),
                     symbol="INFY",
                     action="SKIPPED",
                     direction="LONG",
@@ -532,7 +538,7 @@ def test_api_autonomous_feed_respects_100_item_cap_across_merged_sources(isolate
     assert resp.status_code == 200
     feed = resp.json()["feed"]
     assert len(feed) == 100
-    # Newest DB record (03:59) should be at the top
+    # Newest DB record (base + 2h59m) should be at the top
     assert feed[0]["id"] == db_sigs[-1]
 
 
@@ -542,13 +548,14 @@ def test_api_autonomous_feed_degrades_gracefully_when_runtime_state_read_fails(
     """If runtime_state read raises, /api/autonomous/feed still returns AutonomousDecisionRecord entries."""
     sig_only_db = f"sig-db-only-{uuid.uuid4().hex[:6]}"
     isolated_feed_state.append(sig_only_db)
+    future_naive = (datetime.now(timezone.utc) + timedelta(hours=4)).replace(tzinfo=None)
 
     with SessionLocal() as s:
         s.add(
             AutonomousDecisionRecord(
                 signal_id=sig_only_db,
                 run_id="run-resilient",
-                timestamp=datetime(2026, 12, 2, 7, 45, 0),
+                timestamp=future_naive,
                 symbol="HDFCBANK",
                 action="AUTO_ENTER",
                 direction="LONG",
