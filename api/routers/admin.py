@@ -426,8 +426,12 @@ async def get_autonomous_status(response: Response):
             engine = svc._get_engine()
             now_ist = get_current_ist_time()
             is_nse_open, nse_reason = is_nse_market_open(now_ist)
+            try:
+                fallback_daemon_status = daemon.get_status(engine, refresh_feed=False)
+            except TypeError:
+                fallback_daemon_status = daemon.get_status(engine)
             raw = {
-                "daemon_status": daemon.get_status(engine),
+                "daemon_status": fallback_daemon_status,
                 "worker_status": {},
                 "lock_info": None,
                 "watchdog": {
@@ -507,18 +511,39 @@ async def get_autonomous_feed(response: Response, limit: int = 25):
     response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
 
-    from agents.execution.autonomous_daemon import get_autonomous_daemon
+    from agents.execution.autonomous_daemon import (
+        _merge_decision_entries,
+        get_autonomous_daemon,
+    )
     from db.runtime_state import get_runtime_state
 
     daemon = get_autonomous_daemon()
+    effective_limit = max(1, min(int(limit or 25), 100))
+    fetch_limit = max(effective_limit, 100)
 
-    feed = await asyncio.to_thread(get_runtime_state, "autonomous_feed:v1", []) or []
+    async def _safe_runtime_feed() -> list[dict[str, Any]]:
+        try:
+            raw = await asyncio.to_thread(get_runtime_state, "autonomous_feed:v1", [])
+            return raw if isinstance(raw, list) else []
+        except Exception as exc:
+            log.debug("[AutonomousFeed] runtime_state read failed: %s", exc)
+            return []
 
-    if not feed:
-        feed = await asyncio.to_thread(_fetch_feed_db_sync, limit)
+    async def _safe_db_feed() -> list[dict[str, Any]]:
+        try:
+            raw = await asyncio.to_thread(_fetch_feed_db_sync, fetch_limit)
+            return raw if isinstance(raw, list) else []
+        except Exception as exc:
+            log.debug("[AutonomousFeed] AutonomousDecisionRecord read failed: %s", exc)
+            return []
+
+    runtime_feed, db_feed = await asyncio.gather(_safe_runtime_feed(), _safe_db_feed())
+
+    merge_cap = max(100, len(runtime_feed) + len(db_feed))
+    feed = _merge_decision_entries(runtime_feed, db_feed, max_entries=merge_cap)
 
     if not feed and daemon.decision_log:
-        feed = daemon.decision_log
+        feed = [dict(x) for x in daemon.decision_log if isinstance(x, dict)]
 
     if not feed:
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -550,7 +575,7 @@ async def get_autonomous_feed(response: Response, limit: int = 25):
         cleaned_feed.append(item)
         last_action = act
 
-    final_feed = cleaned_feed[:min(limit, 100)]
+    final_feed = cleaned_feed[:effective_limit]
     return {"ok": True, "feed": final_feed, "count": len(final_feed)}
 
 
@@ -682,8 +707,9 @@ async def toggle_autonomous(payload: dict | None = None):
         await asyncio.to_thread(set_runtime_state, "autonomous_trading_enabled", daemon.enabled)
     except Exception as state_err:
         log.warning("[Autonomous] Could not persist enabled state to DB: %s", state_err)
-    engine = svc._get_engine()
-    return {"ok": True, "enabled": daemon.enabled, "status": daemon.get_status(engine)}
+    engine = await asyncio.to_thread(svc._get_engine)
+    daemon_status = await asyncio.to_thread(daemon.get_status, engine)
+    return {"ok": True, "enabled": daemon.enabled, "status": daemon_status}
 
 
 @router.post("/api/autonomous/review-now", dependencies=[Depends(require_admin)])
@@ -697,7 +723,8 @@ async def trigger_eod_review_now():
     daemon = get_autonomous_daemon()
     _wr = review.get("today_win_rate")
     _wr_text = f"{_wr:.1f}%" if isinstance(_wr, (int, float)) else "n/a (no closed trades)"
-    daemon.record_decision(
+    await asyncio.to_thread(
+        daemon.record_decision,
         action="MANUAL_EOD_REVIEW",
         symbol="ALL",
         direction="NEUTRAL",

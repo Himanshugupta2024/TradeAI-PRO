@@ -71,6 +71,26 @@ def _safe_div(num: float, den: float) -> float:
         return 0.0
 
 
+async def _get_account_engine(account_id: str, *, force_sync: bool = False):
+    """Fetch account engine off the event loop and optionally force-sync from DB."""
+    engine = await asyncio.to_thread(svc.get_engine_for_account, account_id)
+    if force_sync and engine is not None and callable(getattr(engine, "sync_from_db", None)):
+        sync_helper = getattr(svc, "_sync_engine_from_db", None)
+        if callable(sync_helper):
+            await asyncio.to_thread(sync_helper, engine, force=True)
+    return engine
+
+
+async def _get_default_engine(*, force_sync: bool = False):
+    """Fetch default engine off the event loop and optionally force-sync from DB."""
+    engine = await asyncio.to_thread(svc._get_engine)
+    if force_sync and engine is not None and callable(getattr(engine, "sync_from_db", None)):
+        sync_helper = getattr(svc, "_sync_engine_from_db", None)
+        if callable(sync_helper):
+            await asyncio.to_thread(sync_helper, engine, force=True)
+    return engine
+
+
 @router.get("/api/trades")
 async def get_trades(
     limit: int = Query(50, le=100),
@@ -78,7 +98,7 @@ async def get_trades(
     account_id: str = Depends(get_authenticated_account),
 ):
     """Get recent trade history from real paper trading engine (newest first)."""
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id)
     raw_history = await asyncio.to_thread(engine.get_history, limit)
     enriched = []
     for t in raw_history:
@@ -135,7 +155,7 @@ async def get_track_record(limit: int = Query(1000, le=2000)):
 
     try:
 
-        engine = svc._get_engine()
+        engine = await _get_default_engine()
 
         history = await asyncio.to_thread(engine.get_history, limit)
 
@@ -165,7 +185,7 @@ async def get_risk_state():
 
     """Get current execution risk state (heat, drawdown, circuit breaker)."""
 
-    engine = svc._get_engine()
+    engine = await _get_default_engine()
 
     return await asyncio.to_thread(engine.get_risk_state)
 
@@ -197,7 +217,7 @@ async def reset_risk_circuit(rebase_capital: bool = Query(False)):
 
     """
 
-    engine = svc._get_engine()
+    engine = await _get_default_engine(force_sync=True)
 
     state = await asyncio.to_thread(engine.reset_circuit_breaker, rebase_capital=rebase_capital)
 
@@ -211,9 +231,9 @@ async def get_paper_scorecard():
 
     try:
 
-        engine = svc._get_engine()
+        engine = await _get_default_engine()
 
-        stats = engine.get_stats()
+        stats = await asyncio.to_thread(engine.get_stats)
 
         open_cnt = len(engine.open_trades)
 
@@ -305,7 +325,7 @@ async def resolve_paper_trades():
 
     try:
 
-        engine = svc._get_engine()
+        engine = await _get_default_engine(force_sync=True)
 
         prices = {}
 
@@ -454,7 +474,7 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
 
     direction = norm_dir
 
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id, force_sync=True)
 
     trade = engine.execute(
 
@@ -542,7 +562,7 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
 async def get_open_paper_trades_endpoint(account_id: str = Depends(get_authenticated_account)):
     """Get all currently open paper trades with unified live pricing and valuation."""
     from api.valuation import resolve_open_trades_valuation
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id)
     val = await resolve_open_trades_valuation(engine, svc, refresh_stale=True)
     trades = [mark_trade_pricing(t) for t in val["open_trades"]]
     summary = dict(val["summary"])
@@ -568,7 +588,7 @@ async def close_paper_trade_endpoint(trade_id: int, payload: dict | None = None,
 
     """Manually close an open paper trade at exit price."""
 
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id, force_sync=True)
 
     payload = payload or {}
 
@@ -628,7 +648,7 @@ async def close_paper_trades_bulk(payload: dict | None = None, account_id: str =
 
     mode = str(payload.get("mode") or "intraday").lower()
     dry_run = bool(payload.get("dry_run"))
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id, force_sync=True)
     targets = select_bulk_targets(engine.open_trades, mode=mode, ids=payload.get("ids"))
 
     closed: list[dict] = []
@@ -681,7 +701,7 @@ async def set_paper_capital_endpoint(payload: dict | None = None, account_id: st
     payload = payload or {}
     capital = float(payload.get("capital") or 100000.0)
     clear_trades = bool(payload.get("clear_trades", False))
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id, force_sync=True)
     new_stats = engine.reset_account(new_capital=capital, clear_trades=clear_trades)
     return {
         "status": "ok",
@@ -692,7 +712,7 @@ async def set_paper_capital_endpoint(payload: dict | None = None, account_id: st
 @router.post("/api/paper/reset", dependencies=[Depends(require_admin)])
 async def reset_paper_trading_endpoint(capital: float = Query(100000.0, ge=1000.0), account_id: str = Depends(get_authenticated_account)):
     """Reset paper trading portfolio and self-learning state."""
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id, force_sync=True)
     new_stats = engine.reset_account(new_capital=capital, clear_trades=True)
     return {
         "status": "ok",
@@ -837,7 +857,7 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
 
             return "Others"
 
-    engine = svc.get_engine_for_account(account_id)
+    engine = await _get_account_engine(account_id)
     from api.valuation import resolve_open_trades_valuation
     val = await resolve_open_trades_valuation(engine, svc, refresh_stale=True)
     open_trades = val.get("open_trades", [])
@@ -1354,8 +1374,8 @@ async def get_performance():
             return _safe_float(total, 0.0)
         return _safe_float(trade.get("pnl"), 0.0) * _safe_float(trade.get("quantity"), 1.0)
 
-    engine = svc._get_engine()
-    stats = engine.get_stats()
+    engine = await _get_default_engine()
+    stats = await asyncio.to_thread(engine.get_stats)
     equity_curve = engine.get_equity_curve()
     closed_trades = engine.get_history(limit=1000)
 

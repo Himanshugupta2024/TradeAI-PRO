@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
+import weakref
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT_DIR)
@@ -1125,6 +1127,92 @@ def _stable_regime(symbol: str, new_regime: MarketRegime) -> MarketRegime:
 
 
 _engines: dict[str, PaperTradingEngine] = {}
+_ENGINE_SYNC_TTL_SEC = max(0.5, float(os.getenv("ENGINE_SYNC_TTL_SEC", "5.0") or 5.0))
+_engine_sync_lock = threading.Lock()
+_engine_last_sync_ts: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
+
+
+def _mark_engine_synced(eng: Any, ts: float | None = None) -> None:
+    """Record the latest monotonic DB sync timestamp for an engine instance."""
+    if eng is None:
+        return
+    try:
+        with _engine_sync_lock:
+            _engine_last_sync_ts[eng] = time.monotonic() if ts is None else ts
+    except TypeError:
+        pass
+
+
+def _sync_engine_from_db(
+    eng: Any,
+    *,
+    force: bool = False,
+    min_interval_sec: float | None = None,
+) -> bool:
+    """Refresh an in-memory PaperTradingEngine from persisted DB state when TTL expires."""
+    if eng is None:
+        return False
+
+    ttl = (
+        0.0
+        if force
+        else float(min_interval_sec if min_interval_sec is not None else _ENGINE_SYNC_TTL_SEC)
+    )
+    now = time.monotonic()
+
+    if not force and ttl > 0.0:
+        try:
+            with _engine_sync_lock:
+                last_ts = _engine_last_sync_ts.get(eng)
+                if last_ts is not None and (now - last_ts) < ttl:
+                    return False
+                _engine_last_sync_ts[eng] = now
+        except TypeError:
+            pass
+    else:
+        _mark_engine_synced(eng, now)
+
+    sync_fn = getattr(eng, "sync_from_db", None)
+    if callable(sync_fn):
+        try:
+            try:
+                changed = bool(sync_fn(min_interval_sec=0.0 if force else ttl))
+            except TypeError:
+                changed = bool(sync_fn())
+            _mark_engine_synced(eng, time.monotonic())
+            return changed
+        except Exception as exc:
+            logger.warning("[EngineSync] sync_from_db failed (keeping cached state): %s", exc)
+            return False
+
+    load_fn = getattr(eng, "_load", None)
+    if callable(load_fn):
+        try:
+            load_fn()
+            _mark_engine_synced(eng, time.monotonic())
+            return True
+        except Exception as exc:
+            logger.warning("[EngineSync] _load fallback failed (keeping cached state): %s", exc)
+            return False
+
+    return False
+
+
+def _sync_cached_engines_from_db(*, force: bool = False) -> int:
+    """Sync all cached engine instances (_engine and _engines) from DB."""
+    seen_ids: set[int] = set()
+    engines_to_sync: list[Any] = []
+    for candidate in (_engine, *list(_engines.values())):
+        if candidate is not None and id(candidate) not in seen_ids:
+            seen_ids.add(id(candidate))
+            engines_to_sync.append(candidate)
+
+    synced = 0
+    for eng in engines_to_sync:
+        if _sync_engine_from_db(eng, force=force):
+            synced += 1
+    return synced
+
 
 def get_engine_for_account(account_id: str = "default") -> PaperTradingEngine:
     """Get or create the paper trading engine for a specific isolated account."""
@@ -1133,21 +1221,30 @@ def get_engine_for_account(account_id: str = "default") -> PaperTradingEngine:
     if not clean_id or not clean_id.replace("-", "").replace("_", "").isalnum():
         clean_id = "default"
     if clean_id == "default" and _engine is not None:
+        _sync_engine_from_db(_engine)
         return _engine
     if clean_id not in _engines:
-        _engines[clean_id] = PaperTradingEngine(
+        eng = PaperTradingEngine(
             initial_capital=100_000.0,
             account_id=clean_id,
         )
+        _mark_engine_synced(eng)
+        _engines[clean_id] = eng
         if clean_id == "default" and _engine is None:
-            _engine = _engines[clean_id]
-    return _engines[clean_id]
+            _engine = eng
+        return eng
+    eng = _engines[clean_id]
+    _sync_engine_from_db(eng)
+    return eng
+
 
 def _get_engine() -> PaperTradingEngine:
     """Get or create the paper trading engine (loads real trade history)."""
     global _engine
     if _engine is None:
         _engine = get_engine_for_account("default")
+        return _engine
+    _sync_engine_from_db(_engine)
     return _engine
 
 
@@ -1466,7 +1563,11 @@ async def _background_refresh():
             # In lightweight mode on Render free tier, web container serves from DB snapshots;
             # background data scraping runs via GitHub Actions cron / worker workflows.
             if is_lightweight:
-                logger.debug("LIGHTWEIGHT_API_MODE=true: skipping web-tier background scraping.")
+                logger.debug("LIGHTWEIGHT_API_MODE=true: syncing lightweight DB state without web-tier scraping.")
+                try:
+                    await _refresh_lightweight_state()
+                except Exception as lw_exc:
+                    logger.debug("Lightweight state sync in background loop failed: %s", lw_exc)
                 continue
 
             # During weekends and off-hours, NSE cash market is closed; skip compute entirely
@@ -1818,6 +1919,11 @@ async def _refresh_lightweight_state_inner() -> None:
     global _last_lightweight_refresh, _last_feed_update, _persisted_signals_updated_at
 
     await _hydrate_signals_cache_from_db()
+
+    try:
+        await asyncio.to_thread(_sync_cached_engines_from_db, force=True)
+    except Exception as exc:
+        logger.debug("[LightweightSync] Engine DB sync skipped: %s", exc)
 
     try:
         from api.feed_client import fetch_feed_snapshot, is_feed_configured
@@ -6140,7 +6246,7 @@ class SnapshotBroadcaster:
         except Exception:
             pass
 
-        engine = _get_engine()
+        engine = await asyncio.to_thread(_get_engine)
         stats = engine.get_stats(current_prices=prices)
         mood = await asyncio.to_thread(_compute_market_mood)
 

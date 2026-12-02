@@ -18,6 +18,9 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
+import time
+import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
@@ -35,6 +38,74 @@ def _now_ist() -> datetime:
 
 def _today_ist() -> str:
     return _now_ist().date().isoformat()
+
+
+def _parse_decision_timestamp(ts_val: Any) -> float:
+    """Parse an ISO/datetime feed timestamp into UTC epoch seconds for chronological sorting."""
+    if not ts_val:
+        return 0.0
+    try:
+        if isinstance(ts_val, datetime):
+            dt = ts_val
+        else:
+            raw = str(ts_val).strip()
+            if not raw:
+                return 0.0
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _merge_decision_entries(
+    primary: list[dict[str, Any]],
+    secondary: list[dict[str, Any]],
+    max_entries: int = 100,
+) -> list[dict[str, Any]]:
+    """Merge decision feed lists, deduplicate by `id`, sort newest-first, and cap length."""
+    by_id: dict[str, tuple[int, float, dict[str, Any]]] = {}
+    without_id: list[tuple[int, float, dict[str, Any]]] = []
+    seq = 0
+
+    for source in (primary or [], secondary or []):
+        if not isinstance(source, list):
+            continue
+        for raw_item in source:
+            if not isinstance(raw_item, dict):
+                continue
+            item = dict(raw_item)
+            ts_num = _parse_decision_timestamp(item.get("timestamp"))
+            raw_id = item.get("id")
+            key = str(raw_id).strip() if raw_id is not None and str(raw_id).strip() else ""
+            if not key:
+                without_id.append((seq, ts_num, item))
+                seq += 1
+                continue
+            if key not in by_id:
+                by_id[key] = (seq, ts_num, item)
+            else:
+                prev_seq, prev_ts, prev_item = by_id[key]
+                if ts_num > prev_ts:
+                    merged = dict(prev_item)
+                    for k, v in item.items():
+                        if v is not None and v != "" and v != {}:
+                            merged[k] = v
+                    by_id[key] = (prev_seq, ts_num, merged)
+                else:
+                    merged = dict(item)
+                    for k, v in prev_item.items():
+                        if v is not None and v != "" and v != {}:
+                            merged[k] = v
+                    by_id[key] = (prev_seq, prev_ts, merged)
+            seq += 1
+
+    combined = list(by_id.values()) + without_id
+    combined.sort(key=lambda rec: (rec[1], -rec[0]), reverse=True)
+    return [rec[2] for rec in combined[: max(1, int(max_entries or 100))]]
 
 
 def _resolve_knob_override(name: str, default: Any, caster):
@@ -76,19 +147,73 @@ class AutonomousExecutionDaemon:
         )
         self.max_portfolio_heat: float = max_portfolio_heat
         self._max_log_entries: int = 100
+        self._decision_log: list[dict[str, Any]] = []
+        self._decision_log_overridden: bool = False
+        self._last_feed_sync_mono: float = 0.0
+        self._feed_sync_lock = threading.RLock()
         persisted_enabled = None
         try:
             from db.runtime_state import get_runtime_state
             persisted_enabled = get_runtime_state("autonomous_trading_enabled")
-            self.decision_log: list[dict[str, Any]] = get_runtime_state("autonomous_feed:v1", []) or []
+            raw_feed = get_runtime_state("autonomous_feed:v1", []) or []
+            if isinstance(raw_feed, list):
+                self._decision_log = _merge_decision_entries(
+                    raw_feed, [], max_entries=self._max_log_entries
+                )
+                self._last_feed_sync_mono = time.monotonic()
         except Exception:
-            self.decision_log: list[dict[str, Any]] = []
+            self._decision_log = []
         if isinstance(persisted_enabled, bool):
             self.enabled = persisted_enabled
         else:
             self.enabled = os.getenv("AUTONOMOUS_TRADING_ENABLED", "true").lower() in ("1", "true", "yes")
         self.last_eod_review_date: Optional[str] = None
         self._last_scan_time: Optional[str] = None
+
+    @property
+    def decision_log(self) -> list[dict[str, Any]]:
+        return self._decision_log
+
+    @decision_log.setter
+    def decision_log(self, value: list[dict[str, Any]]) -> None:
+        with self._feed_sync_lock:
+            self._decision_log = list(value) if isinstance(value, list) else []
+            self._decision_log_overridden = True
+
+    def sync_decision_log(
+        self,
+        *,
+        force: bool = False,
+        min_interval_sec: float = 0.0,
+    ) -> list[dict[str, Any]]:
+        """Reload and merge persisted autonomous_feed:v1 entries into memory safely."""
+        with self._feed_sync_lock:
+            if self._decision_log_overridden and not force:
+                return self._decision_log
+            now_m = time.monotonic()
+            if (
+                not force
+                and min_interval_sec > 0.0
+                and (now_m - self._last_feed_sync_mono) < min_interval_sec
+            ):
+                return self._decision_log
+            try:
+                from db.runtime_state import get_runtime_state
+
+                raw_persisted = get_runtime_state("autonomous_feed:v1", []) or []
+            except Exception as exc:
+                log.debug("Autonomous feed DB reload skipped: %s", exc)
+                return self._decision_log
+            self._last_feed_sync_mono = time.monotonic()
+            if isinstance(raw_persisted, list):
+                self._decision_log = _merge_decision_entries(
+                    self._decision_log,
+                    raw_persisted,
+                    max_entries=self._max_log_entries,
+                )
+                if force:
+                    self._decision_log_overridden = False
+            return self._decision_log
 
     # ── Live operator-tunable thresholds ─────────────────────────────────────
     # These resolve through the operator override store on every read, so a
@@ -135,9 +260,10 @@ class AutonomousExecutionDaemon:
         trade_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """Record an autonomous action in the decision feed."""
+        now_ist = _now_ist()
         entry = {
-            "id": f"dec-{int(_now_ist().timestamp() * 1000)}",
-            "timestamp": _now_ist().isoformat(),
+            "id": f"dec-{int(now_ist.timestamp() * 1000)}-{uuid.uuid4().hex[:6]}",
+            "timestamp": now_ist.isoformat(),
             "action": action,
             "symbol": symbol,
             "direction": direction,
@@ -149,14 +275,39 @@ class AutonomousExecutionDaemon:
             "reason": reason,
             "asset_class": "CRYPTO" if "/" in symbol else "EQUITY",
         }
-        self.decision_log.insert(0, entry)
-        if len(self.decision_log) > self._max_log_entries:
-            self.decision_log = self.decision_log[: self._max_log_entries]
-        try:
-            from db.runtime_state import set_runtime_state
-            set_runtime_state("autonomous_feed:v1", self.decision_log)
-        except Exception as exc:
-            log.debug("Autonomous feed runtime state persist failed: %s", exc)
+        with self._feed_sync_lock:
+            persisted: list[dict[str, Any]] = []
+            try:
+                from db.runtime_state import get_runtime_state
+
+                raw_persisted = get_runtime_state("autonomous_feed:v1", [])
+                if isinstance(raw_persisted, list):
+                    persisted = raw_persisted
+            except Exception as exc:
+                log.debug("Autonomous feed pre-write read failed (falling back to local log): %s", exc)
+
+            local_plus_new = _merge_decision_entries(
+                [entry],
+                self._decision_log,
+                max_entries=self._max_log_entries,
+            )
+            merged_to_persist = _merge_decision_entries(
+                local_plus_new,
+                persisted,
+                max_entries=self._max_log_entries,
+            )
+            if self._decision_log_overridden:
+                self._decision_log = local_plus_new
+            else:
+                self._decision_log = list(merged_to_persist)
+            self._last_feed_sync_mono = time.monotonic()
+
+            try:
+                from db.runtime_state import set_runtime_state
+
+                set_runtime_state("autonomous_feed:v1", merged_to_persist)
+            except Exception as exc:
+                log.debug("Autonomous feed runtime state persist failed: %s", exc)
         return entry
 
     def _get_regime_thresholds(self, regime: str) -> tuple[float, float]:
@@ -603,8 +754,15 @@ class AutonomousExecutionDaemon:
             log.error("[Autonomous] EOD Review failed: %s", exc)
             return None
 
-    def get_status(self, engine: Optional[PaperTradingEngine] = None) -> dict[str, Any]:
+    def get_status(
+        self,
+        engine: Optional[PaperTradingEngine] = None,
+        *,
+        refresh_feed: bool = True,
+    ) -> dict[str, Any]:
         """Return the current autonomous daemon operational status."""
+        if refresh_feed and not self._decision_log_overridden:
+            self.sync_decision_log(force=True)
         open_count = len(engine.open_trades) if engine else 0
         return {
             "enabled": self.enabled,
@@ -615,12 +773,19 @@ class AutonomousExecutionDaemon:
             "min_ai_confidence": self.min_ai_confidence,
             "last_scan_time": self._last_scan_time,
             "last_eod_review": self.last_eod_review_date,
-            "recent_decisions_count": len(self.decision_log),
+            "recent_decisions_count": len(self._decision_log),
         }
 
-    def get_decision_feed(self, limit: int = 25) -> list[dict[str, Any]]:
+    def get_decision_feed(
+        self,
+        limit: int = 25,
+        *,
+        refresh_feed: bool = True,
+    ) -> list[dict[str, Any]]:
         """Return recent decision feed items."""
-        return self.decision_log[:limit]
+        if refresh_feed and not self._decision_log_overridden:
+            self.sync_decision_log(force=True)
+        return list(self._decision_log[:limit])
 
 
 # Global singleton instance
