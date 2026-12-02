@@ -428,7 +428,7 @@ async def get_dashboard_overview():
     from utils.profiler import PerfTracker
     tracker = PerfTracker("dashboard/overview", slow_threshold_ms=100.0)
 
-    engine = svc._get_engine()
+    engine = await asyncio.to_thread(svc._get_engine)
     from api.valuation import resolve_open_trades_valuation
     val = await resolve_open_trades_valuation(engine, svc)
     positions = val["open_trades"]
@@ -1222,7 +1222,7 @@ async def get_regime(symbol: str):
 @router.get("/api/stats")
 async def get_stats():
     """Get dashboard summary statistics from real trading engine."""
-    engine = svc._get_engine()
+    engine = await asyncio.to_thread(svc._get_engine)
     from api.valuation import resolve_open_trades_valuation
     val = await resolve_open_trades_valuation(engine, svc)
     val_summary = val.get("summary", {}) if isinstance(val, dict) else {}

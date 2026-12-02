@@ -3253,6 +3253,14 @@ async function loadOverviewFast() {
                 const seedEl = document.getElementById('statCapitalSeed');
                 if (seedEl) seedEl.textContent = 'Seed: ' + _fmtMoney(data.initial_capital);
             }
+            if (Array.isArray(data.positions)) {
+                _unpricedPositions = Number(
+                    (data.valuation && data.valuation.unpriced_quotes_count)
+                    ?? (data.portfolio_summary && data.portfolio_summary.unpriced_quotes_count)
+                    ?? data.positions.filter(t => t && (t.is_entry_fallback || t.priced === false)).length
+                );
+                renderOverviewActiveTrades(data.positions, data.portfolio_summary || {});
+            }
             if (_unpricedPositions > 0) {
                 _applyUnpricedMtm();
             } else if (data.unrealized_pnl !== undefined) {
@@ -3262,9 +3270,6 @@ async function loadOverviewFast() {
                     uEl.textContent = 'MTM: ' + _fmtSignedMoney(u);
                     uEl.style.color = u > 0 ? '#10b981' : (u < 0 ? '#ef4444' : '#8b949e');
                 }
-            }
-            if (Array.isArray(data.positions) && data.positions.length > 0) {
-                _lastOpenTrades = data.positions;
             }
             if (data.initial_capital !== undefined) {
                 const seedEl = document.getElementById('statCapitalSeed');
@@ -3615,53 +3620,38 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
 
 
-    // ── Stats ────────────────────────────────────────────────────────────────
-
-
-
-    if (statsResult.status === 'fulfilled' && statsResult.value) {
-
-
-
-        _lastStatsData = statsResult.value;
-
-
-
-        updateStatsStrip(_lastStatsData);
-
-
-
-    } else if (_lastStatsData) {
-
-
-
-        updateStatsStrip(_lastStatsData); // use cached snapshot
-
-
-
+    // ── Open Paper Positions on Overview ─────────────────────────────────────
+    // Resolve /api/paper/open (edge-bypassed) before updateStatsStrip so cached
+    // /api/stats payloads cannot override live open position count or MTM.
+    loadMacroIntelligence();
+    let _freshOpenVal = null;
+    if (openTradesResult && openTradesResult.status === 'fulfilled' && openTradesResult.value) {
+        _freshOpenVal = openTradesResult.value;
+        const freshSummary = _freshOpenVal.summary || {};
+        const freshOpen = Array.isArray(_freshOpenVal.open_trades) ? _freshOpenVal.open_trades : [];
+        _unpricedPositions = Number(freshSummary.unpriced_positions ?? freshSummary.unpriced_quotes_count ?? freshSummary.missing_quotes_count ?? 0);
+        renderOverviewActiveTrades(freshOpen, freshSummary);
+        _applyUnpricedMtm();
     }
 
-
-
-
-
-
-
-    // ── Open Paper Positions on Overview ─────────────────────────────────────
-
-
-
-    loadMacroIntelligence();
-    if (openTradesResult && openTradesResult.status === 'fulfilled' && openTradesResult.value) {
-
-
-
-        _unpricedPositions = Number((openTradesResult.value.summary || {}).unpriced_positions || 0);
-        _applyUnpricedMtm();
-        renderOverviewActiveTrades(openTradesResult.value.open_trades || [], openTradesResult.value.summary || {});
-
-
-
+    // ── Stats ────────────────────────────────────────────────────────────────
+    if (statsResult.status === 'fulfilled' && statsResult.value) {
+        _lastStatsData = { ...statsResult.value };
+    }
+    if (_lastStatsData && _freshOpenVal) {
+        const freshOpen = Array.isArray(_freshOpenVal.open_trades) ? _freshOpenVal.open_trades : [];
+        const freshSummary = _freshOpenVal.summary || {};
+        _lastStatsData = {
+            ..._lastStatsData,
+            open_trades: freshOpen.length,
+            unrealized_pnl: freshSummary.unrealized_pnl ?? _lastStatsData.unrealized_pnl,
+            total_equity: freshSummary.total_equity ?? _lastStatsData.total_equity,
+            capital: freshSummary.total_equity ?? _lastStatsData.capital,
+            cash_capital: freshSummary.cash_capital ?? _lastStatsData.cash_capital,
+        };
+    }
+    if (_lastStatsData) {
+        updateStatsStrip(_lastStatsData);
     }
 
 
@@ -26311,13 +26301,28 @@ window.triggerLearningCycleNow = async function() {
 };
 async function refreshPaperPositions() {
     try {
-        const res = await fetchWithTimeout(`${API}/api/paper/open`, {}, 8000);
+        _tabLastFetched.portfolio = 0;
+        const res = await fetchWithTimeout(`${API}/api/paper/open`, { isManual: true }, 8000);
         if (res && res.ok) {
             const data = await parseJsonResponse(res);
-            _lastOpenTrades = data.open_trades || [];
-            renderOverviewActiveTrades(_lastOpenTrades);
+            const openTrades = Array.isArray(data.open_trades) ? data.open_trades : [];
+            const summary = data.summary || {};
+            _unpricedPositions = Number(summary.unpriced_positions ?? summary.unpriced_quotes_count ?? summary.missing_quotes_count ?? 0);
+            renderOverviewActiveTrades(openTrades, summary);
+            _applyUnpricedMtm();
             if (_lastStatsData) {
+                _lastStatsData = {
+                    ..._lastStatsData,
+                    open_trades: openTrades.length,
+                    unrealized_pnl: summary.unrealized_pnl ?? _lastStatsData.unrealized_pnl,
+                    total_equity: summary.total_equity ?? _lastStatsData.total_equity,
+                    capital: summary.total_equity ?? _lastStatsData.capital,
+                    cash_capital: summary.cash_capital ?? _lastStatsData.cash_capital,
+                };
                 updateStatsStrip(_lastStatsData);
+            }
+            if (currentTab === 'portfolio' && typeof loadPortfolio === 'function') {
+                loadPortfolio();
             }
         }
     } catch (_) {}
