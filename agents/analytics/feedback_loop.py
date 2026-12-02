@@ -23,12 +23,15 @@ Statistical Integrity:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
+import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from utils.atomic_io import atomic_write_json
 from typing import Optional, Any
 from config.settings import PAPER_TRADING_UNLOCK_MIN_TRADES
@@ -161,6 +164,221 @@ def _is_using_postgres() -> bool:
     return "postgres" in url.lower()
 
 
+def _parse_ts_ist(val: Optional[str]) -> Optional[datetime]:
+    """Parse an ISO timestamp into an IST-aware datetime, or None if unparseable."""
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_IST)
+        return dt.astimezone(_IST)
+    except ValueError:
+        return None
+
+
+def _norm_ts_cmp(val: Optional[str]) -> Optional[str]:
+    """Normalize ISO timestamps to UTC isoformat for cross-timezone equality checks."""
+    if not val:
+        return None
+    dt = _parse_ts_ist(val)
+    if dt is not None:
+        return dt.astimezone(timezone.utc).isoformat()
+    return str(val).strip() or None
+
+
+def _compact_ts_tag(val: Optional[str]) -> str:
+    """Format a timestamp string into a compact YYYYMMDDTHHMMSS tag for trade IDs."""
+    dt = _parse_ts_ist(val)
+    if dt is not None:
+        return dt.strftime("%Y%m%dT%H%M%S")
+    raw = str(val or "").strip()
+    if raw:
+        return re.sub(r"[^A-Za-z0-9]", "", raw)[:15] or "notime"
+    return "notime"
+
+
+def build_canonical_paper_trade_id(
+    *,
+    trade_pk: Any,
+    symbol: str,
+    direction: str,
+    entry_time: Optional[str] = None,
+    entry_price: float = 0.0,
+    account_id: str = "default",
+) -> str:
+    """Build a deterministic, epoch-unique TradeOutcome.trade_id (<= 128 chars)."""
+    acct = str(account_id or "default").strip().lower()
+    sym = str(symbol or "").strip().upper()
+    dir_norm = str(direction or "").strip().upper()
+    entry_str = str(entry_time or "").strip()
+    ts_part = _compact_ts_tag(entry_str)
+
+    fingerprint_raw = (
+        f"{acct}|{trade_pk}|{sym}|{dir_norm}|{entry_str}|{float(entry_price or 0.0):.6f}"
+    )
+    digest = hashlib.sha1(fingerprint_raw.encode("utf-8")).hexdigest()[:10]
+    acct_prefix = f"{acct[:12]}-" if acct and acct != "default" else ""
+    return f"pt-{acct_prefix}{trade_pk}-{ts_part}-{digest}"[:128]
+
+
+def _same_date_and_prices(
+    existing: Any,
+    *,
+    entry_price: float,
+    exit_price: float,
+    closed_at: str,
+) -> bool:
+    """Return True if existing row shares the same closed date and entry/exit prices."""
+    ex_date = str(getattr(existing, "closed_at", "") or "")[:10]
+    in_date = str(closed_at or "")[:10]
+    if ex_date and in_date and ex_date != in_date:
+        return False
+    return (
+        abs(float(getattr(existing, "entry_price", 0.0) or 0.0) - float(entry_price or 0.0)) <= 1e-4
+        and abs(float(getattr(existing, "exit_price", 0.0) or 0.0) - float(exit_price or 0.0)) <= 1e-4
+    )
+
+
+def _same_trade_identity(
+    existing: Any,
+    *,
+    symbol: str,
+    direction: str,
+    entry_time: Optional[str],
+    exit_time: Optional[str],
+    entry_price: float,
+    exit_price: float,
+    closed_at: str,
+) -> bool:
+    """Return True if an existing TradeOutcome row represents the same closed trade."""
+    ex_sym = str(getattr(existing, "symbol", "") or "").strip().upper()
+    in_sym = str(symbol or "").strip().upper()
+    if ex_sym != in_sym:
+        return False
+
+    ex_dir = str(getattr(existing, "direction", "") or "").strip().upper()
+    in_dir = str(direction or "").strip().upper()
+    if ex_dir and in_dir and ex_dir != in_dir:
+        return False
+
+    ex_entry_t = _norm_ts_cmp(getattr(existing, "entry_time", None))
+    in_entry_t = _norm_ts_cmp(entry_time)
+    ex_exit_t = _norm_ts_cmp(getattr(existing, "exit_time", None))
+    in_exit_t = _norm_ts_cmp(exit_time)
+
+    if ex_entry_t and in_entry_t and ex_entry_t != in_entry_t:
+        return False
+    if ex_exit_t and in_exit_t and ex_exit_t != in_exit_t:
+        return False
+
+    if bool(ex_entry_t) != bool(in_entry_t):
+        if ex_exit_t and in_exit_t:
+            return True
+        only_entry_dt = _parse_ts_ist(getattr(existing, "entry_time", None) or entry_time)
+        ref_date = str(closed_at or "")[:10] if ex_entry_t else str(getattr(existing, "closed_at", "") or "")[:10]
+        if only_entry_dt is not None and ref_date and only_entry_dt.date().isoformat() != ref_date:
+            return False
+        return _same_date_and_prices(
+            existing, entry_price=entry_price, exit_price=exit_price, closed_at=closed_at
+        )
+
+    if not (ex_entry_t and in_entry_t) and not (ex_exit_t and in_exit_t):
+        return _same_date_and_prices(
+            existing, entry_price=entry_price, exit_price=exit_price, closed_at=closed_at
+        )
+
+    return True
+
+
+def _disambiguate_trade_id(
+    base_trade_id: str,
+    *,
+    symbol: str,
+    direction: str,
+    entry_time: Optional[str],
+    exit_time: Optional[str],
+    entry_price: float,
+    exit_price: float,
+    closed_at: str,
+) -> str:
+    """Create a deterministic, <= 128-char disambiguated trade_id on epoch collision."""
+    ts_tag = _compact_ts_tag(entry_time or exit_time or closed_at)
+    payload = (
+        f"{base_trade_id}|{str(symbol or '').strip().upper()}|{str(direction or '').strip().upper()}|"
+        f"{str(entry_time or '').strip()}|{str(exit_time or '').strip()}|"
+        f"{float(entry_price or 0.0):.6f}|{float(exit_price or 0.0):.6f}"
+    )
+    if not entry_time and not exit_time:
+        payload += f"|{str(closed_at or '')[:10]}"
+
+    digest = hashlib.sha1(payload.encode("utf-8")).hexdigest()[:10]
+    suffix = f"-{ts_tag}-{digest}"
+    max_base = max(1, 128 - len(suffix))
+    return f"{base_trade_id[:max_base]}{suffix}"
+
+
+def _resolve_trade_id_for_insert(
+    session: Any,
+    outcome_cls: Any,
+    trade_id: Optional[str],
+    *,
+    symbol: str,
+    direction: str,
+    entry_time: Optional[str],
+    exit_time: Optional[str],
+    entry_price: float,
+    exit_price: float,
+    closed_at: str,
+) -> tuple[Optional[str], Optional[int]]:
+    """Return (resolved_trade_id, existing_duplicate_id) handling epoch collisions."""
+    if not trade_id:
+        return trade_id, None
+
+    identity_kwargs = dict(
+        symbol=symbol,
+        direction=direction,
+        entry_time=entry_time,
+        exit_time=exit_time,
+        entry_price=entry_price,
+        exit_price=exit_price,
+        closed_at=closed_at,
+    )
+    existing = session.query(outcome_cls).filter(outcome_cls.trade_id == trade_id).first()
+    if not existing:
+        return trade_id, None
+
+    if _same_trade_identity(existing, **identity_kwargs):
+        log.debug("Outcome for trade_id=%s already exists (id=%s) — skipping duplicate", trade_id, existing.id)
+        return None, existing.id
+
+    candidate_id = _disambiguate_trade_id(trade_id, **identity_kwargs)
+    log.warning(
+        "trade_id epoch collision for %s (existing id=%s %s entry=%s vs incoming %s entry=%s) — disambiguating to %s",
+        trade_id,
+        existing.id,
+        existing.symbol,
+        existing.entry_time,
+        symbol,
+        entry_time,
+        candidate_id,
+    )
+    candidates = [candidate_id] + [
+        f"{candidate_id[:128 - len(f'-e{i}')]}-e{i}" for i in range(2, 16)
+    ]
+    for cand in candidates:
+        row = session.query(outcome_cls).filter(outcome_cls.trade_id == cand).first()
+        if row is None:
+            return cand, None
+        if _same_trade_identity(row, **identity_kwargs):
+            log.debug("Outcome for disambiguated trade_id=%s already exists (id=%s) — skipping duplicate", cand, row.id)
+            return None, row.id
+    return candidates[-1], None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # TradeOutcomeLogger  — called by paper_trading._close_trade()
 # ─────────────────────────────────────────────────────────────────────────────
@@ -281,19 +499,25 @@ class TradeOutcomeLogger:
         try:
             from db.models import TradeOutcome
             session = _get_pg_session()
+            resolved_trade_id = trade_id
             try:
-                # Idempotency check on trade_id
-                if trade_id:
-                    existing = session.query(TradeOutcome).filter(
-                        TradeOutcome.trade_id == trade_id
-                    ).first()
-                    if existing:
-                        log.debug("Outcome for trade_id=%s already exists (id=%s) — skipping duplicate",
-                                  trade_id, existing.id)
-                        return existing.id
+                resolved_trade_id, dup_id = _resolve_trade_id_for_insert(
+                    session,
+                    TradeOutcome,
+                    trade_id,
+                    symbol=symbol,
+                    direction=direction,
+                    entry_time=entry_time,
+                    exit_time=exit_time,
+                    entry_price=entry_price,
+                    exit_price=exit_price,
+                    closed_at=closed_at,
+                )
+                if dup_id is not None:
+                    return dup_id
 
                 outcome = TradeOutcome(
-                    trade_id=trade_id,
+                    trade_id=resolved_trade_id,
                     symbol=symbol,
                     direction=direction,
                     signal_type=signal_type,
@@ -349,7 +573,7 @@ class TradeOutcomeLogger:
             except Exception as exc:
                 session.rollback()
                 if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
-                    log.debug("Duplicate outcome insert ignored for trade_id=%s", trade_id)
+                    log.debug("Duplicate outcome insert ignored for trade_id=%s", resolved_trade_id)
                 else:
                     log.error("TradeOutcomeLogger.log_closed_trade failed: %s", exc)
                 return None
@@ -864,23 +1088,42 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
     # The audit dict promises an `already_exists` count, so it has to be real:
     # `log_closed_trade` silently returns the existing id for a duplicate
     # trade_id, which used to make a re-run report every row as a fresh insert.
-    existing_ids: set[str] = set()
+    existing_by_tid: dict[str, SimpleNamespace] = {}
     try:
         from db.models import TradeOutcome
 
         session = _get_pg_session()
         try:
-            existing_ids = {
-                row[0]
-                for row in session.query(TradeOutcome.trade_id)
+            for row in (
+                session.query(
+                    TradeOutcome.trade_id,
+                    TradeOutcome.symbol,
+                    TradeOutcome.direction,
+                    TradeOutcome.entry_time,
+                    TradeOutcome.exit_time,
+                    TradeOutcome.entry_price,
+                    TradeOutcome.exit_price,
+                    TradeOutcome.closed_at,
+                )
                 .filter(TradeOutcome.trade_id.isnot(None))
                 .all()
-            }
+            ):
+                existing_by_tid[row[0]] = SimpleNamespace(
+                    trade_id=row[0],
+                    symbol=row[1],
+                    direction=row[2],
+                    entry_time=row[3],
+                    exit_time=row[4],
+                    entry_price=row[5],
+                    exit_price=row[6],
+                    closed_at=row[7],
+                )
         finally:
             session.close()
     except Exception as exc:
         log.debug("Backfill duplicate pre-check unavailable: %s", exc)
 
+    today_closed_at = datetime.now(tz=_IST).isoformat()
     for td in trades_list:
         status = td.get("status") or td.get("exit_reason", "")
         if status == "OPEN":
@@ -891,13 +1134,53 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
             stats["quarantined_test"] += 1
             continue
 
-        trade_id = f"pt-{td.get('id')}"
-        regime = str(td.get("regime") or "UNKNOWN").upper()
-        confidence = float(td.get("confidence") or 0.0)
+        trade_pk = td.get("id")
+        legacy_tid = f"pt-{trade_pk}"
+        direction = td.get("direction", "LONG")
+        entry_price = float(td.get("entry_price") or 0.0)
+        exit_price = float(td.get("exit_price") or 0.0)
+        entry_time = td.get("entry_time")
+        exit_time = td.get("exit_time")
+        canonical_tid = build_canonical_paper_trade_id(
+            trade_pk=trade_pk,
+            symbol=sym,
+            direction=direction,
+            entry_time=entry_time,
+            entry_price=entry_price,
+        )
+        disambig_tid = _disambiguate_trade_id(
+            legacy_tid,
+            symbol=sym,
+            direction=direction,
+            entry_time=entry_time,
+            exit_time=exit_time,
+            entry_price=entry_price,
+            exit_price=exit_price,
+            closed_at=today_closed_at,
+        )
 
-        if trade_id in existing_ids:
+        already_logged = False
+        for candidate in (legacy_tid, canonical_tid, disambig_tid):
+            existing_row = existing_by_tid.get(candidate)
+            if existing_row and _same_trade_identity(
+                existing_row,
+                symbol=sym,
+                direction=direction,
+                entry_time=entry_time,
+                exit_time=exit_time,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                closed_at=today_closed_at,
+            ):
+                already_logged = True
+                break
+
+        if already_logged:
             stats["already_exists"] += 1
             continue
+
+        regime = str(td.get("regime") or "UNKNOWN").upper()
+        confidence = float(td.get("confidence") or 0.0)
 
         # Check if complete
         is_complete = (
@@ -915,21 +1198,21 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
             stats["genuine_forward"] += 1
 
         out_id = logger.log_closed_trade(
-            trade_id=trade_id,
+            trade_id=legacy_tid,
             symbol=sym,
-            direction=td.get("direction", "LONG"),
+            direction=direction,
             signal_type=td.get("signal_type", "COMBINED"),
             regime=regime,
             rsi_at_entry=td.get("rsi_at_entry"),
             volume_above_avg=bool(td.get("volume_above_avg", False)),
-            entry_price=float(td.get("entry_price", 0.0)),
-            exit_price=float(td.get("exit_price", 0.0)),
+            entry_price=entry_price,
+            exit_price=exit_price,
             pnl_pct=float(td.get("pnl_pct", 0.0)),
             exit_reason=status,
             confidence=confidence,
             asset_class="CRYPTO" if "/" in sym else "EQUITY",
-            entry_time=td.get("entry_time"),
-            exit_time=td.get("exit_time"),
+            entry_time=entry_time,
+            exit_time=exit_time,
             stop_loss=td.get("stop_loss"),
             target=td.get("target"),
             pnl=td.get("total_pnl"),
@@ -937,7 +1220,17 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
             environment=env,
         )
         if out_id is not None:
-            existing_ids.add(trade_id)
+            stored_tid = disambig_tid if legacy_tid in existing_by_tid else legacy_tid
+            existing_by_tid[stored_tid] = SimpleNamespace(
+                trade_id=stored_tid,
+                symbol=sym,
+                direction=direction,
+                entry_time=entry_time,
+                exit_time=exit_time,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                closed_at=today_closed_at,
+            )
 
     return stats
 

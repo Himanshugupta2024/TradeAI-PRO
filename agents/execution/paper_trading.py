@@ -14,8 +14,11 @@ Upgrades:
   - Cooldown timer per symbol
 """
 
+import functools
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from datetime import datetime, date, timezone, timedelta
 from typing import Optional, Dict, Any, List
@@ -269,6 +272,15 @@ class PaperTrade:
     exclusion_reason: str = ""
 
 
+def _with_state_lock(fn):
+    """Serialize state reads/writes/sync on a PaperTradingEngine instance."""
+    @functools.wraps(fn)
+    def _locked(self, *args, **kwargs):
+        with self._get_state_lock():
+            return fn(self, *args, **kwargs)
+    return _locked
+
+
 class PaperTradingEngine:
     """
     Paper trading engine with full risk management.
@@ -335,11 +347,23 @@ class PaperTradingEngine:
         # Equity history for performance tracking
         self.equity_history: list[dict] = []
 
+        # Thread synchronization & cross-process DB sync cooldown tracking
+        self._state_lock = threading.RLock()
+        self._last_db_sync_mono: float | None = None
+
         # Load existing history
         self._load()
 
+    def _get_state_lock(self) -> threading.RLock:
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._state_lock = lock
+        return lock
+
     # ── Public API ───────────────────────────────────────
 
+    @_with_state_lock
     def execute(
         self,
         symbol: str,
@@ -824,6 +848,7 @@ class PaperTradingEngine:
             return opened if opened > target else target
         return opened if opened < target else target
 
+    @_with_state_lock
     def update_prices(self, prices: dict[str, dict], atr_values: dict[str, float] = None) -> list[PaperTrade]:
         """
         Check open trades against current prices and close if SL/TP hit.
@@ -949,6 +974,7 @@ class PaperTradingEngine:
 
         return closed
 
+    @_with_state_lock
     def reconcile_open_trades(self, bars_by_symbol: dict[str, list[dict]]) -> list[PaperTrade]:
         """Replay bars that arrived while this process was not running.
 
@@ -1052,6 +1078,7 @@ class PaperTradingEngine:
 
         return closed
 
+    @_with_state_lock
     def check_eod_squareoff(self, prices: dict[str, dict] = None, dt: Optional[datetime] = None) -> list[PaperTrade]:
         """
         Auto-square-off open intraday equity trades at or after 15:15 IST (Mon-Fri).
@@ -1100,6 +1127,7 @@ class PaperTradingEngine:
             self._save()
         return closed
 
+    @_with_state_lock
     def tick_cooldowns(self):
         """Decrement all cooldown timers by 1. Call once per candle."""
         for symbol in list(self._cooldowns):
@@ -1107,6 +1135,7 @@ class PaperTradingEngine:
             if self._cooldowns[symbol] <= 0:
                 del self._cooldowns[symbol]
 
+    @_with_state_lock
     def close_manual(self, trade_id: int, exit_price: float) -> PaperTrade | None:
         """Manually close a trade at a specified price."""
         try:
@@ -1126,6 +1155,7 @@ class PaperTradingEngine:
                 return trade
         return None
 
+    @_with_state_lock
     def get_open_trades(self, current_prices: dict = None) -> list[dict]:
         """Get all open trades as dicts with optional live pricing & unrealized PnL."""
         current_prices = current_prices or {}
@@ -1152,11 +1182,13 @@ class PaperTradingEngine:
             results.append(td)
         return results
 
+    @_with_state_lock
     def get_history(self, limit: int = 50) -> list[dict]:
         """Get closed trade history."""
         closed = [t for t in self.trades if t.status != "OPEN"]
         return [asdict(t) for t in closed[-limit:]]
 
+    @_with_state_lock
     def get_equity_curve(self) -> list[dict]:
         """Get equity curve data points."""
         if not self.equity_history:
@@ -1170,6 +1202,7 @@ class PaperTradingEngine:
             return curve
         return self.equity_history
 
+    @_with_state_lock
     def get_portfolio_equity(self, current_prices: dict = None) -> dict:
         """Calculate live equity including floating mark-to-market (MTM) of open trades."""
         current_prices = dict(current_prices or {})
@@ -1246,6 +1279,7 @@ class PaperTradingEngine:
             "open_positions": len(self.open_trades),
         }
 
+    @_with_state_lock
     def reset_account(self, new_capital: float = 100000.0, clear_trades: bool = False) -> dict:
         """Reset or reconfigure self-learning paper capital."""
         if new_capital > 0:
@@ -1276,6 +1310,7 @@ class PaperTradingEngine:
         forex_cap = min(global_cap, max(1, int(os.getenv("PAPER_MAX_OPEN_FOREX", str(getattr(settings, "PAPER_MAX_OPEN_FOREX", 2))))))
         return {"equity": eq_cap, "global": global_cap, "forex": forex_cap}
 
+    @_with_state_lock
     def get_open_bucket_counts(self) -> dict[str, int]:
         """Count current open positions per bucket (EQUITY vs GLOBAL/CRYPTO/FOREX)."""
         counts = {"EQUITY": 0, "GLOBAL": 0, "CRYPTO": 0, "FOREX": 0}
@@ -1288,6 +1323,7 @@ class PaperTradingEngine:
                 counts["EQUITY"] += 1
         return counts
 
+    @_with_state_lock
     def get_slot_buckets_summary(self) -> dict[str, Any]:
         limits = self.get_bucket_limits()
         counts = self.get_open_bucket_counts()
@@ -1298,6 +1334,7 @@ class PaperTradingEngine:
             "crypto": {"open": counts["CRYPTO"]},
         }
 
+    @_with_state_lock
     def get_stats(self, current_prices: dict = None) -> dict:
         """Get performance stats."""
         max_open = self._max_open_positions_limit()
@@ -1443,6 +1480,7 @@ class PaperTradingEngine:
             ],
         }
 
+    @_with_state_lock
     def get_portfolio_heat_pct(self) -> float:
         """Current portfolio heat = open risk (converted to base currency) / capital."""
         if self.capital <= 0:
@@ -1458,6 +1496,7 @@ class PaperTradingEngine:
             open_risk_base += native_risk * fx
         return max(open_risk_base / self.capital, 0.0)
 
+    @_with_state_lock
     def get_risk_state(self) -> dict:
         """Expose live risk guard state for API consumers."""
         self._update_circuit_breaker_state()
@@ -1487,6 +1526,7 @@ class PaperTradingEngine:
             "slot_buckets": self.get_slot_buckets_summary(),
         }
 
+    @_with_state_lock
     def reset_circuit_breaker(self, rebase_capital: bool = False) -> dict:
         """Manual risk reset; can optionally rebase initial capital to current capital."""
         if rebase_capital and self.capital > 0:
@@ -1587,6 +1627,7 @@ class PaperTradingEngine:
 
     # ── Dynamic sizing helpers ────────────────────────────────────────────
 
+    @_with_state_lock
     def kelly_edge_stats(self) -> dict | None:
         """Empirical edge from this engine's own closed trades.
 
@@ -1803,13 +1844,14 @@ class PaperTradingEngine:
                 f"drawdown {drawdown * 100:.2f}% >= {settings.CIRCUIT_BREAKER_THRESHOLD * 100:.2f}%"
             )
 
+    @_with_state_lock
     def _close_trade(self, trade: PaperTrade, exit_price: float, status: str, exit_time: str | None = None):
         """Close a trade and update metrics.
 
         ``exit_time`` lets reconciliation stamp the bar timestamp that actually
         breached the stop instead of the wall-clock time the replay happened.
         """
-        if trade.status in ("CLOSED_TP", "CLOSED_SL", "CLOSED_TRAIL", "CLOSED_MANUAL"):
+        if trade.status in ("CLOSED_TP", "CLOSED_SL", "CLOSED_TRAIL", "CLOSED_MANUAL", "CLOSED_EOD_SQUAREOFF"):
             log.warning("Trade #%s is already closed (%s). Skipping duplicate close.", trade.id, trade.status)
             return
 
@@ -1944,11 +1986,19 @@ class PaperTradingEngine:
 
         # ── Self-learning: log outcome to PostgreSQL (trade_outcomes_pg) ──
         try:
-            from agents.analytics.feedback_loop import TradeOutcomeLogger
+            from agents.analytics.feedback_loop import build_canonical_paper_trade_id
             logger = _get_outcome_logger()
             asset_class = "CRYPTO" if "/" in trade.symbol else ("FOREX" if any(fx in trade.symbol for fx in ("INR", "USD", "EUR", "GBP", "JPY")) and "/" in trade.symbol else "EQUITY")
+            canonical_trade_id = build_canonical_paper_trade_id(
+                trade_pk=trade.id,
+                symbol=trade.symbol,
+                direction=trade.direction,
+                entry_time=trade.entry_time,
+                entry_price=trade.entry_price,
+                account_id=self.account_id,
+            )
             logger.log_closed_trade(
-                trade_id=f"pt-{trade.id}",
+                trade_id=canonical_trade_id,
                 symbol=trade.symbol,
                 direction=trade.direction,
                 signal_type=getattr(trade, "signal_type", "COMBINED"),
@@ -1976,6 +2026,7 @@ class PaperTradingEngine:
         except Exception as _fb_err:
             log.debug("Feedback logger skipped: %s", _fb_err)
 
+    @_with_state_lock
     def _save(self):
         """Persist paper trading state to DB runtime state atomically with local backup."""
         data = {
@@ -2003,6 +2054,7 @@ class PaperTradingEngine:
             except Exception as f_err:
                 log.debug("Atomic file backup skipped: %s", f_err)
 
+    @_with_state_lock
     def _load_from_payload(self, data: dict) -> None:
         self.capital = data.get("capital", self.initial_capital)
         self.initial_capital = data.get("initial_capital", self.initial_capital)
@@ -2103,6 +2155,7 @@ class PaperTradingEngine:
                     atr=0.0,
                 )
 
+    @_with_state_lock
     def _load(self):
         """Load state from DB runtime state, with automatic legacy key migration and fail-loud DB safety."""
         try:
@@ -2149,3 +2202,217 @@ class PaperTradingEngine:
             log.debug("Loaded %d trades from %s", len(self.trades), self.log_file)
         except (json.JSONDecodeError, TypeError) as err:
             log.error("Could not load trade history from %s: %s", self.log_file, err)
+
+    @staticmethod
+    def _build_trade_fingerprint_tuple(
+        *,
+        trade_id: Any,
+        symbol: Any,
+        direction: Any,
+        status: Any,
+        entry_price: Any,
+        stop_loss: Any,
+        target: Any,
+        quantity: Any,
+        partial_taken: Any,
+        exit_price: Any,
+        exit_time: Any,
+        total_pnl: Any,
+        last_checked_bar_ts: Any,
+    ) -> tuple:
+        return (
+            int(trade_id or 0),
+            str(symbol or ""),
+            str(direction or "LONG"),
+            str(status or "OPEN"),
+            round(float(entry_price or 0.0), 6),
+            round(float(stop_loss or 0.0), 6),
+            round(float(target or 0.0), 6),
+            round(float(1.0 if quantity is None else quantity), 6),
+            bool(partial_taken),
+            round(float(exit_price or 0.0), 6),
+            str(exit_time or ""),
+            round(float(total_pnl or 0.0), 4),
+            str(last_checked_bar_ts or ""),
+        )
+
+    def _memory_state_fingerprint(self) -> tuple:
+        trade_sigs = tuple(
+            self._build_trade_fingerprint_tuple(
+                trade_id=t.id,
+                symbol=t.symbol,
+                direction=t.direction,
+                status=t.status,
+                entry_price=t.entry_price,
+                stop_loss=t.stop_loss,
+                target=t.target,
+                quantity=t.quantity,
+                partial_taken=t.partial_taken,
+                exit_price=t.exit_price,
+                exit_time=t.exit_time,
+                total_pnl=t.total_pnl,
+                last_checked_bar_ts=t.last_checked_bar_ts,
+            )
+            for t in self.trades
+        )
+        trade_counter = max((int(t.id or 0) for t in self.trades), default=0)
+        daily_pnl_sig = tuple(
+            sorted((str(k), round(float(v or 0.0), 4)) for k, v in (self._daily_pnl or {}).items())
+        )
+        cooldowns_sig = tuple(
+            sorted((self._normalize_symbol(str(k)), int(v or 0)) for k, v in (self._cooldowns or {}).items())
+        )
+        return (
+            len(self.trades),
+            trade_counter,
+            round(float(self.capital or 0.0), 4),
+            round(float(self.initial_capital or 0.0), 4),
+            int(self._consecutive_losses or 0),
+            bool(self._circuit_breaker_active),
+            str(self._circuit_breaker_reason or ""),
+            daily_pnl_sig,
+            cooldowns_sig,
+            trade_sigs,
+        )
+
+    def _payload_state_fingerprint(self, data: dict) -> tuple | None:
+        try:
+            trades_raw = data.get("trades") or []
+            if not isinstance(trades_raw, list):
+                return None
+            trade_sigs = []
+            max_id = 0
+            for td in trades_raw:
+                if not isinstance(td, dict):
+                    return None
+                tid = int(td.get("id") or 0)
+                if tid > max_id:
+                    max_id = tid
+                qty_val = td["quantity"] if "quantity" in td else 1.0
+                trade_sigs.append(
+                    self._build_trade_fingerprint_tuple(
+                        trade_id=tid,
+                        symbol=td.get("symbol"),
+                        direction=td.get("direction") or "LONG",
+                        status=td.get("status") or "OPEN",
+                        entry_price=td.get("entry_price"),
+                        stop_loss=td.get("stop_loss"),
+                        target=td.get("target"),
+                        quantity=qty_val,
+                        partial_taken=td.get("partial_taken", False),
+                        exit_price=td.get("exit_price"),
+                        exit_time=td.get("exit_time"),
+                        total_pnl=td.get("total_pnl"),
+                        last_checked_bar_ts=td.get("last_checked_bar_ts"),
+                    )
+                )
+            cap = data.get("capital", self.initial_capital)
+            init_cap = data.get("initial_capital", self.initial_capital)
+            raw_daily = data.get("daily_pnl") or {}
+            raw_cooldowns = data.get("cooldowns") or {}
+            return (
+                len(trades_raw),
+                max_id,
+                round(float(self.initial_capital if cap is None else cap), 4),
+                round(float(self.initial_capital if init_cap is None else init_cap), 4),
+                int(data.get("consecutive_losses") or 0),
+                bool(data.get("circuit_breaker_active", False)),
+                str(data.get("circuit_breaker_reason") or ""),
+                tuple(sorted((str(k), round(float(v or 0.0), 4)) for k, v in raw_daily.items())),
+                tuple(sorted((self._normalize_symbol(str(k)), int(v or 0)) for k, v in raw_cooldowns.items())),
+                tuple(trade_sigs),
+            )
+        except (TypeError, ValueError):
+            return None
+
+    def _snapshot_mutable_state(self) -> dict[str, Any]:
+        return {
+            "capital": self.capital,
+            "initial_capital": self.initial_capital,
+            "consecutive_losses": self._consecutive_losses,
+            "last_trade_date": self._last_trade_date,
+            "daily_pnl": dict(self._daily_pnl),
+            "cooldowns": dict(self._cooldowns),
+            "circuit_breaker_active": self._circuit_breaker_active,
+            "circuit_breaker_reason": self._circuit_breaker_reason,
+            "equity_history": list(self.equity_history),
+            "trades": list(self.trades),
+            "open_trades": list(self.open_trades),
+            "trade_counter": self._trade_counter,
+            "trailing_states": dict(getattr(self.trailing_manager, "_states", {})),
+        }
+
+    def _restore_mutable_state(self, snap: dict[str, Any]) -> None:
+        self.capital = snap["capital"]
+        self.initial_capital = snap["initial_capital"]
+        self._consecutive_losses = snap["consecutive_losses"]
+        self._last_trade_date = snap["last_trade_date"]
+        self._daily_pnl = snap["daily_pnl"]
+        self._cooldowns = snap["cooldowns"]
+        self._circuit_breaker_active = snap["circuit_breaker_active"]
+        self._circuit_breaker_reason = snap["circuit_breaker_reason"]
+        self.equity_history = snap["equity_history"]
+        self.trades = snap["trades"]
+        self.open_trades = snap["open_trades"]
+        self._trade_counter = snap["trade_counter"]
+        if hasattr(self.trailing_manager, "_states"):
+            self.trailing_manager._states = snap["trailing_states"]
+
+    @_with_state_lock
+    def sync_from_db(self, *, min_interval_sec: float = 5.0) -> bool:
+        """Thread-safely reload state from DB runtime_state if another worker updated it."""
+        now_mono = time.monotonic()
+        last_sync = getattr(self, "_last_db_sync_mono", None)
+        if min_interval_sec > 0 and last_sync is not None and (now_mono - last_sync) < min_interval_sec:
+            return False
+
+        try:
+            data = get_runtime_state(self._state_key)
+        except DatabaseStateError as dse:
+            log.warning(
+                "sync_from_db failed for key=%s due to DB error (keeping live state): %s",
+                self._state_key,
+                dse,
+            )
+            return False
+        except Exception as exc:
+            log.warning(
+                "sync_from_db unexpected read error for key=%s (keeping live state): %s",
+                self._state_key,
+                exc,
+            )
+            return False
+
+        self._last_db_sync_mono = time.monotonic()
+
+        if not isinstance(data, dict) or ("trades" not in data and "capital" not in data):
+            return False
+
+        incoming_fp = self._payload_state_fingerprint(data)
+        if incoming_fp is None:
+            log.warning("sync_from_db ignored malformed payload for key=%s", self._state_key)
+            return False
+
+        if self._memory_state_fingerprint() == incoming_fp:
+            return False
+
+        snapshot = self._snapshot_mutable_state()
+        try:
+            self._load_from_payload(data)
+        except Exception as exc:
+            self._restore_mutable_state(snapshot)
+            log.error(
+                "sync_from_db failed to apply payload for key=%s (restored live state): %s",
+                self._state_key,
+                exc,
+            )
+            return False
+
+        log.info(
+            "Synced PaperTradingEngine from DB key=%s: %d trades (%d open), capital=%.2f",
+            self._state_key,
+            len(self.trades),
+            len(self.open_trades),
+            self.capital,
+        )
+        return True
