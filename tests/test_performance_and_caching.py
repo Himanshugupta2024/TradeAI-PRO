@@ -90,13 +90,22 @@ async def test_single_flight_refresh_concurrency():
         inner_call_count += 1
         await asyncio.sleep(0.05)  # Simulate network latency
 
-    # Reset any previous refresh task
-    svc._refresh_task = None
+    from datetime import datetime as _dt
 
-    with patch.object(svc, "_refresh_market_data_inner", side_effect=_mock_inner):
-        # Fire 20 concurrent calls
-        tasks = [svc._refresh_market_data() for _ in range(20)]
-        await asyncio.gather(*tasks)
+    # Reset any previous refresh task, lock, and min-interval guard from earlier tests
+    prev_last_refresh = svc._last_refresh
+    svc._refresh_task = None
+    svc._refresh_task_lock = None
+    svc._last_refresh = _dt.min
+
+    try:
+        with patch.object(svc, "_refresh_market_data_inner", side_effect=_mock_inner):
+            # Fire 20 concurrent calls
+            tasks = [svc._refresh_market_data() for _ in range(20)]
+            await asyncio.gather(*tasks)
+    finally:
+        svc._last_refresh = prev_last_refresh
+        svc._refresh_task = None
 
     assert inner_call_count == 1, f"Expected 1 underlying refresh, got {inner_call_count}"
 

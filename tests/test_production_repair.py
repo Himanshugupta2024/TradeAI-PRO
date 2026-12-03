@@ -253,8 +253,43 @@ def test_session_prior_eod_candle_leakage_during_market_hours():
 
 # ── 6. Institutional Trade Flow Naming & Date Formatting ───────────────────
 
-def test_institutional_flow_naming_and_formatting():
+def test_institutional_flow_naming_and_formatting(monkeypatch):
     """Verify residual category is renamed to Estimated Other / Residual and has unit disclosures."""
+    import json
+    import agents.market_intelligence.market_data as md
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps([
+                {
+                    "category": "FII/FPI",
+                    "date": "03-Dec-2026",
+                    "buyValue": "12000.0",
+                    "sellValue": "10500.0",
+                    "netValue": "1500.0",
+                },
+                {
+                    "category": "DII",
+                    "date": "03-Dec-2026",
+                    "buyValue": "9000.0",
+                    "sellValue": "8000.0",
+                    "netValue": "1000.0",
+                },
+            ]).encode("utf-8")
+
+    monkeypatch.setattr(md, "_tradeflow_cache", None)
+    monkeypatch.setattr(md, "_tradeflow_fetched_at", 0.0)
+    monkeypatch.setattr(md.urllib.request, "urlopen", lambda *a, **kw: _FakeResp())
+    monkeypatch.setattr(md, "_fetch_fo_flow", lambda *a, **kw: {})
+    monkeypatch.setattr(md, "_fetch_usdinr_change_pct", lambda: 0.0)
+    monkeypatch.setattr(md, "_save_tf_history", lambda *a, **kw: None)
+
     flow = fetch_fii_dii_flow()
     assert "flows" in flow
     cat_names = [c["category"] for c in flow["flows"]]

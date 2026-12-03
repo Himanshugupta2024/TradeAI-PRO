@@ -15,9 +15,6 @@ def test_default_confluence_min_votes_is_two():
 
 
 def test_morning_scan_endpoint_reports_scanned_empty_when_today_ran_with_zero(monkeypatch):
-    from datetime import date
-
-    ist_today = datetime.now(timezone(datetime.now().astimezone().utcoffset() or timezone.utc)).date()
     import api.routers.swing as swing_router
 
     class _FakeQuery:
