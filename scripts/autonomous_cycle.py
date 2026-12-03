@@ -402,6 +402,7 @@ async def run_single_autonomous_cycle(
         crypto_enabled = is_crypto_forex_enabled()
 
         dynamic_selection_result: Optional[dict[str, Any]] = None
+        stage_b_ohlcv: dict[str, dict[str, Any]] = {"5m": {}, "1d": {}}
         is_dynamic_mode = universe_arg.strip().lower() == "dynamic"
 
         if is_premarket_window:
@@ -426,6 +427,7 @@ async def run_single_autonomous_cycle(
                 force_scan=force_scan,
                 force_refresh=force_scan or premarket_prep,
                 premarket_override=bool(is_premarket_window and not is_nse_open),
+                ohlcv_cache_out=stage_b_ohlcv,
             )
             summary["dynamic_selector"] = {
                 "status": dynamic_selection_result.get("status"),
@@ -647,7 +649,9 @@ async def run_single_autonomous_cycle(
                     if is_crypto:
                         df = await asyncio.to_thread(fetch_historical, sym, "5m", 3)
                     else:
-                        df = await asyncio.to_thread(_fetch_nse_df_any, sym, "5d", "5m")
+                        df = stage_b_ohlcv.get("5m", {}).get(sym)
+                        if df is None or (hasattr(df, "empty") and df.empty):
+                            df = await asyncio.to_thread(_fetch_nse_df_any, sym, "5d", "5m")
 
                     if df is None or df.empty or len(df) < 15:
                         logger.debug("[Fetch] Insufficient data for %s", sym)
@@ -667,7 +671,9 @@ async def run_single_autonomous_cycle(
                         if is_crypto:
                             htf_df = await asyncio.to_thread(fetch_historical, sym, "1h", 30)
                         else:
-                            htf_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "60d", "1d")
+                            htf_df = stage_b_ohlcv.get("1d", {}).get(sym)
+                            if htf_df is None or (hasattr(htf_df, "empty") and htf_df.empty):
+                                htf_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "60d", "1d")
                     except Exception:
                         htf_df = None
 

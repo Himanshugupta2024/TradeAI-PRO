@@ -230,6 +230,7 @@ class DynamicStockSelector:
         premarket_override: bool = False,
         ohlcv_5m_map: dict[str, Any] | None = None,
         ohlcv_1d_map: dict[str, Any] | None = None,
+        ohlcv_cache_out: dict[str, dict[str, Any]] | None = None,
         quotes_override: dict[str, Any] | None = None,
         baselines_override: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -309,11 +310,16 @@ class DynamicStockSelector:
         stage_a_cands = stage_a_out["candidates"]
 
         # 5. Stage B — Deep Technical Analysis (only 15-20 candidates)
+        working_5m_map = dict(ohlcv_5m_map or {})
+        working_1d_map = dict(ohlcv_1d_map or {})
         stage_b_cands = await analyze_shortlist(
             stage_a_cands,
-            ohlcv_5m_map=ohlcv_5m_map,
-            ohlcv_1d_map=ohlcv_1d_map,
+            ohlcv_5m_map=working_5m_map,
+            ohlcv_1d_map=working_1d_map,
         )
+        if isinstance(ohlcv_cache_out, dict):
+            ohlcv_cache_out["5m"] = working_5m_map
+            ohlcv_cache_out["1d"] = working_1d_map
 
         # 6. Stage C — Weighted Ranking & Anti-Concentration Diversification (0-5)
         bm_chg = float((stage_a_out.get("benchmark") or {}).get("change_pct") or 0.0)

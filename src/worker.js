@@ -182,7 +182,6 @@ const HEAVY_ANALYTICS_PATHS = new Set([
   "/api/edge/risk-gauge",
   "/api/edge/top-setups",
   "/api/edge/macro-heatmap",
-  "/api/selector/daily",
   "/api/selector/walkforward",
   "/api/crypto/intelligence",
   "/api/crypto/prediction",

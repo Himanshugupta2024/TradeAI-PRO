@@ -403,16 +403,23 @@ async def analyze_shortlist(
             except Exception as exc:
                 logger.warning("[StageB] Batch 1d OHLCV fetch failed: %s", exc)
 
-    results: list[StageBCandidate] = []
-    for cand in stage_a_candidates:
-        sym = cand.symbol
-        res = await asyncio.to_thread(
-            _analyze_single_candidate_sync,
-            cand,
-            map_5m.get(sym),
-            map_1d.get(sym),
-        )
-        if res is not None:
-            results.append(res)
+    if ohlcv_5m_map is not None:
+        ohlcv_5m_map.update(map_5m)
+    if ohlcv_1d_map is not None:
+        ohlcv_1d_map.update(map_1d)
 
-    return results
+    # Bounded concurrency (Semaphore=4) speeds up Stage B ~3-4x without breaching 512MB RAM caps
+    sem = asyncio.Semaphore(4)
+
+    async def _analyze_bounded(cand: StageACandidate) -> Optional[StageBCandidate]:
+        async with sem:
+            sym = cand.symbol
+            return await asyncio.to_thread(
+                _analyze_single_candidate_sync,
+                cand,
+                map_5m.get(sym),
+                map_1d.get(sym),
+            )
+
+    raw_results = await asyncio.gather(*(_analyze_bounded(c) for c in stage_a_candidates))
+    return [res for res in raw_results if res is not None]

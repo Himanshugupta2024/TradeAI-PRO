@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import ssl
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -36,6 +37,7 @@ _tradeflow_cache: dict = {}
 _tradeflow_fetched_at: float = 0.0
 _tradeflow_persisted_fetched_at: str | None = None
 _TRADEFLOW_CACHE_TTL = 300  # 5 minutes — NSE updates data once per day
+_tradeflow_lock = threading.Lock()
 _usdinr_cache: dict[str, Any] = {"fetched_at": 0.0, "change_pct": None}
 
 
@@ -379,12 +381,21 @@ def _resolve_sentiment(fii_net: float, dii_net: float, fii_magnitude: str) -> st
 
 def fetch_fii_dii_flow() -> dict:
     """
-    Fetch real FII/DII institutional flow from NSE public API.
+    Fetch real FII/DII institutional flow from NSE public API (single-flight locked).
     URL: https://www.nseindia.com/api/fiidiiTradeReact
+    """
+    if _tradeflow_cache and (time.time() - _tradeflow_fetched_at) < _TRADEFLOW_CACHE_TTL:
+        return _tradeflow_cache
 
-    Caches result for 5 minutes. Persists rolling history to
-    tradeflow_history.json for trend charts.
-    Falls back to last cached data (or placeholder) on failure.
+    with _tradeflow_lock:
+        if _tradeflow_cache and (time.time() - _tradeflow_fetched_at) < _TRADEFLOW_CACHE_TTL:
+            return _tradeflow_cache
+        return _fetch_fii_dii_flow_uncached()
+
+
+def _fetch_fii_dii_flow_uncached() -> dict:
+    """
+    Uncached NSE FII/DII fetcher (invoked under _tradeflow_lock).
     """
     global _tradeflow_cache, _tradeflow_fetched_at
 
