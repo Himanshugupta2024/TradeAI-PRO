@@ -177,19 +177,42 @@ def test_outcome_resolution_all_permutations():
     first_pick = report["picks"][0]
     sym = first_pick["symbol"]
     plan = first_pick["trade_plan"]
+    direction = plan["direction"]
     trigger = plan["trigger_price"]
     stop = plan["stop_loss"]
     t1 = plan["target_1"]
 
-    # Case A: RESOLVED_WIN (hits T1)
-    candles_win = {
-        sym: {
-            "open": trigger,
-            "high": t1 + 5.0,
-            "low": stop + 2.0,
-            "close": t1,
+    safe_mid = round((trigger + stop) / 2.0, 2)
+    t1_mid = round((trigger + t1) / 2.0, 2)
+
+    if direction == "LONG":
+        candles_win = {sym: {"open": trigger, "high": t1 + 5.0, "low": safe_mid, "close": t1}}
+        candles_loss = {sym: {"open": trigger, "high": t1_mid, "low": stop - 2.0, "close": stop}}
+        candles_not_trig = {
+            sym: {
+                "open": safe_mid,
+                "high": min(trigger - 0.05, safe_mid + 0.1),
+                "low": stop + 0.05,
+                "close": safe_mid,
+            }
         }
-    }
+        candles_inval = {sym: {"open": stop - 5.0, "high": trigger + 5.0, "low": stop - 10.0, "close": trigger}}
+        candles_ambig = {sym: {"open": trigger, "high": t1 + 10.0, "low": stop - 10.0, "close": trigger}}
+    else:  # SHORT: t1 < trigger < stop
+        candles_win = {sym: {"open": trigger, "high": safe_mid, "low": t1 - 5.0, "close": t1}}
+        candles_loss = {sym: {"open": trigger, "high": stop + 2.0, "low": t1_mid, "close": stop}}
+        candles_not_trig = {
+            sym: {
+                "open": safe_mid,
+                "high": stop - 0.05,
+                "low": max(trigger + 0.05, safe_mid - 0.1),
+                "close": safe_mid,
+            }
+        }
+        candles_inval = {sym: {"open": stop + 5.0, "high": stop + 10.0, "low": trigger - 5.0, "close": trigger}}
+        candles_ambig = {sym: {"open": trigger, "high": stop + 10.0, "low": t1 - 10.0, "close": trigger}}
+
+    # Case A: RESOLVED_WIN (hits T1)
     res_win = resolve_report_outcomes(report_id, candles_win)
     assert res_win["ok"] is True
     updated_pick = res_win["report"]["picks"][0]
@@ -197,55 +220,22 @@ def test_outcome_resolution_all_permutations():
     assert updated_pick["outcome_details"]["exit_price"] == t1
 
     # Case B: RESOLVED_LOSS (hits Stop Loss)
-    candles_loss = {
-        sym: {
-            "open": trigger,
-            "high": trigger + 1.0,
-            "low": stop - 2.0,
-            "close": stop,
-        }
-    }
     res_loss = resolve_report_outcomes(report_id, candles_loss)
     updated_pick = res_loss["report"]["picks"][0]
     assert updated_pick["outcome_status"] == "RESOLVED_LOSS"
     assert updated_pick["outcome_details"]["exit_price"] == stop
 
-    # Case C: NOT_TRIGGERED (high below trigger, open safely between stop and trigger)
-    safe_mid = round((trigger + stop) / 2.0, 2)
-    candles_not_trig = {
-        sym: {
-            "open": safe_mid,
-            "high": trigger - 0.5,
-            "low": safe_mid - 0.2,
-            "close": safe_mid,
-        }
-    }
+    # Case C: NOT_TRIGGERED (session never reaches trigger, open safely inside stop..trigger)
     res_not_trig = resolve_report_outcomes(report_id, candles_not_trig)
     updated_pick = res_not_trig["report"]["picks"][0]
     assert updated_pick["outcome_status"] == "NOT_TRIGGERED"
 
-    # Case D: INVALIDATED (gap down below stop)
-    candles_inval = {
-        sym: {
-            "open": stop - 5.0,
-            "high": trigger + 5.0,
-            "low": stop - 10.0,
-            "close": trigger,
-        }
-    }
+    # Case D: INVALIDATED (adverse gap open past stop)
     res_inval = resolve_report_outcomes(report_id, candles_inval)
     updated_pick = res_inval["report"]["picks"][0]
     assert updated_pick["outcome_status"] == "INVALIDATED"
 
     # Case E: AMBIGUOUS (session range covers both target and stop)
-    candles_ambig = {
-        sym: {
-            "open": trigger,
-            "high": t1 + 10.0,
-            "low": stop - 10.0,
-            "close": trigger,
-        }
-    }
     res_ambig = resolve_report_outcomes(report_id, candles_ambig)
     updated_pick = res_ambig["report"]["picks"][0]
     assert updated_pick["outcome_status"] == "AMBIGUOUS"

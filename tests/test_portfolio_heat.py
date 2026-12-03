@@ -96,7 +96,7 @@ def test_blocks_second_trade_in_same_sector(monkeypatch):
         # Second banking trade (ICICIBANK) must be blocked by sector limit
         t2 = engine.execute("ICICIBANK", "LONG", 100, 99, 103)
         assert t2 is None
-        assert "Sector concentration limit reached for BANKING" in engine.last_rejection_reason
+        assert "Sector concentration limit reached for Banking" in engine.last_rejection_reason
 
         # Trade from another sector (TCS -> IT) should pass
         t3 = engine.execute("TCS", "LONG", 100, 99, 103)

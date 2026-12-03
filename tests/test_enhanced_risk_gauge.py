@@ -279,7 +279,7 @@ def test_paper_trading_sector_concentration_guardrail(tmp_path):
         atr=6.0,
     )
     assert t3 is None
-    assert "Sector concentration limit reached for BANKING" in engine.last_rejection_reason
+    assert "Sector concentration limit reached for Banking" in engine.last_rejection_reason
 
     # Trade in a different sector (e.g. IT - TCS) should still be allowed
     t_it = engine.execute(

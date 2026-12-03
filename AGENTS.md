@@ -101,6 +101,14 @@ Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
   - Keep read-only crypto telemetry endpoints aligned on `is_crypto_research_allowed()` (off-hours ≥18:00 IST & weekends permitted) while keeping paper/automated execution gated on `is_crypto_forex_enabled()`.
   - Transient `"warming_up"` JSON responses (e.g. cold `/api/crypto/meme`) must set `Cache-Control: no-store` so `src/worker.js` does not cache empty `0/0/0/0` responses at the edge.
   - Compute crypto market breadth/mood over the full filtered USDT universe before slicing top-7 mover display lists (`7 vs 7` slices artificially pin breadth to `0%` and mood to `NEUTRAL`).
+- AI Forecast (`M1–M4`) & Calibration Contracts (`agents/ai_engine/`, `agents/data_ingestion/nse_fetcher.py`, `scripts/train_and_publish.py`):
+  - Daily NSE fetch (`nse_fetcher.py`) must allow multi-year history (`max(HISTORICAL_DAYS, 3650)`) and bypass truncated cached daily windows (`< int(since_days * 0.45)`) via direct `yfinance`, otherwise pooled 5y training (`DEFAULT_NSE_SYMBOLS`, `--days 1825`) silently trains on tiny slices.
+  - Chronological splits in `xgboost_model.py` / `lightgbm_model.py` (`train` & `train_pooled`) must use `split_idx = len(X) - int(len(X) * test_size)` with `np.float64` `probs[:, 1]` outputs; `logistic_baseline.py` must extract per-symbol features via `fit_from_features` (`C=0.1`) before pooling, `MetaStackingLearner` uses `C=0.05`, and `CalibratedClassifierCV(FrozenEstimator(...))` uses `ensemble=False`.
+  - `range_forecaster.py` scales ATR envelopes by `sqrt(horizon_bars)` (`horizon_bars >= 3` on `1d`) and enforces `risk_reward_ratio >= 1.5` on directional setups (`SIDEWAYS` keeps `risk_reward_ratio: null`); `backtest_validator.py` returns `None` for missing symbols rather than falling back to `store["latest"]`.
+  - `prediction_engine.py` & `api/routers/prediction.py` must never emit hardcoded `0.184` Brier scores: in `LIGHTWEIGHT_API_MODE=true` without persisted symbol validation, return `validation_metrics.source = "unavailable"` (`brier_score: null`), `brier_score_historical: null`, and emit `Cache-Control: no-store` on degraded/insufficient/vetoed responses.
+- Cloudflare Worker Edge & CSP Contracts (`src/worker.js`, `dashboard/app.js`):
+  - `/api/prediction/*` requests with `?force=true` must bypass edge cache (`CF-Cache-Status: BYPASS`), and responses marked `no-store` / degraded / insufficient / vetoed must retain `Cache-Control: no-store`.
+  - `CONTENT_SECURITY_POLICY` `connect-src` in `src/worker.js` must allow `wss://data-stream.binance.vision` so live Binance mini-ticker WebSockets in `dashboard/crypto.html` connect without CSP blocks.
 
 
 
