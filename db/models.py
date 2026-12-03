@@ -627,3 +627,54 @@ class HealthProbeRecord(Base):
         return f"<HealthProbeRecord box={self.box} status={self.status} rss={self.memory_rss_mb}MB>"
 
 
+# ── Dynamic Daily Selection & Walk-Forward Outcome Tracking ───────────────
+class DailySelectionOutcome(Base):
+    """
+    Persists daily dynamic stock selections and their subsequent realized outcomes
+    for transparent auditing and walk-forward validation.
+    """
+    __tablename__ = "daily_selection_outcomes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    selection_date = Column(String(16), nullable=False, index=True)
+    run_id = Column(String(80), nullable=True, index=True)
+    phase = Column(String(32), nullable=False, default="ACTIVE_INTRADAY")
+    symbol = Column(String(40), nullable=False, index=True)
+    sector = Column(String(64), nullable=False, default="Others")
+    rank = Column(Integer, nullable=False)
+    opportunity_score = Column(Float, nullable=False)
+    direction = Column(String(16), nullable=False)
+    strategy = Column(String(64), nullable=False)
+    entry_ref = Column(Float, nullable=False)
+    stop_loss = Column(Float, nullable=False)
+    target = Column(Float, nullable=False)
+    risk_reward = Column(Float, nullable=False)
+    relative_volume = Column(Float, nullable=True)
+    ltp = Column(Float, nullable=True)
+    quote_freshness = Column(String(32), nullable=True)
+    exchange_timestamp = Column(String(64), nullable=True)
+    execution_status = Column(String(32), nullable=False, default="WATCHLIST_CANDIDATE")
+    score_breakdown_json = Column(Text, nullable=True)
+    selection_explanation = Column(Text, nullable=True)
+
+    # Forward outcome evaluation fields
+    outcome_status = Column(String(24), nullable=False, default="OPEN", index=True)  # OPEN, T1_HIT, SL_HIT, EOD_CLOSE, EXPIRED
+    exit_price = Column(Float, nullable=True)
+    realized_return_pct = Column(Float, nullable=True)
+    mfe_pct = Column(Float, nullable=True)
+    mae_pct = Column(Float, nullable=True)
+    evaluated_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_daily_selection_date_sym", "selection_date", "symbol"),
+    )
+
+    def __repr__(self):
+        return (
+            f"<DailySelectionOutcome {self.selection_date} #{self.rank} "
+            f"{self.symbol} {self.direction} score={self.opportunity_score:.1f} {self.outcome_status}>"
+        )
+
+
+

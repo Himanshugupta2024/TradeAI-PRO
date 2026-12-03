@@ -490,21 +490,33 @@ class PaperTradingEngine:
             log.warning("BLOCKED: %s", self.last_rejection_reason)
             return None
 
-        # Risk check: Sector Concentration Guardrail (max 2 positions per sector)
+        # Risk check: Sector Concentration Guardrail (max N positions per sector, unified across NIFTY 500)
         _SECTOR_MAP = {
-            "HDFCBANK": "BANKING", "ICICIBANK": "BANKING", "SBIN": "BANKING", "KOTAKBANK": "BANKING", "AXISBANK": "BANKING",
+            "HDFCBANK": "Banking", "ICICIBANK": "Banking", "SBIN": "Banking", "KOTAKBANK": "Banking", "AXISBANK": "Banking",
             "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
-            "RELIANCE": "ENERGY", "ONGC": "ENERGY", "BPCL": "ENERGY",
-            "TATAMOTORS": "AUTO", "MARUTI": "AUTO", "M&M": "AUTO", "BAJAJ-AUTO": "AUTO",
-            "SUNPHARMA": "PHARMA", "DRREDDY": "PHARMA", "CIPLA": "PHARMA",
-            "TATASTEEL": "METALS", "JSWSTEEL": "METALS", "HINDALCO": "METALS", "VEDL": "METALS",
+            "RELIANCE": "Energy", "ONGC": "Energy", "BPCL": "Energy",
+            "TATAMOTORS": "Auto", "MARUTI": "Auto", "M&M": "Auto", "BAJAJ-AUTO": "Auto",
+            "SUNPHARMA": "Pharma", "DRREDDY": "Pharma", "CIPLA": "Pharma",
+            "TATASTEEL": "Metals", "JSWSTEEL": "Metals", "HINDALCO": "Metals", "VEDL": "Metals",
         }
         sym_clean = self._normalize_symbol(symbol).replace(".NS", "").replace("/", "")
-        sector = _SECTOR_MAP.get(sym_clean)
+
+        def _resolve_sector(raw_sym: str) -> Optional[str]:
+            clean = self._normalize_symbol(raw_sym).replace(".NS", "").replace("/", "")
+            try:
+                from agents.selector.universe import get_symbol_sector
+                sec = get_symbol_sector(clean)
+                if sec and sec != "Others":
+                    return sec
+            except Exception:
+                pass
+            return _SECTOR_MAP.get(clean)
+
+        sector = _resolve_sector(sym_clean)
         if sector:
             sec_count = sum(
                 1 for t in self.open_trades
-                if _SECTOR_MAP.get(self._normalize_symbol(t.symbol).replace(".NS", "").replace("/", "")) == sector
+                if _resolve_sector(t.symbol) == sector
             )
             max_sec_allowed = int(getattr(settings, "SWING_MAX_SECTOR_CONCENTRATION", 1))
             if sec_count >= max_sec_allowed:

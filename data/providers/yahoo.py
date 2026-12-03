@@ -252,6 +252,23 @@ class YahooProvider(MarketDataProvider):
                                 if prev_close_val > 0:
                                     change_pct_val = round(((close_val - prev_close_val) / prev_close_val) * 100.0, 2)
 
+                            reg_mkt_time = None
+                            age_sec = None
+                            try:
+                                raw_idx = sym_df.index[-1]
+                                if hasattr(raw_idx, "to_pydatetime"):
+                                    dt_idx = raw_idx.to_pydatetime()
+                                    if dt_idx.tzinfo is None:
+                                        from zoneinfo import ZoneInfo
+                                        dt_idx = dt_idx.replace(tzinfo=ZoneInfo("Asia/Kolkata")).astimezone(timezone.utc)
+                                    else:
+                                        dt_idx = dt_idx.astimezone(timezone.utc)
+                                    reg_mkt_time = dt_idx
+                                    age_sec = max(0.0, (now - dt_idx).total_seconds())
+                            except Exception:
+                                reg_mkt_time = None
+                                age_sec = None
+
                             quote = MarketQuote(
                                 symbol=clean_sym,
                                 price=close_val,
@@ -262,6 +279,8 @@ class YahooProvider(MarketDataProvider):
                                 volume=vol_val,
                                 source="YAHOO_YF_FALLBACK",
                                 fetched_at=now,
+                                regular_market_time=reg_mkt_time,
+                                data_age_seconds=age_sec,
                                 prev_close=prev_close_val,
                                 change_pct=change_pct_val,
                                 quality_score=0.90,

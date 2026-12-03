@@ -56,7 +56,7 @@ from agents.execution.session_guard import (
 )
 from agents.execution.autonomous_daemon import get_autonomous_daemon
 from agents.execution.paper_trading import PaperTradingEngine, PaperTrade
-from agents.market_intelligence.nse_fetcher import NSE_SYMBOLS, fetch_ohlcv
+from agents.market_intelligence.nse_fetcher import NSE_SYMBOLS, fetch_arbitrary_symbol, fetch_ohlcv
 from db.ohlcv_cache import ensure_ohlcv_cache_table
 from agents.data_ingestion.binance_fetcher import fetch_historical
 from agents.feature_engine.indicators import calculate_indicators
@@ -88,8 +88,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--universe",
         type=str,
-        default="tier1",
-        help="Asset universe: tier1, nse, crypto, all, or comma-separated symbols (e.g. RELIANCE,BTC/USDT)",
+        default=getattr(settings, "AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic"),
+        help="Asset universe: dynamic (NIFTY 500 3-stage selector), tier1, nse, crypto, all, or comma-separated symbols",
     )
     parser.add_argument(
         "--run-id",
@@ -144,6 +144,17 @@ def resolve_universe(universe_arg: str, max_symbols: int = 35) -> list[str]:
     u = universe_arg.strip().lower()
     is_nse_open, _ = sg.is_nse_market_open()
 
+    if u == "dynamic":
+        try:
+            from agents.selector.universe import resolve_dynamic_nse_universe
+            dyn_syms, _ = resolve_dynamic_nse_universe()
+            symbols = list(dyn_syms[:max_symbols])
+        except Exception:
+            symbols = list(TIER1_NSE[:max_symbols])
+        if crypto_enabled:
+            symbols = (list(TIER1_CRYPTO) + symbols) if not is_nse_open else (symbols + list(TIER1_CRYPTO))
+        return symbols[:max_symbols]
+
     if not crypto_enabled:
         # Strict Section 6A policy: Crypto/Forex disabled, zero instruments included
         if u == "crypto":
@@ -177,6 +188,18 @@ def resolve_universe(universe_arg: str, max_symbols: int = 35) -> list[str]:
         symbols = crypto_syms + other_syms
 
     return symbols[:max_symbols]
+
+
+def _fetch_nse_df_any(sym: str, period: str, interval: str) -> Optional[pd.DataFrame]:
+    """Fetch OHLCV using NSE_SYMBOLS map first, falling back to arbitrary <SYMBOL>.NS for NIFTY 500."""
+    df = fetch_ohlcv(sym, period, interval)
+    if df is not None and not df.empty:
+        return df
+    clean = (sym or "").strip().upper()
+    if not clean:
+        return None
+    yf_target = clean if ("." in clean or " " in clean or clean.startswith("^")) else f"{clean}.NS"
+    return fetch_arbitrary_symbol(yf_target, period, interval)
 
 
 def _resolve_nse_yfinance_ticker(sym: str) -> str:
@@ -289,7 +312,7 @@ def _record_skipped_candidate(
 
 
 async def run_single_autonomous_cycle(
-    universe_arg: str = "tier1",
+    universe_arg: str = getattr(settings, "AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic"),
     run_id: Optional[str] = None,
     force_scan: bool = False,
     dry_run: bool = False,
@@ -362,15 +385,69 @@ async def run_single_autonomous_cycle(
     }
 
     try:
-        # 3. Market Session Awareness
+        # 3. Market Session Awareness & Dynamic 3-Stage Selection
         is_nse_open, nse_reason = is_nse_market_open(now_ist)
         logger.info("[Session] Market Gate Evaluation -> NSE Open: %s (%s)", is_nse_open, nse_reason)
 
-        raw_symbols = resolve_universe(universe_arg, max_symbols=max_symbols)
-        active_symbols = []
+        is_settlement_window = settlement_sweep or (
+            now_ist.weekday() < 5 and now_ist.hour == 15 and 35 <= now_ist.minute <= 55
+        )
+        is_premarket_window = premarket_prep or (
+            now_ist.weekday() < 5 and ((now_ist.hour == 8 and now_ist.minute >= 45) or (now_ist.hour == 9 and now_ist.minute < 10))
+        )
 
-        from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_schedule_active
+        daemon = get_autonomous_daemon()
+        engine_inst = PaperTradingEngine()
+        from agents.execution.market_control import is_crypto_forex_enabled
         crypto_enabled = is_crypto_forex_enabled()
+
+        dynamic_selection_result: Optional[dict[str, Any]] = None
+        is_dynamic_mode = universe_arg.strip().lower() == "dynamic"
+
+        if is_premarket_window:
+            try:
+                from agents.selector.baseline_store import build_daily_baselines_async
+                from agents.selector.universe import resolve_dynamic_nse_universe
+
+                dyn_syms, dyn_sectors = resolve_dynamic_nse_universe()
+                await build_daily_baselines_async(dyn_syms, sector_map=dyn_sectors, force_refresh=True)
+            except Exception as bl_exc:
+                logger.debug("[PreMarketPrep] Dynamic baseline warm failed (non-fatal): %s", bl_exc)
+
+        if is_dynamic_mode and (is_nse_open or force_scan or is_premarket_window):
+            from agents.selector.outcome_tracker import record_daily_selections
+            from agents.selector.reselector import DynamicStockSelector
+
+            open_syms = [t.symbol for t in getattr(engine_inst, "open_trades", [])]
+            selector = DynamicStockSelector()
+            dynamic_selection_result = await selector.select_daily_opportunities(
+                open_position_symbols=open_syms,
+                now_ist=now_ist,
+                force_scan=force_scan,
+                force_refresh=force_scan or premarket_prep,
+                premarket_override=bool(is_premarket_window and not is_nse_open),
+            )
+            summary["dynamic_selector"] = {
+                "status": dynamic_selection_result.get("status"),
+                "phase": dynamic_selection_result.get("phase"),
+                "stage_a_count": dynamic_selection_result.get("stage_a_count", 0),
+                "stage_b_count": dynamic_selection_result.get("stage_b_count", 0),
+                "selected_count": len(dynamic_selection_result.get("top_selections") or []),
+                "reselection_action": dynamic_selection_result.get("reselection_action"),
+            }
+            if dynamic_selection_result.get("top_selections"):
+                await asyncio.to_thread(record_daily_selections, dynamic_selection_result, run_id=run_id)
+            raw_symbols = [
+                str(item["symbol"]).upper()
+                for item in (dynamic_selection_result.get("top_selections") or [])
+                if item.get("symbol")
+            ]
+            if crypto_enabled:
+                raw_symbols.extend(TIER1_CRYPTO)
+        else:
+            raw_symbols = resolve_universe(universe_arg, max_symbols=max_symbols)
+
+        active_symbols = []
 
         for sym in raw_symbols:
             is_crypto = "/" in sym
@@ -384,14 +461,6 @@ async def run_single_autonomous_cycle(
                     active_symbols.append(sym)
                 else:
                     logger.debug("[Session] Skipping %s: NSE Cash market closed (%s)", sym, nse_reason)
-
-        # 3b. Specialized Infrastructure Triggers (Settlement Sweep & Pre-Market Prep)
-        is_settlement_window = settlement_sweep or (
-            now_ist.weekday() < 5 and now_ist.hour == 15 and 35 <= now_ist.minute <= 55
-        )
-        is_premarket_window = premarket_prep or (
-            now_ist.weekday() < 5 and ((now_ist.hour == 8 and now_ist.minute >= 45) or (now_ist.hour == 9 and now_ist.minute < 10))
-        )
 
         if is_settlement_window:
             logger.info("🏁 [SettlementSweep] Executing official NSE 15:42 IST VWAP settlement sweep...")
@@ -459,7 +528,51 @@ async def run_single_autonomous_cycle(
             except Exception as ms_exc:
                 logger.debug("[MorningScan] Morning backfill skipped: %s", ms_exc)
 
+        # Ensure held open paper positions always get price/ATR updates even if rotated off shortlist
+        open_hold_symbols: list[str] = []
         if not active_symbols:
+            if is_dynamic_mode and dynamic_selection_result and dynamic_selection_result.get("status") == "NO_TRADE" and (is_nse_open or force_scan):
+                logger.info("ℹ️ [DynamicSelector] Stage C returned NO_TRADE (0 qualifying setups). No trades forced.")
+                record_autonomous_decision_to_db(
+                    signal_id=f"notrade-{today_str}-{now_ist.strftime('%H%M')}",
+                    run_id=run_id,
+                    symbol="NIFTY500",
+                    action="NO_TRADE",
+                    direction="NEUTRAL",
+                    reason="Dynamic Daily Selector returned NO_TRADE: zero candidates cleared quality/R:R/freshness gates.",
+                )
+                summary["decisions_recorded"] += 1
+                summary["status"] = "NO_TRADE"
+                summary["reason"] = dynamic_selection_result.get("no_trade_reason") or "NO_QUALIFYING_OPPORTUNITIES"
+
+                # Still manage any open positions under existing risk/trailing/EOD rules
+                held_prices: dict[str, Any] = {}
+                held_atrs: dict[str, float] = {}
+                for t in getattr(engine_inst, "open_trades", []):
+                    h_sym = str(t.symbol or "").upper()
+                    if not h_sym:
+                        continue
+                    try:
+                        h_df = await asyncio.to_thread(fetch_historical, h_sym, "5m", 3) if "/" in h_sym else await asyncio.to_thread(_fetch_nse_df_any, h_sym, "5d", "5m")
+                        if h_df is not None and not h_df.empty:
+                            h_ind = calculate_indicators(h_df)
+                            h_last = h_ind.iloc[-1]
+                            held_prices[h_sym] = {
+                                "close": float(h_last.get("close", 0.0)),
+                                "high": float(h_last.get("high", 0.0)),
+                                "low": float(h_last.get("low", 0.0)),
+                                "atr": float(h_last.get("ATR", 0.0)) if pd.notna(h_last.get("ATR")) else 0.0,
+                                "rsi": float(h_last.get("RSI", 50.0)) if pd.notna(h_last.get("RSI")) else 50.0,
+                            }
+                            held_atrs[h_sym] = held_prices[h_sym]["atr"]
+                    except Exception:
+                        continue
+                if held_prices:
+                    closed_held = daemon.manage_open_trades(engine_inst, held_prices, held_atrs)
+                    summary["trades_closed"] = len(closed_held)
+                summary["open_positions"] = len(engine_inst.open_trades)
+                return summary
+
             logger.info("ℹ️ [Session] No eligible symbols for active market hours. Standby status maintained.")
             from db.runtime_state import get_runtime_state
             existing = get_runtime_state("autonomous_feed:v1", []) or []
@@ -480,9 +593,12 @@ async def run_single_autonomous_cycle(
 
         logger.info("[Universe] Active symbols to scan (%d): %s", len(active_symbols), active_symbols)
 
-        # 4. Engine & Daemon Initialization
-        daemon = get_autonomous_daemon()
-        engine_inst = PaperTradingEngine()
+        # Held open positions outside today's shortlist keep price tracking without triggering duplicate entries
+        active_set = {s.strip().upper().replace(".NS", "") for s in active_symbols}
+        for t in getattr(engine_inst, "open_trades", []):
+            h_clean = str(t.symbol or "").strip().upper().replace(".NS", "")
+            if h_clean and "/" not in h_clean and h_clean not in active_set:
+                open_hold_symbols.append(h_clean)
 
         market_prices: dict[str, Any] = {}
         regimes: dict[str, str] = {}
@@ -531,7 +647,7 @@ async def run_single_autonomous_cycle(
                     if is_crypto:
                         df = await asyncio.to_thread(fetch_historical, sym, "5m", 3)
                     else:
-                        df = await asyncio.to_thread(fetch_ohlcv, sym, "5d", "5m")
+                        df = await asyncio.to_thread(_fetch_nse_df_any, sym, "5d", "5m")
 
                     if df is None or df.empty or len(df) < 15:
                         logger.debug("[Fetch] Insufficient data for %s", sym)
@@ -551,7 +667,7 @@ async def run_single_autonomous_cycle(
                         if is_crypto:
                             htf_df = await asyncio.to_thread(fetch_historical, sym, "1h", 30)
                         else:
-                            htf_df = await asyncio.to_thread(fetch_ohlcv, sym, "60d", "1d")
+                            htf_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "60d", "1d")
                     except Exception:
                         htf_df = None
 
@@ -898,7 +1014,28 @@ async def run_single_autonomous_cycle(
                     if prev_close_val and prev_close_val > 0 and all_scanned_signals[-1].get("prev_close") is None:
                         all_scanned_signals[-1]["prev_close"] = round(float(prev_close_val), 2)
 
-        # 6. Manage Open Trades (Trailing Stops, +1R breakeven, +1.5R partial profit, 15:15 IST EOD)
+        # 6. Refresh quotes/ATR for held open positions outside today's shortlist, then manage open trades
+        for h_sym in open_hold_symbols:
+            if h_sym in market_prices:
+                continue
+            try:
+                h_df = await asyncio.to_thread(_fetch_nse_df_any, h_sym, "5d", "5m")
+                if h_df is not None and not h_df.empty:
+                    h_ind = calculate_indicators(h_df)
+                    h_last = h_ind.iloc[-1]
+                    h_atr = float(h_last.get("ATR", 0.0)) if pd.notna(h_last.get("ATR")) else 0.0
+                    h_rsi = float(h_last.get("RSI", 50.0)) if pd.notna(h_last.get("RSI")) else 50.0
+                    market_prices[h_sym] = {
+                        "close": float(h_last.get("close", 0.0)),
+                        "high": float(h_last.get("high", 0.0)),
+                        "low": float(h_last.get("low", 0.0)),
+                        "atr": h_atr,
+                        "rsi": h_rsi,
+                    }
+                    atr_lookup[h_sym] = h_atr
+            except Exception:
+                continue
+
         if market_prices:
             closed_trades = daemon.manage_open_trades(engine_inst, market_prices, atr_lookup)
             summary["trades_closed"] = len(closed_trades)
@@ -1492,6 +1629,16 @@ async def run_single_autonomous_cycle(
 
                 overview_payload = await asyncio.to_thread(_svc._compute_overview_intelligence, True)
                 if overview_payload and isinstance(overview_payload, dict):
+                    if dynamic_selection_result is not None:
+                        overview_payload["dynamic_selector"] = dynamic_selection_result
+                    else:
+                        try:
+                            from agents.selector.reselector import load_daily_selection_snapshot
+                            cached_sel = load_daily_selection_snapshot()
+                            if cached_sel:
+                                overview_payload["dynamic_selector"] = cached_sel
+                        except Exception:
+                            pass
                     await asyncio.to_thread(set_runtime_state, "overview_intelligence:v1", overview_payload)
                     await asyncio.to_thread(set_runtime_state, "latest_overview_intelligence", overview_payload)
                     await asyncio.to_thread(set_runtime_state, "latest_overview_intelligence:v1", overview_payload)

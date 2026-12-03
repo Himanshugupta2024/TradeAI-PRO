@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -4667,6 +4668,14 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
                     if computed_sectors:
                         db_snap["sector_rotation"] = computed_sectors
 
+                # Always attach latest dynamic daily stock selection snapshot when available
+                try:
+                    dyn_sel = get_runtime_state("daily_selection:v1")
+                    if isinstance(dyn_sel, dict) and dyn_sel:
+                        db_snap["dynamic_selector"] = dyn_sel
+                except Exception:
+                    pass
+
                 # Fresh evaluation timestamp
                 db_snap["updated_at"] = now_iso
 
@@ -5375,6 +5384,13 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
         "portfolio_caution": portfolio_caution,
         "updated_at": updated_at,
     }
+    try:
+        from db.runtime_state import get_runtime_state as _get_rs
+        _dyn = _get_rs("daily_selection:v1")
+        if isinstance(_dyn, dict) and _dyn:
+            result["dynamic_selector"] = _dyn
+    except Exception:
+        pass
     _cached_overview_intelligence = result
     _cached_overview_time = time.monotonic()
     try:
@@ -5555,11 +5571,147 @@ def _crypto_futures_modifier(sym: str, signal_label: str) -> tuple[float, str | 
     return delta, hint
 
 
+def _build_lightweight_crypto_candidates(usdt_tickers: list[dict]) -> dict[str, dict]:
+    """
+    Build lightweight spot crypto signal candidates when _signal_cache lacks `/` entries
+    (e.g. Box A LIGHTWEIGHT_API_MODE=true or NSE Focus Mode). Reuses Binance public
+    24h tickers + 1h klines with bounded concurrency and zero ML/pandas overhead.
+    """
+    candidates: dict[str, dict] = {}
+    if _persisted_signals_snapshot:
+        for row in _persisted_signals_snapshot:
+            if not isinstance(row, dict):
+                continue
+            sym = str(row.get("symbol") or "").upper()
+            if "/" not in sym:
+                continue
+            candidates[sym] = dict(row)
+        if candidates:
+            return candidates
+
+    if not usdt_tickers:
+        return candidates
+
+    from concurrent.futures import ThreadPoolExecutor
+    from agents.data_ingestion.binance_http import fetch_binance_spot_json
+
+    ticker_by_pair = {str(t.get("symbol") or ""): t for t in usdt_tickers if isinstance(t, dict)}
+    core_symbols = [
+        s for s in getattr(settings, "CRYPTO_SYMBOLS", ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT", "ADA/USDT", "AVAX/USDT"])
+        if "/" in s and s.replace("/", "") in ticker_by_pair
+    ][:8]
+    if not core_symbols:
+        return candidates
+
+    def _eval_one(sym_ccxt: str) -> tuple[str, dict] | None:
+        bsym = sym_ccxt.replace("/", "")
+        ticker = ticker_by_pair.get(bsym, {})
+        kraw = fetch_binance_spot_json(
+            f"/api/v3/klines?symbol={bsym}&interval=1h&limit=60",
+            timeout=4.0,
+            log=logger,
+            context_label="crypto_cockpit_lite",
+        )
+        if not isinstance(kraw, list) or len(kraw) < 25:
+            return None
+        highs = [float(r[2]) for r in kraw if isinstance(r, list) and len(r) > 5]
+        lows = [float(r[3]) for r in kraw if isinstance(r, list) and len(r) > 5]
+        closes = [float(r[4]) for r in kraw if isinstance(r, list) and len(r) > 5]
+        vols = [float(r[5]) for r in kraw if isinstance(r, list) and len(r) > 5]
+        if len(closes) < 25 or closes[-1] <= 0:
+            return None
+
+        # Wilder/simple RSI-14
+        gains = [max(0.0, closes[i] - closes[i - 1]) for i in range(-14, 0)]
+        losses = [max(0.0, closes[i - 1] - closes[i]) for i in range(-14, 0)]
+        avg_g = sum(gains) / 14.0
+        avg_l = sum(losses) / 14.0
+        rsi = 100.0 - (100.0 / (1.0 + avg_g / avg_l)) if avg_l > 0 else 100.0
+        ema20 = sum(closes[-20:]) / 20.0
+        ema50 = sum(closes[-min(50, len(closes)):]) / min(50, len(closes))
+        tr_vals = [
+            max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            for i in range(-14, 0)
+        ]
+        atr = max(sum(tr_vals) / 14.0, closes[-1] * 0.004)
+        avg_vol20 = sum(vols[-20:]) / 20.0 if len(vols) >= 20 else (sum(vols) / max(len(vols), 1))
+        vol_ratio = (vols[-1] / avg_vol20) if avg_vol20 > 0 else 1.0
+        pct_24h = float(ticker.get("priceChangePercent") or 0.0)
+        close = closes[-1]
+
+        bull_score = 0.0
+        if close > ema20:
+            bull_score += 1.0
+        else:
+            bull_score -= 1.0
+        if ema20 > ema50:
+            bull_score += 0.8
+        else:
+            bull_score -= 0.8
+        if pct_24h >= 1.5:
+            bull_score += 0.7
+        elif pct_24h <= -1.5:
+            bull_score -= 0.7
+        if rsi < 35:
+            bull_score += 0.7
+        elif rsi > 68:
+            bull_score -= 0.7
+
+        if bull_score >= 1.2:
+            signal_label = "LONG"
+            trend = "BULLISH"
+            sl = close - 1.5 * atr
+            tp = close + 3.0 * atr
+        elif bull_score <= -1.2:
+            signal_label = "SHORT"
+            trend = "BEARISH"
+            sl = close + 1.5 * atr
+            tp = close - 3.0 * atr
+        else:
+            signal_label = "HOLD"
+            trend = "NEUTRAL"
+            sl = close - 1.5 * atr
+            tp = close + 2.5 * atr
+
+        qs = int(max(30, min(88, round(46 + abs(bull_score) * 11 + min(vol_ratio, 2.5) * 4))))
+        conf = float(max(32, min(88, round(40 + abs(bull_score) * 12 + min(abs(pct_24h), 10) * 1.1))))
+        grade = "A" if qs >= 75 else "B" if qs >= 60 else "C" if qs >= 45 else "D"
+        return sym_ccxt, {
+            "symbol": sym_ccxt,
+            "close": close,
+            "signal": signal_label,
+            "quality_score": qs,
+            "quality_grade": grade,
+            "confidence": conf,
+            "context_score": 0.0,
+            "drift_detected": False,
+            "event_risk_active": False,
+            "skip_reason": "",
+            "stale": False,
+            "trend": trend,
+            "regime": "HIGH_VOLATILITY" if abs(pct_24h) >= 5.0 else "TRENDING" if abs(bull_score) >= 1.8 else "RANGING",
+            "rsi": round(rsi, 2),
+            "entry": close,
+            "stop_loss": sl,
+            "target": tp,
+            "conflict": {"has_conflict": False},
+            "volume_ratio_20": round(vol_ratio, 2),
+            "source": "BINANCE_LIGHTWEIGHT_1H",
+        }
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for res in pool.map(_eval_one, core_symbols):
+            if res:
+                candidates[res[0]] = res[1]
+    return candidates
+
+
 def _compute_crypto_intelligence() -> dict:
     """
     Phase 6 – aggregated crypto decision-cockpit payload.
     Mirrors the NSE intelligence contract so the frontend can reuse cockpit patterns.
     """
+    global _crypto_futures_updated_at
     top_setups: list[dict] = []
     premium_pool: list[dict] = []
     exploratory_pool: list[dict] = []
@@ -5573,6 +5725,7 @@ def _compute_crypto_intelligence() -> dict:
     eth_pct = 0.0
     gainers_n = 0
     losers_n = 0
+    usdt: list[dict] = []
 
     # ── Market mood from live ticker (best-effort, geo-block safe) ────────────
     try:
@@ -5619,7 +5772,6 @@ def _compute_crypto_intelligence() -> dict:
                 mood_label = "CAUTIOUS_BULLISH"
             elif btc_pct < -1 or breadth_ratio < -0.1:
                 mood_label = "CAUTIOUS_BEARISH"
-            del usdt
         del raw_t
     except Exception as exc:
         logger.warning("Crypto mood fetch failed in intelligence: %s", exc)
@@ -5657,12 +5809,33 @@ def _compute_crypto_intelligence() -> dict:
     sparse_enabled = bool(getattr(settings, "CRYPTO_SPARSE_FILL_ENABLED", True))
     sparse_target = max(1, int(getattr(settings, "CRYPTO_SPARSE_TARGET", 5) or 5))
 
+    signal_rows: dict[str, dict] = {}
     for sym_ccxt in list(_signal_cache.keys()):
         if "/" not in sym_ccxt:
             continue  # skip NSE symbols
         sig = _get_signal_for_symbol(sym_ccxt)
-        if not sig:
-            continue
+        if sig:
+            signal_rows[sym_ccxt] = sig
+
+    if not signal_rows:
+        signal_rows = _build_lightweight_crypto_candidates(usdt)
+
+    # Refresh futures context on demand when live spot feed succeeded and cache is empty/stale.
+    if usdt and (
+        not _crypto_futures_cache
+        or _crypto_futures_updated_at is None
+        or (now_ts - _crypto_futures_updated_at).total_seconds() > 180
+    ):
+        try:
+            target_fut_syms = list(signal_rows.keys())[:10] or list(getattr(settings, "CRYPTO_SYMBOLS", []))[:8]
+            fresh_fut = _fetch_binance_futures_context(target_fut_syms)
+            if fresh_fut:
+                _crypto_futures_cache.update(fresh_fut)
+                _crypto_futures_updated_at = datetime.now()
+        except Exception:
+            pass
+
+    for sym_ccxt, sig in signal_rows.items():
 
         signal_label = str(sig.get("signal", "HOLD")).upper()
         quality_score = int(sig.get("quality_score", 0))
@@ -5762,6 +5935,13 @@ def _compute_crypto_intelligence() -> dict:
                     volume_ratio = float(raw_vr)
             except Exception:
                 volume_ratio = None
+        if volume_ratio is None and sig.get("volume_ratio_20") is not None:
+            try:
+                vr_sig = float(sig.get("volume_ratio_20"))
+                if not math.isnan(vr_sig):
+                    volume_ratio = vr_sig
+            except (TypeError, ValueError):
+                pass
 
         # Crypto Phase 1 — funding rate hard gate inputs (A4)
         # Pulls the raw (per-interval) funding rate from the futures cache.
@@ -5949,14 +6129,10 @@ def _compute_crypto_intelligence() -> dict:
 
     # ── Theme leadership ─────────────────────────────────────────────────────
     themes: dict[str, list[float]] = {}
-    for sym_ccxt in list(_signal_cache.keys()):
-        if "/" not in sym_ccxt:
-            continue
+    for sym_ccxt, sig in signal_rows.items():
         theme = _CRYPTO_THEMES.get(sym_ccxt, "Other")
-        sig = _get_signal_for_symbol(sym_ccxt)
-        if sig:
-            qs = int(sig.get("quality_score") or 0)
-            themes.setdefault(theme, []).append(float(qs))
+        qs = int(sig.get("quality_score") or 0)
+        themes.setdefault(theme, []).append(float(qs))
     theme_leadership = [
         {"theme": th, "avg_qs": round(float(np.mean(vals)), 1), "count": len(vals)}
         for th, vals in themes.items()
@@ -5968,11 +6144,19 @@ def _compute_crypto_intelligence() -> dict:
     futures_freshness = (
         _crypto_futures_updated_at.isoformat() if _crypto_futures_updated_at else None
     )
+    top_syms_set = {s["symbol"] for s in top_setups[:5]}
     futures_summary: list[dict] = [
         v
         for v in _crypto_futures_cache.values()
-        if v.get("symbol") in [s["symbol"] for s in top_setups[:5]]
+        if v.get("symbol") in top_syms_set
     ]
+    if not futures_summary and _crypto_futures_cache:
+        fallback_order = ("BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT")
+        futures_summary = [
+            _crypto_futures_cache[sym]
+            for sym in fallback_order
+            if sym in _crypto_futures_cache
+        ][:5] or list(_crypto_futures_cache.values())[:5]
 
     why_hint = (
         f"BTC {btc_pct:+.2f}%, ETH {eth_pct:+.2f}%. "
@@ -6002,7 +6186,7 @@ def _compute_crypto_intelligence() -> dict:
         },
         "theme_leadership": theme_leadership[:6],
         "ranking_meta": {
-            "total_tracked": sum(1 for s in _signal_cache if "/" in s),
+            "total_tracked": len(signal_rows),
             # Same definition as the NSE cockpit: stale or blocked rows are
             # tracked but not actionable, so the count can't be inflated by a
             # sparse-fill row that only exists to avoid an empty card.

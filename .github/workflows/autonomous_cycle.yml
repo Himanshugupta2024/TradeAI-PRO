@@ -6,8 +6,8 @@ on:
     - cron: '25 3 * * 1-5'
     # 03:45 UTC = 09:15 IST (Market Open)
     - cron: '45 3 * * 1-5'
-    # 04:00 - 09:40 UTC = 09:30 - 15:10 IST (Active Trading Window)
-    - cron: '*/20 4-9 * * 1-5'
+    # 04:00 - 09:45 UTC = 09:30 - 15:15 IST (Active Trading Window, ~15m dynamic reselection)
+    - cron: '*/15 4-9 * * 1-5'
     # 09:45 UTC = 15:15 IST (Mandatory EOD Square-Off Cycle)
     - cron: '45 9 * * 1-5'
     # 10:00 UTC = 15:30 IST (Market Close / Initial EOD Management)
@@ -22,9 +22,10 @@ on:
       universe:
         description: 'Asset Universe to scan'
         required: true
-        default: 'tier1'
+        default: 'dynamic'
         type: choice
         options:
+          - dynamic
           - tier1
           - nse
           - crypto
@@ -123,8 +124,8 @@ jobs:
               ARGS+=(--force-scan)
             fi
           else
-            # Default scheduled cron execution: tier-1 universe
-            ARGS=(--universe tier1)
+            # Default scheduled cron execution: dynamic NIFTY 500 3-stage selector
+            ARGS=(--universe dynamic)
           fi
 
           echo "Executing: python scripts/autonomous_cycle.py ${ARGS[*]}"

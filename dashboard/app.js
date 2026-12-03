@@ -4014,6 +4014,8 @@ function renderCockpit(data) {
 
     _renderAvoidList(data.avoid_list || []);
 
+    _renderDynamicSelector(data.dynamic_selector || null);
+
 
 
     // Phase 3
@@ -4407,6 +4409,155 @@ function _renderSystemState(sys, intelligenceUpdatedAt) {
 
 
 
+
+function _formatSelectorTs(isoStr) {
+    if (!isoStr) return '—';
+    try {
+        const dt = typeof _parseUtcIso === 'function' ? _parseUtcIso(isoStr) : new Date(isoStr);
+        if (!dt || Number.isNaN(dt.getTime())) return '—';
+        return dt.toLocaleTimeString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true,
+        });
+    } catch (_) {
+        return '—';
+    }
+}
+
+async function fetchDynamicSelectorTelemetry() {
+    try {
+        const res = await fetchWithTimeout(`${API}/api/selector/daily`, {}, 15000);
+        if (res && res.ok) {
+            const payload = await parseJsonResponse(res);
+            if (payload && typeof payload === 'object') {
+                _renderDynamicSelector(payload);
+            }
+        }
+    } catch (e) {
+        console.debug('Dynamic selector fetch skipped:', e);
+    }
+}
+
+function _renderDynamicSelector(data) {
+    const body = document.getElementById('dynSelBody');
+    const phaseBadge = document.getElementById('dynSelPhaseBadge');
+    const funnelMeta = document.getElementById('dynSelFunnelMeta');
+    if (!body) return;
+
+    if (!data || typeof data !== 'object' || !data.status) {
+        fetchDynamicSelectorTelemetry();
+        return;
+    }
+
+    const status = String(data.status || 'STANDBY').toUpperCase();
+    const phase = String(data.phase || 'STANDBY').replace(/_/g, ' ');
+    const stats = data.universe_stats || {};
+    const totalU = Number(stats.universe_total || 0);
+    const eligibleU = Number(stats.eligible_count || 0);
+    const stageA = Number(data.stage_a_count || 0);
+    const stageB = Number(data.stage_b_count || 0);
+    const picks = Array.isArray(data.top_selections) ? data.top_selections : [];
+
+    if (phaseBadge) {
+        phaseBadge.textContent = status === 'NO_TRADE' ? `NO TRADE · ${phase}` : `${status} · ${phase}`;
+        if (status === 'NO_TRADE') {
+            phaseBadge.style.background = 'var(--warn-soft, rgba(245,158,11,0.12))';
+            phaseBadge.style.color = 'var(--warn, #d97706)';
+        } else if (status === 'MARKET_CLOSED') {
+            phaseBadge.style.background = 'var(--tb-surface)';
+            phaseBadge.style.color = 'var(--text-2)';
+        } else {
+            phaseBadge.style.background = 'var(--bull-soft, rgba(16,185,129,0.12))';
+            phaseBadge.style.color = 'var(--bull, #10b981)';
+        }
+    }
+
+    if (funnelMeta) {
+        const bm = data.benchmark || {};
+        const bmTxt = bm.change_pct != null ? ` · NIFTY ${Number(bm.change_pct) >= 0 ? '+' : ''}${Number(bm.change_pct).toFixed(2)}%` : '';
+        funnelMeta.textContent = `${totalU || eligibleU} Screened → ${stageA} Stage A → ${stageB} Stage B → ${picks.length} Picks${bmTxt}`;
+    }
+
+    if (!picks.length) {
+        const msg = status === 'NO_TRADE'
+            ? 'No stocks qualified strict momentum, liquidity, R:R (>= 1.5x), and freshness gates today. Zero forced trades.'
+            : (data.no_trade_reason || `Dynamic selector is in ${phase} mode. Next market-hours cycle will populate top 0–5 candidates.`);
+        body.innerHTML = `<div style="padding:0.75rem;border-radius:6px;background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);font-size:0.78rem;">${_escHtml(msg)}</div>`;
+        return;
+    }
+
+    const rowsHtml = picks.map((p) => {
+        const dir = String(p.direction || 'LONG').toUpperCase();
+        const dirColor = dir === 'LONG' ? 'var(--bull, #10b981)' : 'var(--bear, #e11d48)';
+        const execStatus = String(p.execution_status || 'WATCHLIST_CANDIDATE').toUpperCase();
+        const isConfirmed = execStatus === 'CONFIRMED_ENTRY';
+        const execBg = isConfirmed ? 'var(--bull-soft)' : 'var(--accent-brand-soft)';
+        const execColor = isConfirmed ? 'var(--bull)' : 'var(--accent-brand)';
+        const execLbl = isConfirmed ? 'CONFIRMED ENTRY' : 'WATCHLIST CANDIDATE';
+
+        const fresh = String(p.quote_freshness || 'UNKNOWN').toUpperCase();
+        const freshColor = fresh === 'LIVE' ? 'var(--bull)' : (fresh === 'STALE' || fresh === 'MISSING' ? 'var(--bear)' : 'var(--warn)');
+
+        const bd = p.score_breakdown || {};
+        const bdSummary = Object.entries(bd)
+            .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${Number((v && v.score) || 0).toFixed(0)}`)
+            .join(' | ');
+
+        const exchTs = _formatSelectorTs(p.exchange_timestamp);
+        const recvTs = _formatSelectorTs(p.backend_received_at);
+
+        return `<tr style="border-bottom:1px solid var(--border-subtle);">
+            <td style="padding:0.5rem;font-family:var(--font-num);font-weight:700;color:var(--text-3);">#${Number(p.rank || 0)}</td>
+            <td style="padding:0.5rem;">
+                <div style="font-weight:700;color:var(--text-1);">${_escHtml(p.symbol || '—')}</div>
+                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.sector || 'Others')}</div>
+            </td>
+            <td style="padding:0.5rem;">
+                <span style="font-size:0.68rem;font-weight:700;padding:2px 6px;border-radius:4px;background:${execBg};color:${execColor};white-space:nowrap;">${execLbl}</span>
+            </td>
+            <td style="padding:0.5rem;font-family:var(--font-num);font-weight:700;color:var(--accent-brand);" title="${_escHtml(bdSummary)}">${Number(p.opportunity_score || 0).toFixed(1)}</td>
+            <td style="padding:0.5rem;">
+                <span style="font-weight:700;color:${dirColor};">${_escHtml(dir)}</span>
+                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.strategy_name || '—')}</div>
+            </td>
+            <td style="padding:0.5rem;font-family:var(--font-num);">
+                <div style="font-weight:600;color:var(--text-1);">₹${Number(p.ltp || 0).toFixed(2)}</div>
+                <div style="font-size:0.68rem;color:var(--text-2);">RVOL ${Number(p.relative_volume || 0).toFixed(1)}x</div>
+            </td>
+            <td style="padding:0.5rem;font-family:var(--font-num);font-size:0.72rem;white-space:nowrap;">
+                <span style="color:var(--text-1);">E:₹${Number(p.entry_ref || 0).toFixed(2)}</span> ·
+                <span style="color:var(--bear);">SL:₹${Number(p.stop_loss || 0).toFixed(2)}</span> ·
+                <span style="color:var(--bull);">T:₹${Number(p.target || 0).toFixed(2)}</span>
+                <div style="color:var(--text-2);">R:R ${Number(p.risk_reward || 0).toFixed(2)}x</div>
+            </td>
+            <td style="padding:0.5rem;font-size:0.72rem;color:var(--text-2);max-width:240px;white-space:normal;">${_escHtml(p.selection_explanation || '—')}</td>
+            <td style="padding:0.5rem;font-family:var(--font-num);font-size:0.68rem;white-space:nowrap;">
+                <div style="font-weight:700;color:${freshColor};">${_escHtml(fresh)} · ${_escHtml(p.provider_source || '')}</div>
+                <div style="color:var(--text-2);" title="Exchange Timestamp vs Backend Receipt">Exch: ${exchTs} | Rx: ${recvTs}</div>
+            </td>
+        </tr>`;
+    }).join('');
+
+    body.innerHTML = `<table style="width:100%;min-width:860px;border-collapse:collapse;font-size:0.76rem;text-align:left;">
+        <thead>
+            <tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.04em;">
+                <th style="padding:0.45rem 0.5rem;">Rank</th>
+                <th style="padding:0.45rem 0.5rem;">Stock</th>
+                <th style="padding:0.45rem 0.5rem;">State</th>
+                <th style="padding:0.45rem 0.5rem;">Score</th>
+                <th style="padding:0.45rem 0.5rem;">Signal / Strategy</th>
+                <th style="padding:0.45rem 0.5rem;">LTP / RVOL</th>
+                <th style="padding:0.45rem 0.5rem;">Entry / SL / Target</th>
+                <th style="padding:0.45rem 0.5rem;">Selection Reason</th>
+                <th style="padding:0.45rem 0.5rem;">Freshness &amp; Timestamps</th>
+            </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+    </table>`;
+}
 
 function _renderGuardrails(grd) {
 

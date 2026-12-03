@@ -1459,3 +1459,55 @@ SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
 SUPABASE_PUBLISHABLE_KEY: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
 SUPABASE_SECRET_KEY: str = os.getenv("SUPABASE_SECRET_KEY", "")
 SUPABASE_JWKS_URL: str = os.getenv("SUPABASE_JWKS_URL", "")
+
+# ── Dynamic Daily Stock Selection Engine ─────────────────────────────────────
+AUTONOMOUS_DEFAULT_UNIVERSE: str = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip().lower()
+DYNAMIC_UNIVERSE_SOURCE: str = os.getenv("DYNAMIC_UNIVERSE_SOURCE", "nifty500").strip().lower()
+DYNAMIC_EXTRA_NSE_SYMBOLS: list[str] = [
+    s.strip().upper()
+    for s in os.getenv("DYNAMIC_EXTRA_NSE_SYMBOLS", os.getenv("CUSTOM_NSE_CASH_UNIVERSE", "")).split(",")
+    if s.strip()
+]
+DYNAMIC_EXCLUDE_NSE_SYMBOLS: set[str] = {
+    s.strip().upper()
+    for s in os.getenv("DYNAMIC_EXCLUDE_NSE_SYMBOLS", "").split(",")
+    if s.strip()
+}
+
+SELECTOR_STAGE_B_LIMIT: int = max(5, int(os.getenv("SELECTOR_STAGE_B_LIMIT", "18")))
+SELECTOR_STAGE_C_MIN: int = max(0, int(os.getenv("SELECTOR_STAGE_C_MIN", "0")))
+SELECTOR_STAGE_C_MAX: int = max(1, int(os.getenv("SELECTOR_STAGE_C_MAX", "5")))
+SELECTOR_MIN_PRICE: float = float(os.getenv("SELECTOR_MIN_PRICE", "50.0"))
+SELECTOR_MIN_AVG_TRADED_VALUE_INR: float = float(
+    os.getenv("SELECTOR_MIN_AVG_TRADED_VALUE_INR", str(10_000_000.0 * 10.0))  # 10 Cr INR
+)
+SELECTOR_MIN_AVG_VOLUME: int = int(os.getenv("SELECTOR_MIN_AVG_VOLUME", "100000"))
+SELECTOR_MIN_SCORE: float = float(os.getenv("SELECTOR_MIN_SCORE", "60.0"))
+SELECTOR_MIN_RR: float = float(os.getenv("SELECTOR_MIN_RR", "1.5"))
+
+SELECTOR_REFRESH_INTERVAL_MIN: int = max(5, int(os.getenv("SELECTOR_REFRESH_INTERVAL_MIN", "15")))
+SELECTOR_COOLDOWN_MINUTES: int = max(0, int(os.getenv("SELECTOR_COOLDOWN_MINUTES", "30")))
+SELECTOR_HYSTERESIS_MARGIN: float = float(os.getenv("SELECTOR_HYSTERESIS_MARGIN", "6.0"))
+SELECTOR_MAX_PER_SECTOR: int = max(1, int(os.getenv("SELECTOR_MAX_PER_SECTOR", "1")))
+
+SELECTOR_MAX_LIVE_QUOTE_AGE_SEC: float = float(os.getenv("SELECTOR_MAX_LIVE_QUOTE_AGE_SEC", "180.0"))
+SELECTOR_MAX_DELAYED_QUOTE_AGE_SEC: float = float(os.getenv("SELECTOR_MAX_DELAYED_QUOTE_AGE_SEC", "1200.0"))
+SELECTOR_ALLOW_DELAYED_FOR_WATCHLIST: bool = os.getenv(
+    "SELECTOR_ALLOW_DELAYED_FOR_WATCHLIST", "true"
+).strip().lower() in ("1", "true", "yes")
+SELECTOR_REQUIRE_LIVE_FOR_CONFIRMED_ENTRY: bool = os.getenv(
+    "SELECTOR_REQUIRE_LIVE_FOR_CONFIRMED_ENTRY", "false"
+).strip().lower() in ("1", "true", "yes")
+
+SELECTOR_WEIGHTS: dict[str, float] = {
+    "trend_strength": float(os.getenv("SELECTOR_W_TREND", "0.14")),
+    "momentum": float(os.getenv("SELECTOR_W_MOMENTUM", "0.12")),
+    "relative_volume": float(os.getenv("SELECTOR_W_RVOL", "0.14")),
+    "relative_strength": float(os.getenv("SELECTOR_W_RS", "0.12")),
+    "breakout_confirmation": float(os.getenv("SELECTOR_W_BREAKOUT", "0.12")),
+    "liquidity": float(os.getenv("SELECTOR_W_LIQUIDITY", "0.10")),
+    "risk_reward": float(os.getenv("SELECTOR_W_RR", "0.10")),
+    "volatility_suitability": float(os.getenv("SELECTOR_W_VOLATILITY", "0.08")),
+    "sector_strength": float(os.getenv("SELECTOR_W_SECTOR", "0.08")),
+}
+

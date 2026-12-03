@@ -174,12 +174,16 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/sectors",
   "/api/swing-scanner",
   "/api/section-6b/picks",
+  "/api/selector/daily",
+  "/api/selector/walkforward",
 ]);
 
 const HEAVY_ANALYTICS_PATHS = new Set([
   "/api/edge/risk-gauge",
   "/api/edge/top-setups",
   "/api/edge/macro-heatmap",
+  "/api/selector/daily",
+  "/api/selector/walkforward",
   "/api/crypto/intelligence",
   "/api/crypto/prediction",
   "/api/crypto/meme",

@@ -515,6 +515,21 @@ def run_scan(
     logger.info("   Saved to         : %s", dated_path)
     logger.info("-" * 55)
 
+    # ── Sync Dynamic Selector NIFTY 500 cache & evaluate prior selection outcomes ──
+    try:
+        import asyncio as _asyncio
+        from agents.selector.baseline_store import build_daily_baselines_async
+        from agents.selector.outcome_tracker import evaluate_selection_outcomes
+        from agents.selector.universe import resolve_dynamic_nse_universe
+
+        dyn_syms, dyn_sectors = resolve_dynamic_nse_universe(source=universe if universe.startswith("nifty") else "nifty500", force_refresh=True)
+        if dyn_syms:
+            _asyncio.run(build_daily_baselines_async(dyn_syms, sector_map=dyn_sectors, force_refresh=False))
+        sel_eval = evaluate_selection_outcomes()
+        logger.info("   Selector eval    : %s tracked, win_rate=%.1f%%", sel_eval.get("total_tracked", 0), sel_eval.get("win_rate_pct", 0.0))
+    except Exception as sel_exc:
+        logger.debug("   Selector nightly sync skipped (non-fatal): %s", sel_exc)
+
     return top_picks, payload
 
 

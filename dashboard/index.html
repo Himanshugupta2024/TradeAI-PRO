@@ -4450,6 +4450,22 @@
 
                 </div>
 
+                <!-- Row 3b: Dynamic Daily Stock Selection Engine (NIFTY 500 -> Top 0-5) -->
+                <div class="cockpit-tile" id="cockpitDynamicSelectorCard" style="min-width:0;max-width:100%;">
+                    <div class="cockpit-tile-label" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;">
+                        <span style="display:inline-flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+                            Dynamic Daily Selector (NIFTY 500)
+                            <span id="dynSelPhaseBadge" class="cockpit-count-badge" style="background:var(--accent-brand-soft);color:var(--accent-brand);">SYNCING</span>
+                        </span>
+                        <span id="dynSelFunnelMeta" class="cockpit-meta-label" style="font-family:var(--font-num);font-size:0.72rem;color:var(--text-2);">
+                            Stage A → Stage B → Stage C
+                        </span>
+                    </div>
+                    <div id="dynSelBody" style="overflow-x:auto;max-width:100%;margin-top:0.5rem;">
+                        <span class="cockpit-skeleton">Loading dynamic NIFTY 500 candidates…</span>
+                    </div>
+                </div>
+
 
 
                 <!-- Row 4 (Phase 3): Portfolio Caution Banner -->
@@ -8521,7 +8537,7 @@
 
     <script src="/static/tradeflow_helper.js"></script>
 
-    <script src="/static/app.js?v=mw_46"></script>
+    <script src="/static/app.js?v=mw_47"></script>
 
     <script src="/static/shoonya_modal.js?v=1"></script>
 
