@@ -27,6 +27,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 log = logging.getLogger(__name__)
 
@@ -97,11 +99,12 @@ def build_meta_feature_vector(
 class MetaStackingLearner:
     """
     Stacking classifier that learns dynamic model weighting across regimes.
+    Aligned with directional P(UP) labels (1 = UP, 0 = DOWN/FLAT).
     """
 
     def __init__(self, model_path: str = DEFAULT_META_MODEL_PATH):
         self.model_path = model_path
-        self._model: LogisticRegression | None = None
+        self._model: Pipeline | LogisticRegression | None = None
         self._is_fitted: bool = False
         self._load_if_available()
 
@@ -110,14 +113,37 @@ class MetaStackingLearner:
         return self._is_fitted
 
     def _load_if_available(self) -> None:
-        if os.path.exists(self.model_path):
+        if self.model_path and os.path.exists(self.model_path):
             try:
                 with open(self.model_path, "rb") as f:
                     self._model = pickle.load(f)
-                    self._is_fitted = True
+                    self._is_fitted = self._model is not None
                     log.info("[MetaLearner] Loaded meta-model from %s", self.model_path)
             except Exception as exc:
                 log.warning("[MetaLearner] Failed to load %s: %s", self.model_path, exc)
+
+    def is_degenerate(self) -> bool:
+        """Return True if the meta-model is unfitted, unscaled, or collapsed near zero weights."""
+        if not self._is_fitted or self._model is None:
+            return True
+        if hasattr(self._model, "named_steps"):
+            scaler = self._model.named_steps.get("scaler")
+            clf = self._model.named_steps.get("clf")
+        else:
+            # Legacy unscaled LogisticRegression artifact
+            scaler = None
+            clf = self._model
+        if scaler is None or not hasattr(scaler, "scale_"):
+            return True
+        coef = getattr(clf, "coef_", None)
+        if coef is None:
+            return True
+        coef_arr = np.asarray(coef, dtype=np.float64)
+        if coef_arr.size == 0 or not np.all(np.isfinite(coef_arr)):
+            return True
+        if float(np.max(np.abs(coef_arr))) < 1e-3:
+            return True
+        return False
 
     def fit(
         self,
@@ -126,22 +152,31 @@ class MetaStackingLearner:
         save: bool = True,
     ) -> MetaStackingLearner:
         """
-        Fit meta logistic regression on Out-of-Fold base predictions.
+        Fit scaled meta logistic regression Pipeline on Out-of-Fold base predictions.
         """
         if len(X_meta) < 20:
             log.warning("[MetaLearner] Insufficient data to fit (%d rows)", len(X_meta))
             return self
 
-        self._model = LogisticRegression(
-            C=1.0,
-            solver="lbfgs",
-            max_iter=300,
-            random_state=42,
-        )
-        self._model.fit(X_meta[META_FEATURE_NAMES], y)
+        y_arr = np.asarray(y, dtype=int)
+        if len(np.unique(y_arr)) < 2:
+            log.warning("[MetaLearner] Single class in y — skipping fit")
+            return self
+
+        feats = X_meta[META_FEATURE_NAMES].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        self._model = Pipeline([
+            ("scaler", StandardScaler()),
+            ("clf", LogisticRegression(
+                C=0.05,
+                solver="lbfgs",
+                max_iter=500,
+                random_state=42,
+            )),
+        ])
+        self._model.fit(feats, y_arr)
         self._is_fitted = True
 
-        if save:
+        if save and self.model_path:
             try:
                 Path(self.model_path).parent.mkdir(parents=True, exist_ok=True)
                 with open(self.model_path, "wb") as f:
@@ -157,7 +192,7 @@ class MetaStackingLearner:
         X_meta: pd.DataFrame,
     ) -> dict[str, Any]:
         """
-        Predict probability of win using the meta-model.
+        Predict directional P(UP) using the meta-model.
         Returns:
             {
                 "meta_active": bool,
@@ -165,7 +200,7 @@ class MetaStackingLearner:
                 "model_disagreement": float,
             }
         """
-        if not self._is_fitted or self._model is None:
+        if self.is_degenerate():
             return {
                 "meta_active": False,
                 "meta_prob_up": 50.0,
@@ -173,7 +208,7 @@ class MetaStackingLearner:
             }
 
         try:
-            feats = X_meta[META_FEATURE_NAMES]
+            feats = X_meta[META_FEATURE_NAMES].replace([np.inf, -np.inf], np.nan).fillna(0.0)
             prob_up = float(self._model.predict_proba(feats)[0, 1]) * 100.0
             disagreement = float(feats["model_disagreement"].iloc[0])
             return {

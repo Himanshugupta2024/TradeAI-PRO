@@ -62,7 +62,7 @@ _MAX_DAYS = {
     "5m": 59,
     "15m": 59,
     "1h": 729,
-    "1d": settings.HISTORICAL_DAYS,
+    "1d": max(getattr(settings, "HISTORICAL_DAYS", 730), 3650),
 }
 
 
@@ -91,6 +91,7 @@ def fetch_historical(
         Empty DataFrame on failure (caller must handle gracefully).
     """
     # ── Path 1: Canonical Market Intelligence Pipeline (Cached & Resilient) ───
+    short_cache_fallback = None
     try:
         from agents.market_intelligence.nse_fetcher import fetch_ohlcv, fetch_arbitrary_symbol
 
@@ -119,7 +120,16 @@ def fetch_historical(
         if cached_df is not None and not cached_df.empty:
             req_cols = ["timestamp", "open", "high", "low", "close", "volume"]
             if all(c in cached_df.columns for c in req_cols):
-                return cached_df[req_cols].copy()
+                out_df = cached_df[req_cols].copy()
+                # If a shorter 1y cache truncated a multi-year 1d training request, prefer Path 2 direct fetch.
+                min_expected_daily = int(since_days * 0.45) if (timeframe == "1d" and since_days >= 365) else 0
+                if len(out_df) >= min_expected_daily:
+                    return out_df
+                short_cache_fallback = out_df
+                log.info(
+                    "Path 1 returned only %d daily rows for %s (%d days requested); trying direct yfinance fetch",
+                    len(out_df), symbol, since_days,
+                )
     except Exception as exc:
         log.warning("[NSE Ingestion Adapter] Delegation to market_intelligence failed: %s; falling back", exc)
 
@@ -178,7 +188,7 @@ def fetch_historical(
     
     log.error("All retries exhausted for %s — last error: %s",
              symbol, str(last_exc)[:100] if last_exc else "Unknown")
-    return pd.DataFrame()
+    return short_cache_fallback if short_cache_fallback is not None else pd.DataFrame()
 
 
 def _finalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:

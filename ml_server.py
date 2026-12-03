@@ -23,14 +23,75 @@ from pydantic import BaseModel
 
 _ML_START_TIME = time.time()
 _WARMUP_READY = threading.Event()
+_MODEL_RELOAD_LOCK = threading.Lock()
 
 logger = logging.getLogger("ml_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 
+def _reload_model_singletons() -> Dict[str, Any]:
+    """Reset cached model singletons and re-warm ModelRegistry from disk."""
+    with _MODEL_RELOAD_LOCK:
+        import agents.ai_engine.xgboost_model as xm
+        import agents.ai_engine.lightgbm_model as lm
+        import agents.ai_engine.logistic_baseline as log_mod
+        import agents.ai_engine.meta_learner as meta_mod
+        import agents.ai_engine.calibrator as cal_mod
+        import agents.ai_engine.anomaly_detector as anom_mod
+        import agents.ai_engine.ensemble as ens_mod
+        from agents.ai_engine.model_registry import get_model_registry
+
+        xm._predictor = None
+        lm._predictor = None
+        log_mod._LOGISTIC_PREDICTOR = None
+        meta_mod._META_LEARNER = None
+        cal_mod._CALIBRATOR = None
+        anom_mod._ANOMALY_DETECTOR = None
+        with ens_mod._ENSEMBLE_CACHE_LOCK:
+            ens_mod._ENSEMBLE_PRED_CACHE.clear()
+
+        registry = get_model_registry()
+        registry._is_warmed_up = False
+        summary = registry.warmup_all()
+        _WARMUP_READY.set()
+        return summary
+
+
+def _sync_and_reload(force: bool = False) -> Dict[str, Any]:
+    """Sync model bundle from DB and reload singletons if applied (or forced)."""
+    from api.model_sync import sync_from_db
+
+    sync_res = sync_from_db(force=force)
+    reloaded = False
+    warmup_summary = None
+    if sync_res.get("applied") or force:
+        warmup_summary = _reload_model_singletons()
+        reloaded = True
+    return {
+        "sync": sync_res,
+        "reloaded": reloaded,
+        "models": warmup_summary,
+    }
+
+
 def _run_model_warmup() -> None:
-    """Warm ML registry in a worker thread so Uvicorn binds immediately."""
+    """Sync bundle (when configured) and warm ML registry in a background thread."""
     try:
+        should_sync = bool(os.environ.get("DATABASE_URL", "").strip()) or (
+            os.environ.get("ML_SYNC_ON_STARTUP", "false").strip().lower() in ("1", "true", "yes", "on")
+        )
+        if should_sync:
+            try:
+                from api.model_sync import sync_from_db
+                sync_res = sync_from_db()
+                logger.info("Startup model sync result: %s", {k: sync_res.get(k) for k in ("ok", "applied", "version", "reason", "error")})
+                if sync_res.get("applied"):
+                    _reload_model_singletons()
+                    logger.info("ModelRegistry reloaded and warmed after startup sync.")
+                    return
+            except Exception as sync_exc:
+                logger.warning("Startup model sync skipped (using disk models): %s", sync_exc)
+
         from agents.ai_engine.model_registry import get_model_registry
 
         registry = get_model_registry()
@@ -70,6 +131,24 @@ class InferRequest(BaseModel):
     df_json: str
     offline: bool = True
     force_refresh: bool = False
+
+
+class SyncRequest(BaseModel):
+    force: bool = False
+
+
+def _verify_internal_token(x_internal_token: str | None) -> None:
+    expected_token = os.environ.get("ML_INTERNAL_TOKEN", "").strip()
+    if not expected_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sidecar auth misconfigured: ML_INTERNAL_TOKEN environment variable is not set",
+        )
+    if x_internal_token != expected_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid internal authorization token",
+        )
 
 
 @app.get("/health/live")
@@ -119,17 +198,7 @@ def infer(
     x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
 ) -> Dict[str, Any]:
     # Fail-closed auth contract: sidecar MUST be configured with a token
-    expected_token = os.environ.get("ML_INTERNAL_TOKEN", "").strip()
-    if not expected_token:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Sidecar auth misconfigured: ML_INTERNAL_TOKEN environment variable is not set",
-        )
-    if x_internal_token != expected_token:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid internal authorization token",
-        )
+    _verify_internal_token(x_internal_token)
 
     if not req.df_json:
         raise HTTPException(
@@ -160,3 +229,14 @@ def infer(
     )
     res["source"] = "ML_SIDECAR"
     return res
+
+
+@app.post("/models/sync")
+async def sync_models(
+    req: SyncRequest | None = None,
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+) -> Dict[str, Any]:
+    """Token-protected endpoint to sync latest model bundle from DB and reload singletons."""
+    _verify_internal_token(x_internal_token)
+    force = bool(req.force) if req is not None else False
+    return await asyncio.to_thread(_sync_and_reload, force)

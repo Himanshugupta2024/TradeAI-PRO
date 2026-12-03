@@ -193,6 +193,10 @@ async def test_predict_stock_price_mocked(monkeypatch):
         }
 
     monkeypatch.setattr(YahooProvider, "get_batch_ohlcv", mock_get_batch_ohlcv)
+    from data.providers.tradingview import TradingViewProvider
+    async def mock_tv_quote(self, symbol):
+        return None
+    monkeypatch.setattr(TradingViewProvider, "get_quote", mock_tv_quote)
 
     res = await predict_stock_price("VEDL", force_refresh=True)
 

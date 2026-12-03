@@ -261,11 +261,74 @@ def _time_features(df: pd.DataFrame) -> dict[str, pd.Series]:
 
 # ── Volatility Features ────────────────────────────────────────────────────────
 
+_TIMEFRAME_BARS_PER_YEAR: dict[str, float] = {
+    "1m": 252.0 * 24.0 * 60.0,
+    "3m": 252.0 * 24.0 * 20.0,
+    "5m": 252.0 * 24.0 * 12.0,
+    "15m": 252.0 * 24.0 * 4.0,
+    "30m": 252.0 * 24.0 * 2.0,
+    "1h": 252.0 * 24.0,
+    "60m": 252.0 * 24.0,
+    "2h": 252.0 * 12.0,
+    "4h": 252.0 * 6.0,
+    "1d": 252.0,
+    "1day": 252.0,
+    "d": 252.0,
+    "daily": 252.0,
+    "1w": 52.0,
+    "1wk": 52.0,
+    "w": 52.0,
+}
+
+
+def _resolve_bars_per_year(
+    df: pd.DataFrame | None = None,
+    timeframe: str | None = None,
+    bars_per_year: float | None = None,
+) -> float:
+    """Resolve annualization factor (bars/year) from explicit args, attrs, or timestamps."""
+    if bars_per_year is not None and bars_per_year > 0:
+        return float(bars_per_year)
+    tf_candidate = timeframe
+    if not tf_candidate and df is not None:
+        tf_candidate = df.attrs.get("timeframe")
+    if tf_candidate:
+        tf = str(tf_candidate).strip().lower()
+        if tf in _TIMEFRAME_BARS_PER_YEAR:
+            return _TIMEFRAME_BARS_PER_YEAR[tf]
+    if df is not None and not df.empty:
+        ts = None
+        if "timestamp" in df.columns:
+            ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").dropna()
+        elif isinstance(df.index, pd.DatetimeIndex):
+            ts = pd.Series(df.index).dropna()
+        if ts is not None and len(ts) >= 2:
+            diffs = ts.sort_values().diff().dropna()
+            pos = diffs[diffs > pd.Timedelta(0)]
+            if not pos.empty:
+                med_sec = float(pos.median().total_seconds())
+                if med_sec >= 5 * 24 * 3600:
+                    return 52.0
+                if med_sec >= 20 * 3600:
+                    return 252.0
+                if med_sec >= 3.5 * 3600:
+                    return 252.0 * 6.0
+                if med_sec >= 45 * 60:
+                    return 252.0 * 24.0
+                if med_sec >= 10 * 60:
+                    return 252.0 * 24.0 * 4.0
+                if med_sec >= 2 * 60:
+                    return 252.0 * 24.0 * 12.0
+                return 252.0 * 24.0 * 60.0
+    return 252.0
+
+
 def _volatility_features(
     high: pd.Series,
     low: pd.Series,
     close: pd.Series,
     open_: pd.Series,
+    bars_per_year: float = 252.0,
 ) -> dict[str, pd.Series]:
     """
     Advanced volatility features for regime detection and risk sizing.
@@ -281,10 +344,11 @@ def _volatility_features(
     """
     safe_close = close.replace(0, np.nan)
     log_ret = np.log(safe_close / safe_close.shift(1))
+    ann = float(np.sqrt(max(float(bars_per_year), 1.0)))
 
-    # Realized volatility (annualized, assuming 252 trading days, 24 bars/day for crypto)
-    rv5  = log_ret.rolling(5,  min_periods=3).std() * np.sqrt(252 * 24) * 100
-    rv20 = log_ret.rolling(20, min_periods=10).std() * np.sqrt(252 * 24) * 100
+    # Realized volatility (annualized by resolved bars_per_year)
+    rv5  = log_ret.rolling(5,  min_periods=3).std() * ann * 100
+    rv20 = log_ret.rolling(20, min_periods=10).std() * ann * 100
 
     # Garman-Klass volatility (uses OHLC — more efficient than close-to-close)
     # GK = 0.5*(ln(H/L))^2 - (2*ln(2)-1)*(ln(C/O))^2
@@ -293,13 +357,13 @@ def _volatility_features(
     co_log = np.log(safe_close / safe_open)
     gk_daily = 0.5 * hl_log**2 - (2 * np.log(2) - 1) * co_log**2
     gk_vol = gk_daily.rolling(20, min_periods=5).mean().apply(
-        lambda x: np.sqrt(max(x, 0)) * np.sqrt(252 * 24) * 100
+        lambda x: np.sqrt(max(x, 0)) * ann * 100
     ).fillna(0)
 
     # Parkinson volatility (uses H-L range only)
     pk_daily = (1 / (4 * np.log(2))) * hl_log**2
     parkinson_vol = pk_daily.rolling(20, min_periods=5).mean().apply(
-        lambda x: np.sqrt(max(x, 0)) * np.sqrt(252 * 24) * 100
+        lambda x: np.sqrt(max(x, 0)) * ann * 100
     ).fillna(0)
 
     # Vol ratio: short-term vs long-term (>1 = vol expanding, <1 = contracting)
@@ -475,12 +539,19 @@ def _heikin_ashi_features(
 
 # ── Master Function ────────────────────────────────────────────────────────────
 
-def calculate_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
+def calculate_advanced_features(
+    df: pd.DataFrame,
+    timeframe: str | None = None,
+    bars_per_year: float | None = None,
+) -> pd.DataFrame:
     """
     Calculate all advanced features and add them to the DataFrame.
 
     Expected input columns: open, high, low, close, volume
-    Optional: timestamp (for time-based features)
+    Optional: timestamp (for time-based features and cadence inference)
+    Optional args:
+        timeframe: Explicit candle timeframe (e.g. "1d", "1h", "4h", "5m").
+        bars_per_year: Explicit annualization bars/year override.
 
     Added columns (~30 new features):
         Ichimoku:      ichimoku_cloud_pos, ichimoku_tk_cross, ichimoku_cloud_thick,
@@ -537,7 +608,8 @@ def calculate_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
 
     # ── 4. Volatility Features ─────────────────────────────────────────────
     try:
-        vol_feats = _volatility_features(high, low, close, open_)
+        bpy = _resolve_bars_per_year(result, timeframe=timeframe, bars_per_year=bars_per_year)
+        vol_feats = _volatility_features(high, low, close, open_, bars_per_year=bpy)
         for col, series in vol_feats.items():
             result[col] = series
         log.debug("Volatility features added: %d cols", len(vol_feats))

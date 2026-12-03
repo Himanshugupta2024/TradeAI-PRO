@@ -1,14 +1,35 @@
 {
-  "epoch": 4,
-  "val_loss": 0.6927069395780563,
-  "val_accuracy": 50.88,
-  "input_size": 13,
-  "class_distribution": [
-    2456,
-    2543
+  "feature_set_version": "scale_free_v2",
+  "target_mode": "direction_up",
+  "asset_type": "nse",
+  "symbols": [
+    "RELIANCE",
+    "TCS",
+    "HDFCBANK",
+    "INFY",
+    "ICICIBANK",
+    "SBIN",
+    "BHARTIARTL",
+    "ITC",
+    "LT",
+    "AXISBANK"
   ],
-  "trained_at": "2026-03-16T21:37:43.764402",
-  "random_seed": 42,
-  "batch_size": 64,
-  "learning_rate": 0.001
+  "timeframe": "1d",
+  "horizon_bars": 5,
+  "embargo_bars": 20,
+  "cost_pct": 0.0025,
+  "n_train": 5480,
+  "n_val": 1640,
+  "xgboost_val_accuracy": 51.83,
+  "lightgbm_val_accuracy": 51.65,
+  "val_accuracy": 0.5174,
+  "oos_accuracy": 0.5312,
+  "oos_sample_count": 1120,
+  "eval_split": "test_oos",
+  "brier_score": 0.2549,
+  "log_loss": 0.7034,
+  "expected_calibration_error": 0.0767,
+  "meta_degenerate": false,
+  "calibrator_degenerate": false,
+  "trained_at": "2026-12-03T17:48:58Z"
 }

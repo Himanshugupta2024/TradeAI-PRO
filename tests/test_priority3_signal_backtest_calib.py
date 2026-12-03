@@ -248,3 +248,51 @@ def test_train_stacking_and_calibrator_pipeline_runs_cleanly(monkeypatch, tmp_pa
     assert out["calibrator_fitted"] is True
     assert (tmp_path / "calibrator.pkl").exists()
     assert 0.0 <= out["brier_score"] <= 1.0
+    assert out["oos_sample_count"] > 0
+
+
+def test_backtest_validator_uses_real_3class_and_persists_summary(tmp_path, monkeypatch):
+    from agents.ai_engine.backtest_validator import (
+        load_validation_summary,
+        run_walk_forward_backtest,
+    )
+
+    monkeypatch.setenv("MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    rng = np.random.default_rng(77)
+    n = 220
+    t = np.arange(n, dtype=float)
+    close = 300.0 + 18.0 * np.sin(2.0 * np.pi * t / 35.0) + np.cumsum(rng.normal(0.1, 1.5, n))
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2025-01-01", periods=n, freq="D"),
+            "open": close - 0.5,
+            "high": close + 3.0,
+            "low": close - 3.0,
+            "close": close,
+            "volume": rng.integers(5000, 30000, size=n).astype(float),
+        }
+    )
+
+    res = run_walk_forward_backtest(
+        df,
+        n_splits=3,
+        embargo_bars=5,
+        forward_bars=3,
+        persist_summary=True,
+        symbol="RELIANCE",
+    )
+    assert res["status"] == "VALIDATED"
+    assert res["embargo_verified"] is True
+    assert res["sample_count"] > 0
+    assert res["horizon_bars"] == 3
+    assert isinstance(res["evaluated_at"], str) and len(res["evaluated_at"]) > 10
+    assert 0.0 <= res["brier_score"] <= 2.0
+    assert 0.0 <= res["directional_accuracy"] <= 100.0
+
+    loaded = load_validation_summary(symbol="RELIANCE")
+    assert loaded is not None
+    assert loaded["sample_count"] == res["sample_count"]
+    assert loaded["brier_score"] == res["brier_score"]

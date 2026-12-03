@@ -301,6 +301,37 @@ class TestCryptoIntelligenceSchema(unittest.TestCase):
             payload = self.svc._compute_crypto_intelligence()
         self.assertEqual(payload["ranking_meta"]["scoring_version"], "crypto_phase6_v2")
 
+    def test_futures_summary_core_fallback_when_no_top_setups(self):
+        """Futures context stays populated for core pairs even when top_setups is empty."""
+        orig_fut = self.svc._crypto_futures_cache.copy()
+        orig_sig = self.svc._signal_cache.copy()
+        orig_ps = list(self.svc._persisted_signals_snapshot)
+        try:
+            self.svc._signal_cache.clear()
+            self.svc._persisted_signals_snapshot = []
+            self.svc._crypto_futures_cache.clear()
+            self.svc._crypto_futures_cache["BTC/USDT"] = {
+                "symbol": "BTC/USDT",
+                "funding_rate": -0.0002,
+                "funding_rate_pct": -0.02,
+                "funding_label": "NEUTRAL",
+                "open_interest": 1e9,
+                "oi_label": "HIGH",
+                "basis_pct": 0.01,
+                "advisory": True,
+                "source": "Binance FAPI public",
+            }
+            with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+                payload = self.svc._compute_crypto_intelligence()
+            per_sym = payload["futures_context"]["per_symbol"]
+            self.assertTrue(any(r.get("symbol") == "BTC/USDT" for r in per_sym))
+        finally:
+            self.svc._crypto_futures_cache.clear()
+            self.svc._crypto_futures_cache.update(orig_fut)
+            self.svc._signal_cache.clear()
+            self.svc._signal_cache.update(orig_sig)
+            self.svc._persisted_signals_snapshot = orig_ps
+
 
 # ── 5. Composite ranking uses futures modifier ────────────────────────────────
 

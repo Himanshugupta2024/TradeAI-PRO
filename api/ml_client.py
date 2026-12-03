@@ -99,7 +99,12 @@ def deserialize_df(df_json: str) -> pd.DataFrame:
     return pd.read_json(io.StringIO(df_json), orient="split")
 
 
-def _build_infer_request(symbol: str, df: pd.DataFrame, timeout: Optional[float]) -> Optional[tuple[str, dict[str, Any], dict[str, str], float]]:
+def _build_infer_request(
+    symbol: str,
+    df: pd.DataFrame,
+    timeout: Optional[float],
+    force_refresh: bool = False,
+) -> Optional[tuple[str, dict[str, Any], dict[str, str], float]]:
     if os.environ.get("SERVICE_ROLE") == "ml_sidecar":
         return None  # Recursion guard: Box B must never call itself
     url = os.environ.get("ML_SIDECAR_URL", ML_SIDECAR_URL).rstrip("/")
@@ -112,7 +117,7 @@ def _build_infer_request(symbol: str, df: pd.DataFrame, timeout: Optional[float]
         "symbol": symbol,
         "df_json": serialize_df(df),
         "offline": True,
-        "force_refresh": False,
+        "force_refresh": bool(force_refresh),
     }
     return f"{url}/infer", payload, headers, to
 
@@ -137,10 +142,11 @@ def infer_remote_sync(
     symbol: str,
     df: pd.DataFrame,
     timeout: Optional[float] = None,
+    force_refresh: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Synchronous HTTP call to the ML Sidecar with wake retry and cooldown circuit breaker."""
     try:
-        req = _build_infer_request(symbol, df, timeout)
+        req = _build_infer_request(symbol, df, timeout, force_refresh=force_refresh)
     except Exception as exc:
         _record_sidecar_failure(symbol, exc)
         return None
@@ -176,10 +182,11 @@ async def infer_remote_async(
     symbol: str,
     df: pd.DataFrame,
     timeout: Optional[float] = None,
+    force_refresh: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Asynchronous HTTP call to the ML Sidecar with wake retry and cooldown circuit breaker."""
     try:
-        req = _build_infer_request(symbol, df, timeout)
+        req = _build_infer_request(symbol, df, timeout, force_refresh=force_refresh)
     except Exception as exc:
         _record_sidecar_failure(symbol, exc)
         return None

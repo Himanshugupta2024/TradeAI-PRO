@@ -89,6 +89,19 @@ Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
   - Box B (Dedicated ML Inference Sidecar): `https://trading-ml-8umr.onrender.com` on a dedicated secondary Render account to keep each service on its own 750 free-hour monthly allowance.
   - Secret token `ML_INTERNAL_TOKEN` is `tradeai-secret-ml-2026`.
   - Box A connects to Box B via env var `ML_SIDECAR_URL=https://trading-ml-8umr.onrender.com`.
+- Shoonya Feed / Box C Contracts (`feed_server.py`, `feed/shoonya_client.py`):
+  - `api.shoonya.com` is IPv4-only (no `AAAA` record) and enforces SEBI static IP whitelisting on REST auth (`QuickAuth`/`GenAcsTok`) and REST data (`GetQuotes`/`GetOptionChain`); Render Free shared outbound ranges (`74.220.48.0/24`, `74.220.56.0/24`) trigger `INVALID_IP`.
+  - OAuth-migrated Shoonya accounts reject `/QuickAuth` (`Invalid Vendor code`); `POST /GenAcsTok` requires `Content-Type: text/plain` with raw body `jData=<json>` and payload key `"checksum"` (`SHA256(client_id + api_key + auth_code)`), not URL-encoded form or `"appkey"`.
+  - `NorenRestApiPy==0.0.22` sends legacy `{"t":"c","susertoken":...}` WS auth and `jKey=`, whereas Shoonya OAuth tokens require `{"t":"a","accesstoken":...}` (`t:"ak"`) + `Authorization: Bearer` headers (`NorenRestApiOAuth`).
+  - For headless NSE data without static IP, Upstox Market Data Feed V3 + 1-year read-only Analytics Token exempts market-data WS/quotes/option-chain from Static IP (Year 2+ non-BSDA Demat AMC applies if user holds another Demat).
+- Free-Tier Cloud Constraints for Static IP (India):
+  - GCP `e2-micro` Always Free (`us-west1`/`us-central1`/`us-east1` only, `pd-standard` <= 30GB) often enforces an RBI ~₹1,000 prepayment before activating Compute Engine API in India.
+  - AWS Free Plan (post-July 2025) is credit-capped for 6 months only ($100 signup + $100 tasks, RBI e-mandate on Visa/MC); Azure Basic dynamic IP retired Sep 30, 2025 (Standard IP billed after Day 30).
+- Crypto Cockpit & Worker Contracts (`api/routers/crypto.py`, `dashboard/crypto.html`, `src/worker.js`):
+  - Keep read-only crypto telemetry endpoints aligned on `is_crypto_research_allowed()` (off-hours ≥18:00 IST & weekends permitted) while keeping paper/automated execution gated on `is_crypto_forex_enabled()`.
+  - Transient `"warming_up"` JSON responses (e.g. cold `/api/crypto/meme`) must set `Cache-Control: no-store` so `src/worker.js` does not cache empty `0/0/0/0` responses at the edge.
+  - Compute crypto market breadth/mood over the full filtered USDT universe before slicing top-7 mover display lists (`7 vs 7` slices artificially pin breadth to `0%` and mood to `NEUTRAL`).
+
 
 
 

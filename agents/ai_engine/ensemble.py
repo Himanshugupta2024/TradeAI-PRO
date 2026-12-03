@@ -461,8 +461,15 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
         ml_sidecar_url = os.environ.get("ML_SIDECAR_URL", "").strip()
         if ml_sidecar_url and os.environ.get("SERVICE_ROLE") != "ml_sidecar":
             try:
+                import inspect
                 from api.ml_client import infer_remote_sync
-                sidecar_pred = infer_remote_sync(symbol=symbol, df=df)
+                sig = inspect.signature(infer_remote_sync)
+                if "force_refresh" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    sidecar_pred = infer_remote_sync(symbol=symbol, df=df, force_refresh=force_refresh)
+                else:
+                    sidecar_pred = infer_remote_sync(symbol=symbol, df=df)
                 if sidecar_pred and isinstance(sidecar_pred, dict) and "confidence" in sidecar_pred:
                     sidecar_pred["source"] = "ML_SIDECAR"
                     if cache_key is not None:
@@ -482,12 +489,13 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
         anomaly_tier = "CLEAN"
         is_vetoed = False
         try:
-            from agents.ai_engine.anomaly_detector import detect_anomalies
-            anomaly_res = detect_anomalies(df)
-            anomaly_tier = anomaly_res.get("anomaly_tier", "CLEAN")
-            is_vetoed = anomaly_res.get("is_vetoed", False)
+            from agents.ai_engine.anomaly_detector import get_anomaly_detector
+            anomaly_res = get_anomaly_detector().score_row(df)
+            anomaly_tier = anomaly_res.get("tier", "CLEAN")
+            is_vetoed = bool(anomaly_res.get("is_vetoed", False))
             if is_vetoed:
                 direction = "SKIP"
+                conf = 0.0
         except Exception:
             pass
         res = {
@@ -717,7 +725,7 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
         try:
             from agents.ai_engine.meta_learner import build_meta_feature_vector, get_meta_learner
             meta = get_meta_learner()
-            if meta.is_fitted:
+            if meta.is_fitted and not getattr(meta, "is_degenerate", lambda: False)():
                 stat_prob_up = float(stat_result.get("prob_up", 50.0))
                 xgb_p = float(xgb_result.get("prob_up", 50.0)) / 100.0
                 lgb_p = float(lgbm_result.get("prob_up", 50.0)) / 100.0
@@ -746,11 +754,11 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
                     meta_prob_up = pred_meta["meta_prob_up"]
                     meta_active = True
 
-                    # Independent Sigmoid Calibration (Phase 4)
+                    # Independent Sigmoid Calibration (Phase 4) with degeneracy guard
                     try:
                         from agents.ai_engine.calibrator import get_calibrator
                         calib = get_calibrator()
-                        if calib.is_fitted:
+                        if calib.is_fitted and not getattr(calib, "is_degenerate", lambda: False)():
                             cal_prob_up = float(calib.calibrate(X_meta)[0])
                             calib_active = True
                     except Exception:
@@ -779,7 +787,13 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
     directions = [r.get("direction", "NEUTRAL") for r in active_results]
     up_votes   = directions.count("UP")
     down_votes = directions.count("DOWN")
-    agreement  = max(up_votes, down_votes)
+    # Count votes aligned with the winning directional side (never opposite-side max)
+    if raw_weighted_score > 5:
+        agreement = up_votes
+    elif raw_weighted_score < -5:
+        agreement = down_votes
+    else:
+        agreement = directions.count("NEUTRAL")
 
     if n_active >= 4 and agreement == n_active:
         consensus_mult = 1.20

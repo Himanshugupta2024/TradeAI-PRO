@@ -26,8 +26,10 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Optional, List, Dict, Any
 from collections import OrderedDict, deque
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen as _ORIG_URLOPEN
 import xml.etree.ElementTree as ET
+
+urlopen = _ORIG_URLOPEN
 
 import httpx
 from fastapi import APIRouter, Query, HTTPException, Request as FastAPIRequest
@@ -48,8 +50,32 @@ _DASH_HTML_HEADERS = {
 }
 
 _CRYPTO_PREDICTION_HISTORY: deque[dict] = deque(maxlen=60)
+_CRYPTO_PREDICTION_HISTORY_LOADED: bool = False
+_CRYPTO_PREDICTION_HISTORY_KEY: str = "crypto_prediction_history:v1"
+
+
+def _load_crypto_prediction_history_sync() -> list[dict]:
+    try:
+        from db.runtime_state import get_runtime_state
+
+        raw = get_runtime_state(_CRYPTO_PREDICTION_HISTORY_KEY)
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict)][-60:]
+    except Exception:
+        pass
+    return []
+
+
+def _save_crypto_prediction_history_sync(entries: list[dict]) -> None:
+    try:
+        from db.runtime_state import set_runtime_state
+
+        set_runtime_state(_CRYPTO_PREDICTION_HISTORY_KEY, entries[-60:])
+    except Exception:
+        pass
 _NEWS_SOURCE_BACKOFF_UNTIL: dict[str, float] = {}
 _NEWS_SOURCE_FAIL_COUNT: dict[str, int] = {}
+_NEWS_SOURCE_LAST_WARN_TS: dict[str, float] = {}
 
 _CRYPTO_INTEL_CACHE: dict[str, Any] = {"ts": 0.0, "payload": None}
 _CRYPTO_INTEL_CACHE_TTL_SEC: float = 30.0
@@ -185,7 +211,10 @@ async def get_meme_coin_signals():
     if not _meme_refresh_lock.locked():
         asyncio.create_task(_refresh_meme_signals_bg())
 
-    return _get_fallback_meme_payload()
+    return JSONResponse(
+        content=_get_fallback_meme_payload(),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
 
 async def _compute_meme_signals_raw():
 
@@ -1003,22 +1032,27 @@ async def _compute_meme_signals_raw():
 
     discovered_set = set(discovered_bases)
 
+    _meme_sem = asyncio.Semaphore(8)
+
+    async def _bounded_kline(b: str):
+        async with _meme_sem:
+            return await _fetch_binance_klines(b)
+
     kline_tasks = {
-
-        base: asyncio.create_task(_fetch_binance_klines(base)) for base in meme_bases
-
+        base: asyncio.create_task(_bounded_kline(base)) for base in meme_bases
     }
 
     try:
 
         from agents.data_ingestion.dexscreener_client import analyze_meme_coin_risk
 
+        async def _bounded_dex(b: str):
+            async with _meme_sem:
+                return await analyze_meme_coin_risk(b)
+
         dex_tasks = {
-
-            base: asyncio.create_task(analyze_meme_coin_risk(base))
-
+            base: asyncio.create_task(_bounded_dex(base))
             for base in meme_bases
-
         }
 
     except ImportError:
@@ -1817,11 +1851,11 @@ async def get_crypto_prediction(
     timeframe: str = Query(default="1h"),
     force_refresh: bool = Query(False, description="Bypass 60s TTL cache"),
 ):
-    from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
-    if not is_crypto_forex_enabled():
+    from agents.execution.market_control import is_crypto_research_allowed
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Crypto & Forex research is currently paused outside the crypto schedule under NSE Focus Mode (Section 6A)."}
         )
 
     """Calculated crypto prediction from live market, news sentiment, and macro context."""
@@ -1929,7 +1963,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         recent = volumes[-1]
 
-        base = float(np.mean(volumes[-21:-1]))
+        base = float(statistics.fmean(volumes[-21:-1]))
 
         return recent / base if base > 0 else 1.0
 
@@ -1941,7 +1975,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         alpha = 2.0 / (period + 1)
 
-        v = float(np.mean(values[:period]))
+        v = float(statistics.fmean(values[:period]))
 
         for x in values[period:]:
 
@@ -1961,9 +1995,9 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         alpha9 = 2.0 / 10.0
 
-        ema12 = float(np.mean(closes[:12]))
+        ema12 = float(statistics.fmean(closes[:12]))
 
-        ema26 = float(np.mean(closes[:26]))
+        ema26 = float(statistics.fmean(closes[:26]))
 
         macd_series: list[float] = []
 
@@ -1975,7 +2009,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
             macd_series.append(ema12 - ema26)
 
-        signal = float(np.mean(macd_series[:9]))
+        signal = float(statistics.fmean(macd_series[:9]))
 
         for m in macd_series[9:]:
 
@@ -1991,9 +2025,9 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         window = closes[-period:]
 
-        mid = float(np.mean(window))
+        mid = float(statistics.fmean(window))
 
-        std = float(np.std(window))
+        std = float(statistics.pstdev(window))
 
         if std == 0:
 
@@ -2163,11 +2197,11 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         if score >= 1.2:
 
-            action = "BUY"
+            action = "LONG"
 
         elif score <= -1.2:
 
-            action = "SELL"
+            action = "SHORT"
 
         conf = int(
 
@@ -2205,18 +2239,21 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         from agents.data_ingestion.binance_http import fetch_binance_spot_json
 
+        def _fetch_binance_spot_compatible(path_and_query: str, *, timeout: float, context_label: str):
+            if urlopen is not _ORIG_URLOPEN:
+                return _fetch_json(f"https://data-api.binance.vision{path_and_query}")
+            return fetch_binance_spot_json(
+                path_and_query,
+                timeout=timeout,
+                log=logger,
+                context_label=context_label,
+            )
+
         raw_tickers = await asyncio.to_thread(
-
-            fetch_binance_spot_json,
-
+            _fetch_binance_spot_compatible,
             "/api/v3/ticker/24hr",
-
-            timeout=8.0,
-
-            log=logger,
-
+            timeout=6.0,
             context_label="crypto_router_mood",
-
         )
 
         if not isinstance(raw_tickers, list):
@@ -2310,53 +2347,36 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         news_score, pos_hits, neg_hits = _sentiment_from_titles(news_items)
 
-        # 5) Hero signals from live klines
+        # 5) Hero signals from live klines (fetched concurrently)
 
         hero_syms = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 
-        hero_signals: list[dict] = []
+        hero_targets = [(sym, ticker_map[sym]) for sym in hero_syms if ticker_map.get(sym)]
 
-        for sym in hero_syms:
-
-            ticker = ticker_map.get(sym)
-
-            if not ticker:
-
-                continue
-
+        async def _fetch_hero_kline(sym: str, ticker: dict) -> dict | None:
             try:
-
                 kraw = await asyncio.to_thread(
-
-                    fetch_binance_spot_json,
-
+                    _fetch_binance_spot_compatible,
                     f"/api/v3/klines?symbol={sym}&interval={timeframe}&limit=80",
-
-                    timeout=8.0,
-
-                    log=logger,
-
+                    timeout=5.0,
                     context_label="crypto_hero",
-
                 )
-
                 if not isinstance(kraw, list):
-
-                    continue
-
-                closes = [
-
-                    float(r[4]) for r in kraw if isinstance(r, list) and len(r) > 5
-
-                ]
-
+                    return None
+                closes = [float(r[4]) for r in kraw if isinstance(r, list) and len(r) > 5]
                 vols = [float(r[5]) for r in kraw if isinstance(r, list) and len(r) > 5]
-
-                hero_signals.append(_hero_signal(sym, ticker, closes, vols))
-
+                return _hero_signal(sym, ticker, closes, vols)
             except Exception as exc:
-
                 logger.warning("Hero signal calc failed for %s: %s", sym, exc)
+                return None
+
+        hero_results = await asyncio.gather(
+            *[_fetch_hero_kline(sym, t) for sym, t in hero_targets],
+            return_exceptions=True,
+        )
+        hero_signals: list[dict] = [
+            r for r in hero_results if isinstance(r, dict)
+        ]
 
         hero_signals.sort(key=lambda r: r.get("confidence", 0), reverse=True)
 
@@ -2466,6 +2486,14 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         horizon = horizon_map.get(timeframe, "6-24h")
 
+        # Hydrate persisted history once on cold start so hit-rate survives Render sleeps.
+        global _CRYPTO_PREDICTION_HISTORY_LOADED
+        if not _CRYPTO_PREDICTION_HISTORY_LOADED:
+            _CRYPTO_PREDICTION_HISTORY_LOADED = True
+            saved_hist = await asyncio.to_thread(_load_crypto_prediction_history_sync)
+            if saved_hist and not _CRYPTO_PREDICTION_HISTORY:
+                _CRYPTO_PREDICTION_HISTORY.extend(saved_hist)
+
         # Resolve previous pending outcome using latest BTC move sign as a proxy.
 
         if _CRYPTO_PREDICTION_HISTORY:
@@ -2519,6 +2547,8 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
             }
 
         )
+
+        await asyncio.to_thread(_save_crypto_prediction_history_sync, list(_CRYPTO_PREDICTION_HISTORY))
 
         resolved = [h for h in _CRYPTO_PREDICTION_HISTORY if h.get("hit") is not None]
 

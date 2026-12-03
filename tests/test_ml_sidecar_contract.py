@@ -272,3 +272,58 @@ def test_ml_health_reports_models_ready_and_keep_alive_window(monkeypatch):
     assert _in_sidecar_warm_window(mon_night) is True
 
 
+def test_ml_server_sync_endpoint_auth_and_reload(monkeypatch):
+    import ml_server
+
+    client = TestClient(app)
+
+    # 1. Missing ML_INTERNAL_TOKEN -> 503 fail closed
+    monkeypatch.delenv("ML_INTERNAL_TOKEN", raising=False)
+    r_503 = client.post("/models/sync", json={"force": False})
+    assert r_503.status_code == 503
+
+    # 2. Wrong token -> 403
+    monkeypatch.setenv("ML_INTERNAL_TOKEN", "sidecar-sync-secret")
+    r_403 = client.post("/models/sync", headers={"X-Internal-Token": "bad"})
+    assert r_403.status_code == 403
+
+    # 3. Valid token calls _sync_and_reload and returns 200
+    called = {}
+
+    def _fake_sync_and_reload(force: bool = False):
+        called["force"] = force
+        return {"sync": {"ok": True, "applied": True, "version": "v_test"}, "reloaded": True}
+
+    monkeypatch.setattr(ml_server, "_sync_and_reload", _fake_sync_and_reload)
+    r_200 = client.post("/models/sync", json={"force": True}, headers={"X-Internal-Token": "sidecar-sync-secret"})
+    assert r_200.status_code == 200
+    assert called["force"] is True
+    assert r_200.json()["reloaded"] is True
+
+
+def test_ml_server_startup_warmup_runs_sync_when_configured(monkeypatch):
+    import ml_server
+    import api.model_sync as ms
+    from agents.ai_engine.model_registry import get_model_registry
+
+    sync_calls = {"n": 0}
+
+    def _fake_sync():
+        sync_calls["n"] += 1
+        return {"ok": True, "applied": False, "reason": "up_to_date"}
+
+    monkeypatch.setenv("ML_SYNC_ON_STARTUP", "true")
+    monkeypatch.setattr(ms, "sync_from_db", _fake_sync)
+    reg = get_model_registry()
+    monkeypatch.setattr(reg, "warmup_all", lambda: {"warmed_up": True})
+
+    ml_server._run_model_warmup()
+    assert sync_calls["n"] == 1
+
+    # /health/live remains ultra-lightweight even after sync wiring
+    client = TestClient(app)
+    live = client.get("/health/live")
+    assert live.status_code == 200
+    assert live.json() == {"status": "alive"}
+
+

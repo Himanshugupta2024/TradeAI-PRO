@@ -80,7 +80,7 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://api.qrserver.com https://*.githubusercontent.com",
-  "connect-src 'self' wss://tradeai-pro.tradingpro.workers.dev https://tradeai-pro.tradingpro.workers.dev https://trading-api-n1wt.onrender.com wss://trading-api-n1wt.onrender.com https://api.binance.com https://fapi.binance.com https://data-api.binance.vision https://api.coingecko.com https://api.alternative.me",
+  "connect-src 'self' wss://tradeai-pro.tradingpro.workers.dev https://tradeai-pro.tradingpro.workers.dev https://trading-api-n1wt.onrender.com wss://trading-api-n1wt.onrender.com https://api.binance.com https://fapi.binance.com https://data-api.binance.vision wss://data-stream.binance.vision https://api.coingecko.com https://api.alternative.me",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -852,8 +852,10 @@ export default {
       const cache = typeof caches !== "undefined" ? caches.default : null;
 
       // Check Edge Cache only for approved public GET endpoints
+      const isPredictionPath = url.pathname.startsWith("/api/prediction/") || url.pathname === "/api/nse/prediction";
+      const forceBypass = isPredictionPath && (url.searchParams.get("force") || "").trim().toLowerCase() === "true";
       const cacheKey = isPublicCacheable ? getNormalizedCacheKey(request.url) : request.url;
-      const bypassCacheRead = isPublicCacheable && shouldHonorCacheBuster(request, url);
+      const bypassCacheRead = isPublicCacheable && (shouldHonorCacheBuster(request, url) || forceBypass);
       const canonicalPathUrl = new URL(cacheKey);
       const targetUrl = isPublicCacheable && !bypassCacheRead
         ? new URL(canonicalPathUrl.pathname + canonicalPathUrl.search, BACKEND_ORIGIN)
@@ -1013,20 +1015,49 @@ export default {
         }
       }
 
-      // Public Cacheable: Store in cache and return MISS (or BYPASS-CB) with policy headers
+      // Public Cacheable: Store in cache and return MISS (or BYPASS) with policy headers,
+      // UNLESS origin marked response `no-store` / `private` (e.g. degraded/IPO/insufficient data).
       if (isPublicCacheable && originResponse.status === 200) {
-        if (cache) {
-          const storePromise = storeInEdgeCache(cache, cacheKey, originResponse.clone(), cachePolicy);
-          if (ctx && typeof ctx.waitUntil === "function") {
-            ctx.waitUntil(storePromise);
-          } else {
-            await storePromise;
-          }
+        const originCc = (originResponse.headers.get("cache-control") || "").toLowerCase();
+        const originNoCache = originCc.includes("no-store") || originCc.includes("private");
+
+        let bodyText = null;
+        let isDegradedBody = false;
+        const origCt = (originResponse.headers.get("content-type") || "").toLowerCase();
+        if (!originNoCache && isPredictionPath && origCt.includes("application/json")) {
+          bodyText = await originResponse.text();
+          try {
+            const parsed = JSON.parse(bodyText);
+            if (
+              parsed &&
+              (parsed.status === "INSUFFICIENT_DATA" || parsed.status === "ERROR" || parsed.degraded === true || parsed.is_vetoed === true)
+            ) {
+              isDegradedBody = true;
+            }
+          } catch (_) {}
         }
 
+        const skipEdgeStore = originNoCache || isDegradedBody;
         const clientHeaders = new Headers(originResponse.headers);
-        clientHeaders.set("CF-Cache-Status", bypassCacheRead ? "BYPASS" : "MISS");
-        clientHeaders.set("Cache-Control", cachePolicy.cacheControl);
+        if (!skipEdgeStore) {
+          if (cache) {
+            const respForCache = bodyText !== null
+              ? new Response(bodyText, { status: originResponse.status, statusText: originResponse.statusText, headers: originResponse.headers })
+              : originResponse.clone();
+            const storePromise = storeInEdgeCache(cache, cacheKey, respForCache, cachePolicy);
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(storePromise);
+            } else {
+              await storePromise;
+            }
+          }
+          clientHeaders.set("CF-Cache-Status", bypassCacheRead ? "BYPASS" : "MISS");
+          clientHeaders.set("Cache-Control", cachePolicy.cacheControl);
+        } else {
+          clientHeaders.set("CF-Cache-Status", "BYPASS");
+          clientHeaders.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+        }
+
         clientHeaders.set("X-Edge-Proxy", "TradeAI-Cloudflare-Worker");
         clientHeaders.set("X-Edge-Cache-Tier", cachePolicy.tier);
         if (wasCoalesced) {
@@ -1034,7 +1065,7 @@ export default {
         }
         clientHeaders.set("Access-Control-Allow-Origin", "*");
 
-        return new Response(originResponse.body, {
+        return new Response(bodyText !== null ? bodyText : originResponse.body, {
           status: originResponse.status,
           statusText: originResponse.statusText,
           headers: clientHeaders,

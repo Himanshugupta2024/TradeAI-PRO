@@ -11,8 +11,9 @@ Key advantages over XGBoost:
   - Native handling of categorical features
   - Lower memory usage
 
-Uses the same 45-feature set as XGBoostPredictor + Optuna tuning.
-Training target: 1R:2R outcome (WIN=1 / LOSS=0).
+Uses the same 45-feature scale-free v2 set as XGBoostPredictor + Optuna tuning.
+Training target: directional P(UP) (1=UP / 0=DOWN|FLAT) by default, aligned with
+predict_row, predict_batch, MetaStackingLearner, and ProbabilityCalibrator.
 
 Falls back to sklearn RandomForestClassifier if lightgbm is not installed.
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import os
 import pickle
 import logging
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -60,10 +62,20 @@ except ImportError:
 
 MODEL_AVAILABLE = LGBM_AVAILABLE or SKLEARN_AVAILABLE
 
-# Reuse the same 45-feature set as XGBoost for consistency
-from agents.ai_engine.xgboost_model import FEATURE_COLS_XGB, extract_features
+# Reuse the same scale-free v2 feature set and anti-leakage helpers as XGBoost
+from agents.ai_engine.xgboost_model import (
+    FEATURE_COLS_XGB,
+    FEATURE_SET_VERSION,
+    TARGET_MODE_DIRECTION,
+    TARGET_MODE_1R2R,
+    _INFER_CONTEXT_BARS,
+    _prepare_inference_features,
+    extract_features,
+    prepare_trade_quality_data,
+    prepare_training_data,
+)
 
-FEATURE_COLS_LGBM = FEATURE_COLS_XGB  # Same 45 features
+FEATURE_COLS_LGBM = FEATURE_COLS_XGB
 
 
 # ── Optuna Hyperparameter Tuning ───────────────────────────────────────────────
@@ -147,133 +159,106 @@ class LightGBMPredictor:
     """
     LightGBM-based trade direction predictor.
 
-    Trains on 1R:2R outcome labels (WIN=1 / LOSS=0).
-    Predicts probability of WIN for each bar.
-
-    Interface is identical to XGBoostPredictor for easy ensemble integration.
-
-    Attributes:
-        model:              Trained classifier (LGBMClassifier or RFC)
-        is_fitted:          True after successful training
-        _feature_importance: Dict of feature → importance score
+    Trains on directional P(UP) labels (1=UP, 0=DOWN/FLAT) by default.
+    Interface is identical to XGBoostPredictor for ensemble integration.
     """
 
     def __init__(self, model_path: str = "models/lgbm_model.pkl"):
         self.model_path = model_path
         self.model = None
         self.is_fitted = False
+        self.feature_cols: list[str] = list(FEATURE_COLS_LGBM)
+        self.feature_set_version: str = FEATURE_SET_VERSION
+        self.target_mode: str = TARGET_MODE_DIRECTION
         self._feature_importance: dict[str, float] = {}
         self._load()
 
     def _load(self):
-        """Load a previously trained model from disk."""
-        if os.path.exists(self.model_path):
+        """Load a previously trained model from disk if feature_set_version matches."""
+        if self.model_path and os.path.exists(self.model_path):
             try:
                 with open(self.model_path, "rb") as f:
                     saved = pickle.load(f)
+                stored_version = saved.get("feature_set_version") if isinstance(saved, dict) else None
+                if stored_version != FEATURE_SET_VERSION:
+                    log.warning(
+                        "Ignoring stale LightGBM artifact %s (feature_set_version=%r != %r)",
+                        self.model_path, stored_version, FEATURE_SET_VERSION,
+                    )
+                    self.model = None
+                    self.is_fitted = False
+                    return
                 self.model = saved.get("model")
                 self._feature_importance = saved.get("feature_importance", {})
-                self.feature_cols = saved.get("feature_cols", None)
+                self.feature_cols = list(saved.get("feature_cols") or FEATURE_COLS_LGBM)
+                self.feature_set_version = stored_version
+                self.target_mode = saved.get("target_mode", TARGET_MODE_DIRECTION)
                 self.is_fitted = self.model is not None
                 if self.is_fitted:
-                    log.info("LightGBM model loaded from %s", self.model_path)
+                    log.info("LightGBM model loaded from %s (%s)", self.model_path, stored_version)
             except Exception as e:
                 log.warning("Failed to load LightGBM model: %s", e)
 
     def _save(self):
         """Persist the trained model to disk."""
+        if not self.model_path:
+            return
         os.makedirs(os.path.dirname(self.model_path) or ".", exist_ok=True)
         with open(self.model_path, "wb") as f:
             pickle.dump({
                 "model": self.model,
                 "feature_importance": self._feature_importance,
-                "feature_cols": FEATURE_COLS_LGBM,
+                "feature_cols": list(self.feature_cols or FEATURE_COLS_LGBM),
+                "feature_set_version": self.feature_set_version,
+                "target_mode": self.target_mode,
             }, f)
         log.info("LightGBM model saved to %s", self.model_path)
 
-    def train(
+    def fit_from_arrays(
         self,
-        df: pd.DataFrame,
-        use_optuna: bool = True,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        X_val: np.ndarray | None = None,
+        y_val: np.ndarray | None = None,
+        use_optuna: bool = False,
         n_optuna_trials: int = 30,
-        test_size: float = 0.2,
-        round_trip_cost_pct: float = 0.0006,
-        keep_timeouts: bool = False,
-        embargo_bars: int = 20,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+        n_total: int | None = None,
     ) -> dict:
-        """
-        Train the LightGBM model on a labeled DataFrame.
-
-        Args:
-            df:                   DataFrame with signal column and all indicator columns.
-            use_optuna:           Whether to run Optuna hyperparameter tuning.
-            n_optuna_trials:      Number of Optuna trials.
-            test_size:            Fraction of data to hold out for validation.
-            round_trip_cost_pct:  Execution cost drag hurdle (0.0025 for authentic 0.25% delivery swing round-trip).
-            keep_timeouts:        Whether to keep vertical barrier timeouts as class 0 non-wins.
-            embargo_bars:         Purged embargo gap to avoid look-ahead leakage across folds.
-
-        Returns:
-            dict with val_accuracy, val_auc, n_samples, feature_importance, etc.
-        """
+        """Fit LightGBM directly from pre-split train/val arrays with train-only imputation."""
         if not MODEL_AVAILABLE:
             return {"error": "No ML library available (install lightgbm or scikit-learn)"}
 
-        # ── Generate outcome labels ────────────────────────────────────────
-        # Fast path: use forward-return labels when 'signal' column is missing
-        # (avoids the slow signal_generator pipeline for batch training)
-        if "signal" not in df.columns:
-            forward_bars = 12
-            min_ret = 0.5
-            close = df["close"].values.astype(float)
-            n = len(close)
-            fwd_ret = (close[forward_bars:] - close[:n - forward_bars]) / close[:n - forward_bars] * 100
-            up_mask   = fwd_ret >  min_ret
-            down_mask = fwd_ret < -min_ret
-            keep_mask = up_mask | down_mask
-            df_filtered = df.iloc[:n - forward_bars][keep_mask].copy()
-            y = up_mask[keep_mask].astype(int)
-        else:
-            from agents.feature_engine.label_generator import label_1r2r_outcome
-            labels = label_1r2r_outcome(df, round_trip_cost_pct=round_trip_cost_pct)
-            if keep_timeouts:
-                df_filtered = df.copy()
-                y = (labels == 1).astype(int).values  # 1=WIN, 0=LOSS or TIMEOUT
-            else:
-                mask = labels != 0
-                df_filtered = df[mask].copy()
-                y = (labels[mask] == 1).astype(int).values  # 1=WIN, 0=LOSS
-
-        if len(df_filtered) < 50:
-            return {"error": f"Insufficient labeled samples: {len(df_filtered)} (need >=50)"}
-
-        log.info("Training LightGBM: %d samples (WIN=%d, LOSS=%d)",
-                 len(df_filtered), y.sum(), (y == 0).sum())
-
-        # ── Extract features ───────────────────────────────────────────────
-        features = extract_features(df_filtered)
-        X = features.values.astype(np.float64)
-
-        # Replace inf/-inf with NaN, then fill with column medians
-        X = np.where(np.isinf(X), np.nan, X)
-        col_medians = np.nanmedian(X, axis=0)
-        nan_mask = np.isnan(X)
-        if nan_mask.any():
-            X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-
-        # ── Train/validation split with embargo (purged walk-forward) ─────
-        split_idx = int(len(X) * (1 - test_size))
-        train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
-        X_train, y_train = X[:train_end], y[:train_end]
-        X_val, y_val = X[split_idx:], y[split_idx:]
-
-        if len(np.unique(y_train)) < 2:
+        X_tr = np.asarray(X_train, dtype=np.float64).copy()
+        y_tr = np.asarray(y_train, dtype=int)
+        if len(X_tr) < 20:
+            return {"error": f"Insufficient training samples: {len(X_tr)} (need >=20)"}
+        if len(np.unique(y_tr)) < 2:
             return {"error": "Training set has only one class — need more data"}
 
-        # ── Hyperparameter tuning ──────────────────────────────────────────
-        if use_optuna and OPTUNA_AVAILABLE and LGBM_AVAILABLE and len(X_train) >= 200:
+        # Compute imputation medians strictly on X_train (zero validation leakage)
+        X_tr = np.where(np.isinf(X_tr), np.nan, X_tr)
+        col_medians = np.nan_to_num(np.nanmedian(X_tr, axis=0), nan=0.0)
+        tr_nan = np.isnan(X_tr)
+        if tr_nan.any():
+            X_tr[tr_nan] = np.take(col_medians, np.where(tr_nan)[1])
+
+        has_val = X_val is not None and y_val is not None and len(X_val) > 0
+        if has_val:
+            X_va = np.asarray(X_val, dtype=np.float64).copy()
+            y_va = np.asarray(y_val, dtype=int)
+            X_va = np.where(np.isinf(X_va), np.nan, X_va)
+            va_nan = np.isnan(X_va)
+            if va_nan.any():
+                X_va[va_nan] = np.take(col_medians, np.where(va_nan)[1])
+        else:
+            X_va = np.empty((0, X_tr.shape[1]), dtype=np.float64)
+            y_va = np.empty(0, dtype=int)
+
+        if use_optuna and OPTUNA_AVAILABLE and LGBM_AVAILABLE and len(X_tr) >= 200:
             log.info("Running Optuna LightGBM tuning (%d trials)...", n_optuna_trials)
-            best_params = _tune_lightgbm(X_train, y_train, n_trials=n_optuna_trials)
+            best_params = _tune_lightgbm(X_tr, y_tr, n_trials=n_optuna_trials)
         else:
             best_params = {
                 "n_estimators":      300,
@@ -287,7 +272,6 @@ class LightGBMPredictor:
                 "reg_lambda":        3.0,
             }
 
-        # ── Train final model ──────────────────────────────────────────────
         if LGBM_AVAILABLE:
             model = lgb.LGBMClassifier(
                 **best_params,
@@ -295,30 +279,31 @@ class LightGBMPredictor:
                 random_state=42,
                 n_jobs=-1,
             )
-            model.fit(
-                X_train, y_train,
-                eval_set=[(X_val, y_val)],
-                callbacks=[
-                    lgb.early_stopping(30, verbose=False),
-                    lgb.log_evaluation(-1),
-                ],
-            )
-            # Feature importances (gain-based — more reliable than split count)
+            if has_val and len(np.unique(y_va)) >= 2:
+                model.fit(
+                    X_tr, y_tr,
+                    eval_set=[(X_va, y_va)],
+                    callbacks=[
+                        lgb.early_stopping(30, verbose=False),
+                        lgb.log_evaluation(-1),
+                    ],
+                )
+            else:
+                model.fit(X_tr, y_tr)
             imp = model.booster_.feature_importance(importance_type="gain")
             imp_norm = imp / (imp.sum() + 1e-10)
             self._feature_importance = {
                 col: round(float(imp_norm[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_LGBM)
+                for i, col in enumerate(FEATURE_COLS_LGBM[:len(imp_norm)])
             }
         else:
-            # Fallback: sklearn RandomForest
             model = _RFC(
                 n_estimators=best_params.get("n_estimators", 300),
                 max_depth=best_params.get("max_depth", 8),
                 random_state=42,
                 n_jobs=-1,
             )
-            model.fit(X_train, y_train)
+            model.fit(X_tr, y_tr)
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
@@ -326,45 +311,203 @@ class LightGBMPredictor:
             }
 
         self.model = model
+        self.feature_cols = list(FEATURE_COLS_LGBM[:X_tr.shape[1]])
+        self.feature_set_version = FEATURE_SET_VERSION
+        self.target_mode = target_mode
         self.is_fitted = True
 
-        # ── Evaluate ───────────────────────────────────────────────────────
-        val_preds = model.predict(X_val)
-        val_proba = model.predict_proba(X_val)[:, 1]
-        val_accuracy = float((val_preds == y_val).mean() * 100)
+        val_accuracy = 0.0
+        val_auc = 0.0
+        if has_val:
+            val_preds = model.predict(X_va)
+            val_proba = model.predict_proba(X_va)[:, 1]
+            val_accuracy = float((val_preds == y_va).mean() * 100.0)
+            try:
+                from sklearn.metrics import roc_auc_score
+                if len(np.unique(y_va)) >= 2:
+                    val_auc = float(roc_auc_score(y_va, val_proba))
+            except Exception:
+                val_auc = 0.0
 
-        try:
-            from sklearn.metrics import roc_auc_score
-            val_auc = float(roc_auc_score(y_val, val_proba))
-        except Exception:
-            val_auc = 0.0
+        if save:
+            self._save()
 
-        self._save()
-
+        total_samples = n_total if n_total is not None else (len(X_tr) + len(X_va))
         log.info(
-            "LightGBM trained: accuracy=%.1f%%, AUC=%.4f, samples=%d, features=%d",
-            val_accuracy, val_auc, len(df_filtered), len(FEATURE_COLS_LGBM),
+            "LightGBM trained (%s): accuracy=%.1f%%, AUC=%.4f, train=%d, val=%d, features=%d",
+            target_mode, val_accuracy, val_auc, len(X_tr), len(X_va), X_tr.shape[1],
         )
 
         return {
-            "val_accuracy":       round(val_accuracy, 2),
-            "val_auc":            round(val_auc, 4),
-            "n_samples":          len(df_filtered),
-            "n_features":         len(FEATURE_COLS_LGBM),
-            "n_train":            len(X_train),
-            "n_val":              len(X_val),
-            "best_params":        best_params,
-            "feature_importance": self.get_feature_importance(),
+            "val_accuracy":        round(val_accuracy, 2),
+            "val_auc":             round(val_auc, 4),
+            "n_samples":           total_samples,
+            "n_features":          X_tr.shape[1],
+            "n_train":             len(X_tr),
+            "n_val":               len(X_va),
+            "target_mode":         target_mode,
+            "feature_set_version": FEATURE_SET_VERSION,
+            "best_params":         best_params,
+            "feature_importance":  self.get_feature_importance(),
         }
+
+    def train(
+        self,
+        df: pd.DataFrame,
+        use_optuna: bool = True,
+        n_optuna_trials: int = 30,
+        test_size: float = 0.2,
+        round_trip_cost_pct: float = 0.0006,
+        keep_timeouts: bool = False,
+        embargo_bars: int = 20,
+        forward_bars: int = 5,
+        min_return_pct: float | None = None,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+    ) -> dict:
+        """
+        Train the LightGBM model on a DataFrame with purged chronological embargo.
+
+        Defaults to directional P(UP) labels (`target_mode="direction_up"`) even
+        when `df` contains a `"signal"` column.
+        """
+        if not MODEL_AVAILABLE:
+            return {"error": "No ML library available (install lightgbm or scikit-learn)"}
+
+        if target_mode == TARGET_MODE_DIRECTION:
+            if keep_timeouts:
+                X, y = prepare_training_data(
+                    df,
+                    forward_bars=forward_bars,
+                    keep_flat=True,
+                    round_trip_cost_pct=round_trip_cost_pct,
+                )
+            else:
+                thr = min_return_pct if min_return_pct is not None else max(round_trip_cost_pct * 100.0, 0.25)
+                X, y = prepare_training_data(
+                    df,
+                    forward_bars=forward_bars,
+                    min_return_pct=thr,
+                    keep_flat=False,
+                )
+        else:
+            X, y = prepare_trade_quality_data(
+                df,
+                round_trip_cost_pct=round_trip_cost_pct,
+                keep_timeouts=keep_timeouts,
+            )
+
+        if len(X) < 50:
+            return {"error": f"Insufficient labeled samples: {len(X)} (need >=50)"}
+
+        log.info("Training LightGBM (%s): %d samples (POS=%d, NEG=%d)",
+                 target_mode, len(X), int(y.sum()), int((y == 0).sum()))
+
+        # ── Train/validation split with embargo (purged walk-forward) ─────
+        split_idx = len(X) - int(len(X) * test_size)
+        train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
+        X_train, y_train = X[:train_end], y[:train_end]
+        X_val, y_val = X[split_idx:], y[split_idx:]
+
+        return self.fit_from_arrays(
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            use_optuna=use_optuna,
+            n_optuna_trials=n_optuna_trials,
+            target_mode=target_mode,
+            save=save,
+            n_total=len(X),
+        )
+
+    def train_pooled(
+        self,
+        dfs: list[pd.DataFrame],
+        use_optuna: bool = False,
+        n_optuna_trials: int = 15,
+        test_size: float = 0.2,
+        round_trip_cost_pct: float = 0.0025,
+        keep_timeouts: bool = True,
+        embargo_bars: int = 20,
+        forward_bars: int = 5,
+        min_return_pct: float | None = None,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+    ) -> dict:
+        """
+        Pool multiple symbols by splitting & embargoing each symbol chronologically
+        BEFORE concatenating cross-sectional train/val matrices.
+        """
+        if not MODEL_AVAILABLE:
+            return {"error": "No ML library available (install lightgbm or scikit-learn)"}
+
+        X_tr_list, y_tr_list, X_va_list, y_va_list = [], [], [], []
+        total_samples = 0
+        thr = min_return_pct if min_return_pct is not None else max(round_trip_cost_pct * 100.0, 0.25)
+
+        for sym_df in dfs:
+            if sym_df is None or len(sym_df) <= forward_bars:
+                continue
+            if target_mode == TARGET_MODE_DIRECTION:
+                if keep_timeouts:
+                    X_sym, y_sym = prepare_training_data(
+                        sym_df,
+                        forward_bars=forward_bars,
+                        keep_flat=True,
+                        round_trip_cost_pct=round_trip_cost_pct,
+                    )
+                else:
+                    X_sym, y_sym = prepare_training_data(
+                        sym_df,
+                        forward_bars=forward_bars,
+                        min_return_pct=thr,
+                        keep_flat=False,
+                    )
+            else:
+                X_sym, y_sym = prepare_trade_quality_data(
+                    sym_df,
+                    round_trip_cost_pct=round_trip_cost_pct,
+                    keep_timeouts=keep_timeouts,
+                )
+
+            if len(X_sym) < max(30, embargo_bars + 20):
+                continue
+
+            split_idx = len(X_sym) - int(len(X_sym) * test_size)
+            train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
+            if train_end < 10 or (len(X_sym) - split_idx) < 5:
+                continue
+
+            X_tr_list.append(X_sym[:train_end])
+            y_tr_list.append(y_sym[:train_end])
+            X_va_list.append(X_sym[split_idx:])
+            y_va_list.append(y_sym[split_idx:])
+            total_samples += len(X_sym)
+
+        if not X_tr_list:
+            return {"error": "Insufficient pooled samples after per-symbol embargo splits"}
+
+        return self.fit_from_arrays(
+            np.vstack(X_tr_list),
+            np.concatenate(y_tr_list),
+            np.vstack(X_va_list),
+            np.concatenate(y_va_list),
+            use_optuna=use_optuna,
+            n_optuna_trials=n_optuna_trials,
+            target_mode=target_mode,
+            save=save,
+            n_total=total_samples,
+        )
 
     def predict_row(self, df: pd.DataFrame) -> dict:
         """
-        Predict direction and confidence for the latest bar in df.
+        Predict direction and P(UP) for the latest bar in df using trailing context.
 
         Returns:
             dict with direction, confidence, prob_up, prob_down, method
         """
-        if not self.is_fitted or self.model is None:
+        if not self.is_fitted or self.model is None or df is None or df.empty:
             return {
                 "direction": "NEUTRAL", "confidence": 0,
                 "prob_up": 50.0, "prob_down": 50.0,
@@ -372,37 +515,30 @@ class LightGBMPredictor:
             }
 
         try:
-            features = extract_features(df.tail(1))
-            if getattr(self, "feature_cols", None):
-                features = features.reindex(columns=self.feature_cols, fill_value=0.0)
-            elif hasattr(self.model, "n_features_in_") and features.shape[1] > self.model.n_features_in_:
-                features = features.iloc[:, :self.model.n_features_in_]
-            X = features.values.astype(np.float64)
-
-            col_medians = np.nanmedian(X, axis=0)
-            col_medians = np.nan_to_num(col_medians, nan=0.0)
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-            X = np.nan_to_num(X, nan=0.0)
+            X = _prepare_inference_features(
+                df,
+                getattr(self, "feature_cols", None),
+                self.model,
+                tail_rows=_INFER_CONTEXT_BARS,
+            )
 
             probs = self.model.predict_proba(X)[0]
-            prob_up   = float(probs[1]) * 100
-            prob_down = float(probs[0]) * 100
-            confidence = abs(prob_up - 50) * 2  # 0-100 scale
+            prob_up = round(float(probs[1]) * 100.0, 1)
+            prob_down = round(100.0 - prob_up, 1)
+            confidence = round(abs(prob_up - 50.0) * 2.0, 1)
 
-            if prob_up >= 55:
+            if prob_up >= 55.0:
                 direction = "UP"
-            elif prob_up < 45:
+            elif prob_up < 45.0:
                 direction = "DOWN"
             else:
                 direction = "NEUTRAL"
 
             return {
                 "direction":  direction,
-                "confidence": round(confidence, 1),
-                "prob_up":    round(prob_up, 1),
-                "prob_down":  round(prob_down, 1),
+                "confidence": confidence,
+                "prob_up":    prob_up,
+                "prob_down":  prob_down,
                 "method":     "lightgbm",
             }
 
@@ -416,35 +552,30 @@ class LightGBMPredictor:
 
     def predict_batch(self, df: pd.DataFrame) -> pd.Series:
         """
-        Generate probability-of-WIN scores for all rows in df.
+        Generate directional P(UP) scores (0-100) for all rows in df.
 
         Returns Series with values 0-100:
           >50 = bullish lean
           <50 = bearish lean
           ~50 = no conviction
         """
+        if df is None or df.empty:
+            return pd.Series(dtype=float, name="lgbm_confidence")
         if not self.is_fitted or self.model is None:
             return pd.Series(50.0, index=df.index, name="lgbm_confidence")
 
         try:
-            features = extract_features(df)
-            if getattr(self, "feature_cols", None):
-                features = features.reindex(columns=self.feature_cols, fill_value=0.0)
-            elif hasattr(self.model, "n_features_in_") and features.shape[1] > self.model.n_features_in_:
-                features = features.iloc[:, :self.model.n_features_in_]
-            X = features.values.astype(np.float64)
-
-            col_medians = np.nanmedian(X, axis=0)
-            col_medians = np.nan_to_num(col_medians, nan=0.0)
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-            X = np.nan_to_num(X, nan=0.0)
+            X = _prepare_inference_features(
+                df,
+                getattr(self, "feature_cols", None),
+                self.model,
+                tail_rows=None,
+            )
 
             probs = self.model.predict_proba(X)
-            prob_up = probs[:, 1] * 100
+            prob_up = np.round(np.asarray(probs[:, 1], dtype=np.float64) * 100.0, 1)
 
-            return pd.Series(prob_up.round(1), index=df.index, name="lgbm_confidence")
+            return pd.Series(prob_up, index=df.index, name="lgbm_confidence")
 
         except Exception as e:
             log.warning("LightGBM batch prediction error: %s", e)

@@ -2,8 +2,9 @@
 TradeAI-PRO — Walk-Forward Backtesting & Validation Engine (Layer 5).
 ====================================================================
 Implements institutional walk-forward evaluation using TimeSeriesSplitWithEmbargo,
-strict multi-class Brier score tracking, directional hit-rate metrics,
-and post-tax Indian market transaction cost simulation (STT, GST, brokerage, slippage).
+real Layer 3/Layer 5 forecast evaluation (`compute_3class_probabilities` +
+`calculate_price_range`), strict multi-class Brier score tracking, directional
+hit-rate metrics, and post-tax Indian market transaction cost simulation.
 
 Zero-Leakage Contract:
   max(train_idx) + embargo_bars < min(test_idx)
@@ -11,9 +12,13 @@ Zero-Leakage Contract:
 
 from __future__ import annotations
 
+import json
 import logging
-import math
-from typing import Any, Dict, List, Tuple
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -21,6 +26,10 @@ import pandas as pd
 from agents.ai_engine.time_split import TimeSeriesSplitWithEmbargo
 
 logger = logging.getLogger(__name__)
+
+VALIDATION_SUMMARY_KEY = "prediction_validation_summary:v1"
+_DEFAULT_SUMMARY_FILE = Path(__file__).resolve().parent.parent.parent / "models" / "validation_summary.json"
+_EOD_IST = datetime(2026, 1, 1, 16, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 
 
 def label_3class_swing(
@@ -150,98 +159,314 @@ def compute_multiclass_brier_score(
     return round(float(np.mean(sq_err)), 4)
 
 
+def _summary_file_path() -> Path:
+    models_override = os.getenv("MODELS_DIR", "").strip()
+    if models_override:
+        return Path(models_override) / "validation_summary.json"
+    return _DEFAULT_SUMMARY_FILE
+
+
+def save_validation_summary(
+    summary: Dict[str, Any],
+    symbol: Optional[str] = None,
+) -> bool:
+    """Persist walk-forward validation summary to runtime_state with JSON file fallback."""
+    if not isinstance(summary, dict):
+        return False
+
+    payload = dict(summary)
+    if symbol:
+        payload["symbol"] = symbol.upper()
+
+    # Read existing store so per-symbol entries merge cleanly
+    store: Dict[str, Any] = {}
+    try:
+        from db.runtime_state import get_runtime_state
+        existing = get_runtime_state(VALIDATION_SUMMARY_KEY)
+        if isinstance(existing, dict):
+            store = existing
+    except Exception:
+        path = _summary_file_path()
+        if path.is_file():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    store = existing
+            except Exception:
+                store = {}
+
+    if "by_symbol" not in store or not isinstance(store.get("by_symbol"), dict):
+        store = {"latest": store if "status" in store else None, "by_symbol": {}}
+
+    store["latest"] = payload
+    if symbol:
+        store["by_symbol"][symbol.upper()] = payload
+
+    saved_db = False
+    try:
+        from db.runtime_state import set_runtime_state
+        set_runtime_state(VALIDATION_SUMMARY_KEY, store)
+        saved_db = True
+    except Exception as exc:
+        logger.debug("Validation summary DB save skipped: %s", exc)
+
+    saved_file = False
+    try:
+        path = _summary_file_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(store, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        saved_file = True
+    except Exception as exc:
+        logger.debug("Validation summary file save skipped: %s", exc)
+
+    return saved_db or saved_file
+
+
+def load_validation_summary(symbol: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Load persisted validation summary safely in LIGHTWEIGHT_API_MODE=true."""
+    store: Optional[Dict[str, Any]] = None
+    try:
+        from db.runtime_state import get_runtime_state
+        raw = get_runtime_state(VALIDATION_SUMMARY_KEY)
+        if isinstance(raw, dict):
+            store = raw
+    except Exception:
+        store = None
+
+    if store is None:
+        path = _summary_file_path()
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    store = raw
+            except Exception:
+                store = None
+
+    if not isinstance(store, dict):
+        return None
+
+    if symbol:
+        if isinstance(store.get("by_symbol"), dict):
+            sym_entry = store["by_symbol"].get(symbol.upper())
+            if isinstance(sym_entry, dict):
+                return sym_entry
+        if str(store.get("symbol", "")).upper() == symbol.upper():
+            return store
+        return None
+
+    latest = store.get("latest")
+    if isinstance(latest, dict):
+        return latest
+    if "status" in store:
+        return store
+    return None
+
+
 def run_walk_forward_backtest(
     df: pd.DataFrame,
     n_splits: int = 4,
     embargo_bars: int = 5,
     forward_bars: int = 3,
+    *,
+    benchmark_close: Optional[pd.Series] = None,
+    vix_series: Optional[pd.Series] = None,
+    persist_summary: bool = False,
+    symbol: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Run walk-forward validation across chronological folds.
-
-    Guarantees:
-      - Absolute zero leakage via TimeSeriesSplitWithEmbargo.
-      - Out-of-sample directional accuracy and Brier score.
-      - Simulated post-tax Indian trading P&L with ₹20 brokerage, STT, GST, and slippage.
+    Run walk-forward validation across chronological folds using the real
+    Layer 3 (`compute_3class_probabilities`) and Layer 5 (`calculate_price_range`)
+    forecast engines with causal prefix indicators and strict embargo purge.
     """
-    if df.empty or len(df) < 120:
+    evaluated_at = datetime.now(timezone.utc).isoformat()
+    if df is None or df.empty or len(df) < 120:
         return {
             "status": "INSUFFICIENT_DATA",
             "splits": 0,
-            "brier_score": 0.25,
-            "directional_accuracy": 50.0,
-            "win_rate": 50.0,
+            "embargo_bars": embargo_bars,
+            "horizon_bars": forward_bars,
+            "sample_count": 0,
+            "brier_score": None,
+            "directional_accuracy": None,
+            "win_rate": 0.0,
             "profit_factor": 1.0,
             "max_drawdown_pct": 0.0,
             "total_trades": 0,
             "net_pnl_after_costs": 0.0,
             "embargo_verified": True,
+            "evaluated_at": evaluated_at,
         }
 
-    labels = label_3class_swing(df, forward_bars=forward_bars)
-    valid_idx = labels.index[:-forward_bars]  # Exclude tail where forward target is incomplete
-    clean_df = df.loc[valid_idx]
-    y = labels.loc[valid_idx].values
+    from agents.ai_engine.prediction_engine import (
+        calculate_supertrend,
+        compute_3class_probabilities,
+    )
+    from agents.ai_engine.range_forecaster import calculate_price_range
+    from agents.market_intelligence.watchlist_analyzer import (
+        calculate_adx,
+        calculate_atr,
+        calculate_ema,
+        calculate_macd,
+        calculate_relative_strength,
+        calculate_rsi,
+        calculate_swing_pivots,
+        calculate_volume_ratio,
+    )
+
+    work_df = df.reset_index(drop=True).copy()
+    if "open" not in work_df.columns:
+        work_df["open"] = work_df["close"]
+    if "volume" not in work_df.columns:
+        work_df["volume"] = 1000.0
+
+    labels = label_3class_swing(work_df, forward_bars=forward_bars)
+    clean_len = len(work_df) - forward_bars
+    if clean_len < 60:
+        return {
+            "status": "INSUFFICIENT_DATA",
+            "splits": 0,
+            "embargo_bars": embargo_bars,
+            "horizon_bars": forward_bars,
+            "sample_count": 0,
+            "brier_score": None,
+            "directional_accuracy": None,
+            "win_rate": 0.0,
+            "profit_factor": 1.0,
+            "max_drawdown_pct": 0.0,
+            "total_trades": 0,
+            "net_pnl_after_costs": 0.0,
+            "embargo_verified": True,
+            "evaluated_at": evaluated_at,
+        }
+
+    clean_df = work_df.iloc[:clean_len]
+    y = labels.iloc[:clean_len].values
 
     splitter = TimeSeriesSplitWithEmbargo(n_splits=n_splits, embargo_bars=embargo_bars)
 
     fold_briers: List[float] = []
     correct_dir: int = 0
     total_dir_eval: int = 0
+    correct_3class: int = 0
+    total_samples: int = 0
 
     trades: List[Dict[str, float]] = []
     all_embargo_passed = True
 
+    bench_aligned = benchmark_close.reset_index(drop=True) if benchmark_close is not None else None
+    vix_aligned = vix_series.reset_index(drop=True) if vix_series is not None else None
+
     for train_idx, test_idx in splitter.split(clean_df):
-        # Strict Embargo Invariant Check
         if max(train_idx) + embargo_bars >= min(test_idx):
             all_embargo_passed = False
             logger.error("Leakage invariant violated: max train %d >= min test %d", max(train_idx), min(test_idx))
 
-        test_df = clean_df.iloc[test_idx]
+        max_test_pos = int(max(test_idx))
+        # Causal prefix up to max_test_pos only (never peeks past current test fold)
+        fold_prefix = clean_df.iloc[: max_test_pos + 1]
+        c_ser = fold_prefix["close"].astype(float)
+        h_ser = fold_prefix["high"].astype(float)
+        l_ser = fold_prefix["low"].astype(float)
+        v_ser = fold_prefix["volume"].astype(float)
+
+        ema20_ser = calculate_ema(c_ser, 20)
+        ema50_ser = calculate_ema(c_ser, 50)
+        ema200_ser = calculate_ema(c_ser, 200)
+        rsi_ser = calculate_rsi(c_ser, 14)
+        _, _, macd_hist_ser = calculate_macd(c_ser)
+        atr_ser = calculate_atr(h_ser, l_ser, c_ser, 14)
+        adx_ser = calculate_adx(h_ser, l_ser, c_ser, 14)
+        _, st_dir_ser = calculate_supertrend(fold_prefix)
+
         test_y = y[test_idx]
-
-        # Generate predictions on test slice using statistical indicators
-        # (EMA alignment, RSI, MACD momentum)
-        close_t = test_df["close"]
-        ema50 = close_t.ewm(span=50, adjust=False).mean()
-        ema200 = close_t.ewm(span=200, adjust=False).mean()
-
-        # Compute pseudo-probabilities for test fold
         test_probs = np.zeros((len(test_idx), 3), dtype=float)
-        for i in range(len(test_idx)):
-            c = float(close_t.iloc[i])
-            e50 = float(ema50.iloc[i]) if not np.isnan(ema50.iloc[i]) else c
-            e200 = float(ema200.iloc[i]) if not np.isnan(ema200.iloc[i]) else c
 
-            if c > e50 and e50 > e200:
-                p_up, p_down, p_side = 0.60, 0.22, 0.18
-            elif c < e50 and e50 < e200:
-                p_up, p_down, p_side = 0.20, 0.62, 0.18
+        for i, pos in enumerate(test_idx):
+            c = float(c_ser.iloc[pos])
+            e20 = float(ema20_ser.iloc[pos]) if pd.notna(ema20_ser.iloc[pos]) else c
+            e50 = float(ema50_ser.iloc[pos]) if pd.notna(ema50_ser.iloc[pos]) else c
+            e200 = float(ema200_ser.iloc[pos]) if pd.notna(ema200_ser.iloc[pos]) else c
+            rsi_val = float(rsi_ser.iloc[pos]) if pd.notna(rsi_ser.iloc[pos]) else 50.0
+            macd_h = float(macd_hist_ser.iloc[pos]) if pd.notna(macd_hist_ser.iloc[pos]) else 0.0
+            atr_val = float(atr_ser.iloc[pos]) if pd.notna(atr_ser.iloc[pos]) else (c * 0.015)
+            adx_val = float(adx_ser.iloc[pos]) if pd.notna(adx_ser.iloc[pos]) else 20.0
+            st_dir = int(st_dir_ser.iloc[pos]) if pd.notna(st_dir_ser.iloc[pos]) else 1
+
+            vol_ratio = calculate_volume_ratio(v_ser.iloc[: pos + 1], window=20, dt_ist=_EOD_IST)
+            # Strict causality: swing pivots computed ONLY on prefix [:pos + 1]
+            supports, resistances = calculate_swing_pivots(
+                h_ser.iloc[: pos + 1],
+                l_ser.iloc[: pos + 1],
+                c_ser.iloc[: pos + 1],
+                window=5,
+            )
+
+            rs_20d = 0.0
+            if bench_aligned is not None and len(bench_aligned) > pos:
+                rs_20d = calculate_relative_strength(c_ser.iloc[: pos + 1], bench_aligned.iloc[: pos + 1], window=20)
+
+            vix_val = 14.5
+            if vix_aligned is not None and len(vix_aligned) > pos and pd.notna(vix_aligned.iloc[pos]):
+                vix_val = float(vix_aligned.iloc[pos])
+
+            p_up, p_down, p_side, _ = compute_3class_probabilities(
+                close=c,
+                ema20=e20,
+                ema50=e50,
+                ema200=e200,
+                rsi=rsi_val,
+                macd_hist=macd_h,
+                supertrend_dir=st_dir,
+                adx=adx_val,
+                vol_ratio=vol_ratio,
+                rs_20d=rs_20d,
+                vix_level=vix_val,
+            )
+
+            range_res = calculate_price_range(
+                reference_price=c,
+                atr14=atr_val,
+                prob_up=p_up,
+                prob_down=p_down,
+                prob_sideways=p_side,
+                supports=supports,
+                resistances=resistances,
+                vix_level=vix_val,
+            )
+
+            test_probs[i] = [p_up / 100.0, p_down / 100.0, p_side / 100.0]
+            actual_class = int(test_y[i])
+            total_samples += 1
+
+            # 3-class argmax tracking
+            if p_up >= p_down and p_up >= p_side:
+                argmax_class = 1
+            elif p_down >= p_up and p_down >= p_side:
+                argmax_class = -1
             else:
-                p_up, p_down, p_side = 0.33, 0.33, 0.34
+                argmax_class = 0
+            if argmax_class == actual_class:
+                correct_3class += 1
 
-            test_probs[i] = [p_up, p_down, p_side]
-
-            # Directional check
-            pred_class = 1 if p_up >= 0.50 else (-1 if p_down >= 0.50 else 0)
-            actual_class = test_y[i]
-
+            # Directional trade signal when dominant directional probability >= 50%
+            pred_class = 1 if (p_up >= 50.0 and p_up > p_down) else (-1 if (p_down >= 50.0 and p_down > p_up) else 0)
             if pred_class != 0:
                 total_dir_eval += 1
                 if pred_class == actual_class:
                     correct_dir += 1
 
-                # Trade simulation
                 entry_p = c
-                fwd_idx = min(i + forward_bars, len(test_idx) - 1)
-                exit_p = float(close_t.iloc[fwd_idx])
+                # Full forward_bars exit (no fold-tail truncation; work_df has +forward_bars)
+                exit_p = float(work_df["close"].iloc[pos + forward_bars])
                 shares = 100
 
                 raw_pnl = (exit_p - entry_p) * shares if pred_class == 1 else (entry_p - exit_p) * shares
                 cost = calculate_indian_transaction_costs(entry_p, exit_p, shares=shares)["total_cost"]
                 net_pnl = raw_pnl - cost
-                pred_target = entry_p * (1.02 if pred_class == 1 else 0.98)
+                pred_target = float(range_res.get("expected_target") or entry_p)
                 trades.append({
                     "raw_pnl": raw_pnl,
                     "net_pnl": net_pnl,
@@ -252,13 +477,17 @@ def run_walk_forward_backtest(
         fold_brier = compute_multiclass_brier_score(test_probs, test_y)
         fold_briers.append(fold_brier)
 
-    avg_brier = round(float(np.mean(fold_briers)), 4) if fold_briers else 0.22
-    dir_acc = round((correct_dir / total_dir_eval) * 100.0, 1) if total_dir_eval > 0 else 52.0
+    avg_brier = round(float(np.mean(fold_briers)), 4) if fold_briers else None
+    if total_dir_eval > 0:
+        dir_acc: Optional[float] = round((correct_dir / total_dir_eval) * 100.0, 1)
+    elif total_samples > 0:
+        dir_acc = round((correct_3class / total_samples) * 100.0, 1)
+    else:
+        dir_acc = None
 
-    # Aggregate performance metrics
     total_trades = len(trades)
     wins = sum(t["win"] for t in trades)
-    win_rate = round((wins / total_trades) * 100.0, 1) if total_trades > 0 else 50.0
+    win_rate = round((wins / total_trades) * 100.0, 1) if total_trades > 0 else 0.0
 
     errors = [t["error"] for t in trades]
     mae = round(float(np.mean(errors)), 2) if errors else 0.0
@@ -270,7 +499,6 @@ def run_walk_forward_backtest(
 
     profit_factor = round(gross_gains / gross_losses, 2) if gross_losses > 0 else (2.0 if gross_gains > 0 else 1.0)
 
-    # Max Drawdown calculation
     equity_curve = np.cumsum([t["net_pnl"] for t in trades])
     if len(equity_curve) > 0:
         running_max = np.maximum.accumulate(equity_curve)
@@ -280,10 +508,13 @@ def run_walk_forward_backtest(
     else:
         max_dd_pct = 0.0
 
-    return {
-        "status": "VALIDATED",
+    summary = {
+        "status": "VALIDATED" if total_samples > 0 else "INSUFFICIENT_DATA",
         "splits": n_splits,
         "embargo_bars": embargo_bars,
+        "horizon_bars": forward_bars,
+        "sample_count": total_samples,
+        "directional_sample_count": total_dir_eval,
         "brier_score": avg_brier,
         "directional_accuracy": dir_acc,
         "mae": mae,
@@ -294,4 +525,8 @@ def run_walk_forward_backtest(
         "total_trades": total_trades,
         "net_pnl_after_costs": total_net_pnl,
         "embargo_verified": all_embargo_passed,
+        "evaluated_at": evaluated_at,
     }
+    if persist_summary:
+        save_validation_summary(summary, symbol=symbol)
+    return summary

@@ -360,11 +360,24 @@ async def test_portfolio_sync_db_calls_offloaded(monkeypatch, tmp_path):
 
 
 def test_prediction_validation_metrics_guarded_in_lightweight_mode(monkeypatch):
+    from agents.ai_engine import backtest_validator
+
+    called = {"bt": 0}
+    monkeypatch.setattr(
+        backtest_validator,
+        "run_walk_forward_backtest",
+        lambda *a, **kw: called.__setitem__("bt", called["bt"] + 1) or {},
+    )
+    monkeypatch.setattr(backtest_validator, "load_validation_summary", lambda *a, **kw: None)
+
     client = TestClient(app)
     monkeypatch.setenv("LIGHTWEIGHT_API_MODE", "true")
     resp = client.get("/api/prediction/validation-metrics?symbol=RELIANCE")
-    assert resp.status_code == 409
-    assert "LIGHTWEIGHT_API_MODE" in resp.json()["detail"]
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["lightweight_mode"] is True
+    assert data["status"] == "unavailable"
+    assert called["bt"] == 0
 
 
 @pytest.mark.asyncio

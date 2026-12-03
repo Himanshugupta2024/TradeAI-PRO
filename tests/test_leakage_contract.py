@@ -381,6 +381,54 @@ class TestNightlyScanParallelExecution:
         assert payload["symbols_scanned"] == 3
         assert payload["symbols_skipped"] == 3
 
+
+class TestTabularTrainServeParityAndPooledEmbargo:
+    """Verify M1 train-only imputation, trailing-context parity, and per-symbol pooled embargo."""
+
+    def test_extract_features_trailing_context_matches_full_frame(self):
+        from agents.ai_engine.xgboost_model import extract_features
+
+        df = _generate_synthetic_ohlcv(320)
+        full_feats = extract_features(df)
+        tail_feats = extract_features(df.tail(250))
+        assert np.allclose(full_feats.iloc[-1].values, tail_feats.iloc[-1].values, atol=1e-9)
+
+    def test_train_imputation_isolated_from_validation_split(self, tmp_path):
+        from agents.ai_engine.xgboost_model import XGBoostPredictor
+
+        df = _generate_synthetic_ohlcv(260)
+        df["signal"] = "LONG"
+        pred_clean = XGBoostPredictor(model_path=str(tmp_path / "xgb_clean.pkl"))
+        m_clean = pred_clean.train(df, use_optuna=False, test_size=0.2, embargo_bars=15, save=False)
+
+        # Corrupt validation tail with NaNs and extreme values; X_train medians must be unaffected
+        df_dirty = df.copy()
+        df_dirty.iloc[-40:, df_dirty.columns.get_loc("RSI_14")] = np.nan
+        df_dirty.iloc[-40:, df_dirty.columns.get_loc("ADX_14")] = 9999.0
+        pred_dirty = XGBoostPredictor(model_path=str(tmp_path / "xgb_dirty.pkl"))
+        m_dirty = pred_dirty.train(df_dirty, use_optuna=False, test_size=0.2, embargo_bars=15, save=False)
+
+        assert m_clean["n_train"] == m_dirty["n_train"]
+        assert pred_clean.feature_cols == pred_dirty.feature_cols
+
+    def test_pooled_per_symbol_embargo_gap_strictly_enforced(self):
+        from scripts.train_and_publish import _compute_symbol_splits
+
+        df1 = _generate_synthetic_ohlcv(300)
+        df2 = _generate_synthetic_ohlcv(240)
+        embargo = 15
+        splits = _compute_symbol_splits([df1, df2], horizon=5, embargo_bars=embargo, cost_pct=0.0025)
+        assert len(splits) == 2
+
+        for item in splits:
+            sp = item["splits"]
+            ordered = [sp["base_train"], sp["base_val"], sp["meta_oos"], sp["calib_oos"]]
+            if len(sp["test_oos"]) > 0:
+                ordered.append(sp["test_oos"])
+            for left, right in zip(ordered, ordered[1:]):
+                assert len(left) > 0 and len(right) > 0
+                assert int(left.max()) + embargo < int(right.min())
+
     def test_lightgbm_train_embargo(self, tmp_path):
         from agents.ai_engine.lightgbm_model import LightGBMPredictor
 
@@ -414,4 +462,52 @@ class TestNightlyScanParallelExecution:
         assert isinstance(results, list)
         assert payload["symbols_scanned"] == 3
         assert payload["symbols_skipped"] == 3
+
+
+class TestTabularTrainServeParityAndPooledEmbargo:
+    """Verify M1 train-only imputation, trailing-context parity, and per-symbol pooled embargo."""
+
+    def test_extract_features_trailing_context_matches_full_frame(self):
+        from agents.ai_engine.xgboost_model import extract_features
+
+        df = _generate_synthetic_ohlcv(320)
+        full_feats = extract_features(df)
+        tail_feats = extract_features(df.tail(250))
+        assert np.allclose(full_feats.iloc[-1].values, tail_feats.iloc[-1].values, atol=1e-9)
+
+    def test_train_imputation_isolated_from_validation_split(self, tmp_path):
+        from agents.ai_engine.xgboost_model import XGBoostPredictor
+
+        df = _generate_synthetic_ohlcv(260)
+        df["signal"] = "LONG"
+        pred_clean = XGBoostPredictor(model_path=str(tmp_path / "xgb_clean.pkl"))
+        m_clean = pred_clean.train(df, use_optuna=False, test_size=0.2, embargo_bars=15, save=False)
+
+        # Corrupt validation tail with NaNs and extreme values; X_train medians must be unaffected
+        df_dirty = df.copy()
+        df_dirty.iloc[-40:, df_dirty.columns.get_loc("RSI_14")] = np.nan
+        df_dirty.iloc[-40:, df_dirty.columns.get_loc("ADX_14")] = 9999.0
+        pred_dirty = XGBoostPredictor(model_path=str(tmp_path / "xgb_dirty.pkl"))
+        m_dirty = pred_dirty.train(df_dirty, use_optuna=False, test_size=0.2, embargo_bars=15, save=False)
+
+        assert m_clean["n_train"] == m_dirty["n_train"]
+        assert pred_clean.feature_cols == pred_dirty.feature_cols
+
+    def test_pooled_per_symbol_embargo_gap_strictly_enforced(self):
+        from scripts.train_and_publish import _compute_symbol_splits
+
+        df1 = _generate_synthetic_ohlcv(300)
+        df2 = _generate_synthetic_ohlcv(240)
+        embargo = 15
+        splits = _compute_symbol_splits([df1, df2], horizon=5, embargo_bars=embargo, cost_pct=0.0025)
+        assert len(splits) == 2
+
+        for item in splits:
+            sp = item["splits"]
+            ordered = [sp["base_train"], sp["base_val"], sp["meta_oos"], sp["calib_oos"]]
+            if len(sp["test_oos"]) > 0:
+                ordered.append(sp["test_oos"])
+            for left, right in zip(ordered, ordered[1:]):
+                assert len(left) > 0 and len(right) > 0
+                assert int(left.max()) + embargo < int(right.min())
 

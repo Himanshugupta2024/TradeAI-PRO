@@ -66,3 +66,28 @@ html[data-skin="glass"] canvas {
         backdrop-filter: blur(10px) saturate(140%);
     }
 }
+
+html[data-theme="light"][data-skin="glass"] body {
+    background:
+        radial-gradient(920px 440px at 50% -10%, rgba(2, 132, 199, 0.08), transparent 65%),
+        var(--canvas);
+}
+
+html[data-theme="light"][data-skin="glass"] .cockpit-panel,
+html[data-theme="light"][data-skin="glass"] .insight-card,
+html[data-theme="light"][data-skin="glass"] .mover-card,
+html[data-theme="light"][data-skin="glass"] .ai-card,
+html[data-theme="light"][data-skin="glass"] .futures-panel,
+html[data-theme="light"][data-skin="glass"] .meme-card,
+html[data-theme="light"][data-skin="glass"] .news-item,
+html[data-theme="light"][data-skin="glass"] .signal-card {
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+html[data-theme="light"][data-skin="glass"] .mover-card:hover,
+html[data-theme="light"][data-skin="glass"] .insight-card:hover {
+    background: rgba(248, 250, 252, 0.96);
+    border-color: var(--border-strong);
+}

@@ -24,6 +24,7 @@ import gc
 import logging
 import math
 import os
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -59,6 +60,156 @@ _PREDICTION_CACHE: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 _PREDICTION_CACHE_TTL_SEC: float = 120.0
 _PREDICTION_CACHE_MAX_ENTRIES: int = 64
 _PREDICTION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
+_OUTCOMES_STATE_KEY = "prediction_outcomes:v1"
+_OUTCOMES_LOCK = threading.Lock()
+
+
+def _align_benchmark_close(df: pd.DataFrame, nifty_df: Optional[pd.DataFrame]) -> pd.Series:
+    """Align benchmark close series to target stock candle dates before RS computation."""
+    if nifty_df is None or nifty_df.empty or "close" not in nifty_df.columns:
+        return pd.Series(dtype=float)
+    try:
+        if "timestamp" in df.columns and "timestamp" in nifty_df.columns:
+            s_ts = pd.to_datetime(df["timestamp"]).dt.tz_localize(None)
+            b_df = pd.DataFrame({
+                "ts": pd.to_datetime(nifty_df["timestamp"]).dt.tz_localize(None),
+                "b_close": pd.to_numeric(nifty_df["close"], errors="coerce"),
+            }).dropna().sort_values("ts").drop_duplicates("ts")
+            if not b_df.empty:
+                merged = pd.merge_asof(
+                    pd.DataFrame({"ts": s_ts}).sort_values("ts"),
+                    b_df,
+                    on="ts",
+                    direction="backward",
+                )
+                return merged["b_close"].dropna().reset_index(drop=True)
+    except Exception:
+        pass
+    return pd.to_numeric(nifty_df["close"], errors="coerce").dropna().reset_index(drop=True)
+
+
+def _record_and_resolve_outcomes(
+    symbol: str,
+    df: pd.DataFrame,
+    direction: str,
+    prob_up: float,
+    prob_down: float,
+    prob_sideways: float,
+    horizon_bars: int,
+    atr14: float,
+    is_vetoed: bool,
+) -> Dict[str, Any]:
+    """
+    Persist active predictions and resolve matured ones ONLY after `horizon_bars`
+    subsequent candle bars arrive after the prediction's bar timestamp.
+    """
+    empty_stats = {"sample_count": 0, "brier_score": None, "directional_accuracy": None}
+    if df is None or df.empty or "close" not in df.columns:
+        return empty_stats
+
+    try:
+        if "timestamp" in df.columns:
+            ts_series = pd.to_datetime(df["timestamp"])
+        elif isinstance(df.index, pd.DatetimeIndex):
+            ts_series = pd.Series(df.index)
+        else:
+            ts_series = pd.Series(pd.RangeIndex(len(df)))
+        if hasattr(ts_series.dt, "tz") and ts_series.dt.tz is not None:
+            ts_series = ts_series.dt.tz_localize(None)
+        bar_keys = [t.isoformat() if hasattr(t, "isoformat") else str(t) for t in ts_series]
+        closes = [float(x) for x in df["close"].values]
+        latest_key = bar_keys[-1]
+        latest_close = closes[-1]
+    except Exception:
+        return empty_stats
+
+    with _OUTCOMES_LOCK:
+        try:
+            from db.runtime_state import get_runtime_state, set_runtime_state
+            store = get_runtime_state(_OUTCOMES_STATE_KEY)
+            if not isinstance(store, dict):
+                store = {}
+        except Exception:
+            store = {}
+
+        sym_records: List[Dict[str, Any]] = list(store.get(symbol, []))
+        changed = False
+
+        # Resolve entries whose prediction bar has at least `horizon_bars` newer bars in df
+        for rec in sym_records:
+            if rec.get("status") == "RESOLVED":
+                continue
+            pred_bar = rec.get("bar_key", "")
+            req_h = max(1, int(rec.get("horizon_bars") or 5))
+            later_indices = [idx for idx, bk in enumerate(bar_keys) if bk > pred_bar]
+            if len(later_indices) >= req_h:
+                exit_idx = later_indices[req_h - 1]
+                entry_c = float(rec.get("entry_close") or 0.0)
+                exit_c = float(closes[exit_idx])
+                if entry_c > 0:
+                    ret = (exit_c - entry_c) / entry_c
+                    entry_atr = float(rec.get("atr14") or (entry_c * 0.015))
+                    thr = max(0.005, (entry_atr / entry_c))
+                    actual_cls = 1 if ret >= thr else (-1 if ret <= -thr else 0)
+                    p_u = float(rec.get("prob_up", 33.3)) / 100.0
+                    p_d = float(rec.get("prob_down", 33.3)) / 100.0
+                    p_s = float(rec.get("prob_sideways", 33.4)) / 100.0
+                    p_sum = max(p_u + p_d + p_s, 1e-6)
+                    p_u, p_d, p_s = p_u / p_sum, p_d / p_sum, p_s / p_sum
+                    y_u = 1.0 if actual_cls == 1 else 0.0
+                    y_d = 1.0 if actual_cls == -1 else 0.0
+                    y_s = 1.0 if actual_cls == 0 else 0.0
+                    brier_err = (p_u - y_u) ** 2 + (p_d - y_d) ** 2 + (p_s - y_s) ** 2
+                    pred_dir = rec.get("direction", "SIDEWAYS")
+                    if pred_dir == "UP":
+                        hit = 1 if ret > 0 else 0
+                    elif pred_dir == "DOWN":
+                        hit = 1 if ret < 0 else 0
+                    else:
+                        hit = 1 if actual_cls == 0 else 0
+                    rec["status"] = "RESOLVED"
+                    rec["brier_error"] = round(float(brier_err), 6)
+                    rec["hit"] = int(hit)
+                    rec["resolved_at"] = datetime.now(timezone.utc).isoformat()
+                    changed = True
+
+        # Log current bar's non-vetoed prediction as PENDING
+        if (not is_vetoed) and direction in ("UP", "DOWN", "SIDEWAYS") and latest_close > 0:
+            existing = next((r for r in sym_records if r.get("bar_key") == latest_key), None)
+            if existing is None:
+                sym_records.append({
+                    "bar_key": latest_key,
+                    "entry_close": round(latest_close, 4),
+                    "atr14": round(float(atr14), 4),
+                    "direction": direction,
+                    "prob_up": round(float(prob_up), 2),
+                    "prob_down": round(float(prob_down), 2),
+                    "prob_sideways": round(float(prob_sideways), 2),
+                    "horizon_bars": max(1, int(horizon_bars)),
+                    "status": "PENDING",
+                })
+                if len(sym_records) > 120:
+                    sym_records = sym_records[-120:]
+                changed = True
+
+        if changed:
+            store[symbol] = sym_records
+            try:
+                from db.runtime_state import set_runtime_state
+                set_runtime_state(_OUTCOMES_STATE_KEY, store)
+            except Exception:
+                pass
+
+        resolved = [r for r in sym_records if r.get("status") == "RESOLVED"]
+        if not resolved:
+            return empty_stats
+        briers = [float(r["brier_error"]) for r in resolved if r.get("brier_error") is not None]
+        hits = [int(r["hit"]) for r in resolved if r.get("hit") is not None]
+        return {
+            "sample_count": len(resolved),
+            "brier_score": round(float(np.mean(briers)), 4) if briers else None,
+            "directional_accuracy": round((sum(hits) / len(hits)) * 100.0, 1) if hits else None,
+        }
 
 
 def _get_prediction_lock(symbol: str) -> asyncio.Lock:
@@ -624,7 +775,7 @@ async def _predict_stock_price_locked(
             nifty_df = await asyncio.to_thread(fetch_arbitrary_symbol, _BENCHMARK_SYMBOL, "1y", "1d")
         except Exception:
             pass
-    nifty_close = nifty_df["close"] if nifty_df is not None and "close" in nifty_df.columns else pd.Series(dtype=float)
+    nifty_close = _align_benchmark_close(df, nifty_df)
 
     vix_df = ohlcv_map.get(_VIX_SYMBOL)
     if vix_df is None or vix_df.empty:
@@ -767,7 +918,7 @@ async def _predict_stock_price_locked(
         if "df_for_ml" in locals():
             del df_for_ml
 
-    if ml_res and prediction_source == "ML_SIDECAR":
+    if ml_res and prediction_source in ("ML_SIDECAR", "ML_ENSEMBLE") and not bool(ml_res.get("is_vetoed", False)):
         # Synthesize ML probabilities with 3-class distribution
         ml_p_up = max(1.0, min(99.0, float(ml_res.get("prob_up", 50.0))))
         ml_p_down = max(1.0, min(99.0, float(ml_res.get("prob_down", 50.0))))
@@ -790,25 +941,160 @@ async def _predict_stock_price_locked(
         prob_sideways = round(max(0.0, 100.0 - prob_up - prob_down), 1)
         confidence_score = round(float(ml_res.get("confidence", confidence_score)), 1)
 
+    # Anomaly veto propagation from Box B / local detector
+    is_vetoed = bool(ml_res.get("is_vetoed", False)) if isinstance(ml_res, dict) else False
+    anomaly_tier = (ml_res.get("anomaly_tier", "CLEAN") if isinstance(ml_res, dict) else "CLEAN")
+    if isinstance(ml_res, dict) and str(ml_res.get("direction", "")).upper() in ("SKIP", "HOLD"):
+        if ml_res.get("is_vetoed") or anomaly_tier == "SEVERE_ANOMALY":
+            is_vetoed = True
+    if not is_vetoed:
+        try:
+            from agents.ai_engine.anomaly_detector import get_anomaly_detector
+            local_anom = get_anomaly_detector().score_row(df)
+            if local_anom.get("is_vetoed", False):
+                is_vetoed = True
+                anomaly_tier = local_anom.get("tier", "SEVERE_ANOMALY")
+        except Exception:
+            pass
+
     # Direction Classification
-    if prob_up >= 50.0 and prob_up > prob_down:
+    if is_vetoed:
+        direction = "SKIP"
+        confidence_score = 0.0
+    elif prob_up >= 50.0 and prob_up > prob_down:
         direction = "UP"
     elif prob_down >= 50.0 and prob_down > prob_up:
         direction = "DOWN"
     else:
         direction = "SIDEWAYS"
 
+    from agents.market_intelligence.watchlist_analyzer import calculate_time_horizon
+    is_act = (not is_vetoed) and direction in ("UP", "DOWN", "LONG", "SHORT")
+    prelim_target = (
+        c_last + (2.0 * atr14_val) if direction == "UP" else
+        c_last - (2.0 * atr14_val) if direction == "DOWN" else
+        c_last
+    )
+    prelim_horizon_meta = calculate_time_horizon(
+        is_actionable=is_act,
+        entry=float(c_last),
+        target=float(prelim_target) if is_act else None,
+        atr14=float(atr14_val),
+        timeframe="1d",
+    )
+    horizon_bars = int(prelim_horizon_meta.get("est_bars") or 5)
+
     # ── Layer 5: Risk & Dynamic Price Range Forecasting ──────────────────────
     range_data = calculate_price_range(
         reference_price=c_last,
         atr14=atr14_val,
-        prob_up=prob_up,
-        prob_down=prob_down,
-        prob_sideways=prob_sideways,
+        prob_up=50.0 if is_vetoed else prob_up,
+        prob_down=50.0 if is_vetoed else prob_down,
+        prob_sideways=0.0 if is_vetoed else prob_sideways,
         supports=supports,
         resistances=resistances,
         vix_level=latest_vix,
+        horizon_bars=horizon_bars,
     )
+    if (not is_vetoed) and direction in ("UP", "DOWN") and range_data.get("scenario") == "SIDEWAYS":
+        direction = "SIDEWAYS"
+        is_act = False
+
+    horizon_meta = calculate_time_horizon(
+        is_actionable=is_act,
+        entry=float(c_last),
+        target=float(range_data["expected_target"]) if is_act else None,
+        atr14=float(atr14_val),
+        timeframe="1d",
+    )
+    horizon_bars = max(3, int(range_data.get("horizon_bars") or horizon_meta.get("est_bars") or 5))
+    dynamic_horizon = horizon_meta.get("short", "5–8 Days (Swing)")
+
+    # ── Forward Outcome Tracking & Honest Walk-Forward Validation Metrics ────
+    outcome_stats = _record_and_resolve_outcomes(
+        symbol=clean_sym,
+        df=df,
+        direction=direction,
+        prob_up=prob_up,
+        prob_down=prob_down,
+        prob_sideways=prob_sideways,
+        horizon_bars=horizon_bars,
+        atr14=atr14_val,
+        is_vetoed=is_vetoed,
+    )
+    from agents.ai_engine.backtest_validator import load_validation_summary, run_walk_forward_backtest
+    persisted_val = load_validation_summary(clean_sym)
+    is_lw = (
+        os.getenv("LIGHTWEIGHT_API_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+        or (os.getenv("LIGHTWEIGHT_API_MODE", "").strip() == "" and bool(getattr(__import__("config.settings", fromlist=["settings"]), "LIGHTWEIGHT_API_MODE", True)))
+    )
+
+    if outcome_stats["sample_count"] > 0 and outcome_stats["brier_score"] is not None:
+        wf_n = int((persisted_val or {}).get("sample_count") or 0)
+        wf_b = (persisted_val or {}).get("brier_score")
+        wf_acc = (persisted_val or {}).get("directional_accuracy")
+        if wf_n > 0 and wf_b is not None:
+            tot_n = wf_n + outcome_stats["sample_count"]
+            brier_hist = round(((wf_b * wf_n) + (outcome_stats["brier_score"] * outcome_stats["sample_count"])) / tot_n, 4)
+            dir_acc_val = (
+                round(((wf_acc * wf_n) + (outcome_stats["directional_accuracy"] * outcome_stats["sample_count"])) / tot_n, 1)
+                if (wf_acc is not None and outcome_stats["directional_accuracy"] is not None)
+                else (wf_acc if wf_acc is not None else outcome_stats["directional_accuracy"])
+            )
+            val_metrics = {
+                "brier_score": brier_hist,
+                "directional_accuracy": dir_acc_val,
+                "sample_count": tot_n,
+                "embargo_bars": int((persisted_val or {}).get("embargo_bars") or 5),
+                "source": "walk_forward+outcomes",
+            }
+        else:
+            brier_hist = outcome_stats["brier_score"]
+            val_metrics = {
+                "brier_score": brier_hist,
+                "directional_accuracy": outcome_stats["directional_accuracy"],
+                "sample_count": outcome_stats["sample_count"],
+                "embargo_bars": 5,
+                "source": "forward_outcomes",
+            }
+    elif isinstance(persisted_val, dict) and persisted_val.get("brier_score") is not None and int(persisted_val.get("sample_count") or 0) > 0:
+        brier_hist = persisted_val["brier_score"]
+        val_metrics = {
+            "brier_score": brier_hist,
+            "directional_accuracy": persisted_val.get("directional_accuracy"),
+            "sample_count": int(persisted_val.get("sample_count") or 0),
+            "embargo_bars": int(persisted_val.get("embargo_bars") or 5),
+            "source": "walk_forward_persisted",
+        }
+    elif (not is_lw) and len(df) >= 120:
+        wf_res = await asyncio.to_thread(
+            run_walk_forward_backtest,
+            df,
+            n_splits=4,
+            embargo_bars=5,
+            forward_bars=min(horizon_bars, 5),
+            benchmark_close=nifty_close if not nifty_close.empty else None,
+            vix_series=vix_df["close"] if (vix_df is not None and not vix_df.empty and "close" in vix_df.columns) else None,
+            persist_summary=True,
+            symbol=clean_sym,
+        )
+        brier_hist = wf_res.get("brier_score")
+        val_metrics = {
+            "brier_score": brier_hist,
+            "directional_accuracy": wf_res.get("directional_accuracy"),
+            "sample_count": int(wf_res.get("sample_count") or 0),
+            "embargo_bars": int(wf_res.get("embargo_bars") or 5),
+            "source": "walk_forward_live",
+        }
+    else:
+        brier_hist = None
+        val_metrics = {
+            "brier_score": None,
+            "directional_accuracy": None,
+            "sample_count": 0,
+            "embargo_bars": 5,
+            "source": "unavailable",
+        }
 
     # ── Layer 6: Final Prediction Contract & Rationale ───────────────────────
     rationale = build_prediction_rationale(
@@ -826,17 +1112,6 @@ async def _predict_stock_price_locked(
         target_price=range_data["expected_target"],
     )
 
-    from agents.market_intelligence.watchlist_analyzer import calculate_time_horizon
-    is_act = direction in ("UP", "DOWN", "LONG", "SHORT")
-    horizon_meta = calculate_time_horizon(
-        is_actionable=is_act,
-        entry=float(c_last),
-        target=float(range_data["expected_target"]) if is_act else None,
-        atr14=float(atr14_val),
-        timeframe="1d",
-    )
-    dynamic_horizon = horizon_meta.get("short", "5–8 Trading Days (Swing)")
-
     payload = {
         "symbol": clean_sym,
         "company_name": comp_name,
@@ -845,6 +1120,8 @@ async def _predict_stock_price_locked(
         "data_delay_minutes": data_delay_minutes,
         "feed_source": feed_source,
         "horizon": dynamic_horizon,
+        "horizon_label": dynamic_horizon,
+        "horizon_bars": horizon_bars,
         "prediction_horizon": dynamic_horizon,
         "horizon_details": horizon_meta,
         "model_version": "v1.2.0-ml-sidecar" if prediction_source == "ML_SIDECAR" else "v1.2.0-ensemble-6layer",
@@ -852,6 +1129,10 @@ async def _predict_stock_price_locked(
         "source": prediction_source,
         "status": "PREDICTION_ACTIVE",
         "direction": direction,
+        "is_vetoed": is_vetoed,
+        "anomaly_tier": anomaly_tier,
+        "calibrated_trade_win_probability": (ml_res.get("calibrated_trade_win_probability") if isinstance(ml_res, dict) else None),
+        "model_votes": (ml_res.get("model_votes") if isinstance(ml_res, dict) else None),
         "probabilities": {
             "bullish": prob_up,
             "bearish": prob_down,
@@ -863,7 +1144,8 @@ async def _predict_stock_price_locked(
         "bearish_probability": prob_down,
         "sideways_probability": prob_sideways,
         "confidence_score": confidence_score,
-        "brier_score_historical": 0.184,  # From walk-forward evaluation baseline
+        "brier_score_historical": brier_hist,
+        "validation_metrics": val_metrics,
         "price_levels": {
             "reference_price": range_data["reference_price"],
             "entry_reference": range_data.get("entry_reference", range_data["reference_price"]),

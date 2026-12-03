@@ -383,6 +383,7 @@ def get_market_control_status() -> Dict[str, Any]:
         "nse_window_active": nse_active,
         "nse_session_status": nse_reason,
         "crypto_forex_enabled": cf_enabled,
+        "crypto_research_allowed": bool(cf_enabled or is_crypto_schedule_active()),
         "effective_mode": effective_mode,
         "mode_label": mode_label,
         "badge_color": badge_color,

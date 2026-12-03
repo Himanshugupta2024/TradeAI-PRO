@@ -109,3 +109,62 @@ def test_publish_models_dir(tmp_path, monkeypatch):
     assert sync_res["applied"] is True
     assert (sync_target / "xgb_model.pkl").read_bytes() == b"dummy_xgb"
     assert (sync_target / "lgbm_model.pkl").read_bytes() == b"dummy_lgbm"
+
+
+def test_apply_bundle_rejects_corrupt_payload_and_oversized_decompressed(tmp_path):
+    import base64
+    import gzip
+    import hashlib
+    from api.model_sync import MAX_FILE_BYTES, apply_bundle
+
+    # 1. Corrupt base64/gzip fails cleanly
+    corrupt_bundle = {
+        "version": "v_corrupt",
+        "metrics": {"val_accuracy": 0.60},
+        "files": {
+            "xgb_model.pkl": {
+                "size": 10,
+                "sha256": "0" * 64,
+                "data": "!!!not-base64!!!",
+            }
+        },
+    }
+    res_corrupt = apply_bundle(corrupt_bundle, target_dir=tmp_path)
+    assert res_corrupt["ok"] is False
+    assert "decode failed" in res_corrupt["error"]
+
+    # 2. Decompressed payload exceeding MAX_FILE_BYTES even when manifest size lies
+    oversized_raw = b"x" * (MAX_FILE_BYTES + 1024)
+    encoded_oversized = base64.b64encode(gzip.compress(oversized_raw, 1)).decode("ascii")
+    oversized_bundle = {
+        "version": "v_oversized",
+        "metrics": {"val_accuracy": 0.60},
+        "files": {
+            "xgb_model.pkl": {
+                "size": 100,  # lied in manifest
+                "sha256": hashlib.sha256(oversized_raw).hexdigest(),
+                "data": encoded_oversized,
+            }
+        },
+    }
+    res_oversized = apply_bundle(oversized_bundle, target_dir=tmp_path)
+    assert res_oversized["ok"] is False
+    assert "exceeds" in res_oversized["error"]
+
+
+def test_apply_bundle_prunes_old_backups_and_writes_marker_atomically(tmp_path):
+    from api.model_sync import MARKER_NAME, apply_bundle, build_bundle
+
+    for i in range(4):
+        b = build_bundle(
+            {"xgb_model.pkl": f"payload-{i}".encode()},
+            metrics={"val_accuracy": 0.58},
+            version=f"20261203T00000{i}Z",
+        )
+        res = apply_bundle(b, target_dir=tmp_path)
+        assert res["ok"] is True
+
+    backups = sorted(p.name for p in tmp_path.glob("backup-*") if p.is_dir())
+    assert len(backups) <= 2
+    assert (tmp_path / MARKER_NAME).is_file()
+    assert not (tmp_path / f".{MARKER_NAME}.tmp").exists()

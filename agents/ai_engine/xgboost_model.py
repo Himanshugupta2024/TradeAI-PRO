@@ -2,19 +2,16 @@
 XGBoost Tabular Predictor for Crypto/Stock Trading.
 
 Unlike LSTM (which needs sequences), XGBoost works on individual rows
-using 45 hand-crafted tabular features. It learns non-linear feature
-interactions that rule-based systems miss.
+using 45 hand-crafted tabular features (plus optional LSTM embeddings).
+It learns non-linear feature interactions that rule-based systems miss.
 
 Falls back to sklearn GradientBoostingClassifier if xgboost is not installed.
-Uses Optuna for hyperparameter tuning when available (improves accuracy 3-7%).
+Uses Optuna for hyperparameter tuning when available.
 
-Training target: 1R:2R outcome (WIN=1 / LOSS=0), same as LSTM.
-This aligns the model with actual profitability, not just next-candle direction.
-
-Feature set expanded from 22 → 45 features:
-  Original 22:  RSI, MACD, EMA distances, ATR, BB, volume, candle structure
-  New +23:      Ichimoku, Pivot Points, Time features, Volatility, Price Action,
-                Heikin-Ashi, Williams %R, ROC multi-horizon
+Training target: directional P(UP) (1=UP / 0=DOWN|FLAT) by default so
+predict_row, predict_batch, MetaStackingLearner, and ProbabilityCalibrator
+all share aligned directional probability semantics.
+1R:2R trade-quality labeling remains separated in prepare_trade_quality_data.
 """
 
 from __future__ import annotations
@@ -22,11 +19,17 @@ from __future__ import annotations
 import os
 import pickle
 import logging
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 log = logging.getLogger(__name__)
+
+FEATURE_SET_VERSION = "scale_free_v2"
+TARGET_MODE_DIRECTION = "direction_up"
+TARGET_MODE_1R2R = "outcome_1r2r"
+_INFER_CONTEXT_BARS = 500
 
 try:
     import xgboost as _xgb_lib
@@ -57,11 +60,11 @@ MODEL_AVAILABLE = XGB_AVAILABLE or SKLEARN_AVAILABLE
 # ── Feature columns (45 total) ─────────────────────────────────────────────────
 # Original 22 features
 FEATURE_COLS_XGB_BASE = [
-    # Raw momentum indicators
+    # Scale-free momentum indicators
     "RSI_14",
-    "MACD",
-    "MACD_signal",
-    "MACD_hist",
+    "MACD_pct",
+    "MACD_signal_pct",
+    "MACD_hist_pct",
     "ADX_14",
     "StochRSI_K",
     "StochRSI_D",
@@ -135,8 +138,11 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     Returns a DataFrame with exactly len(FEATURE_COLS_XGB) columns.
     Missing advanced features are filled with 0 (safe default).
     """
+    if df is None or df.empty:
+        return pd.DataFrame(columns=FEATURE_COLS_XGB, dtype=np.float64)
+
     feat = pd.DataFrame(index=df.index)
-    close = df["close"]
+    close = pd.to_numeric(df["close"], errors="coerce")
     safe_close = close.replace(0, np.nan)
 
     # ── Original 22 features ──────────────────────────────────────────────
@@ -144,10 +150,37 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     # RSI
     feat["RSI_14"] = df.get("RSI_14", pd.Series(50.0, index=df.index))
 
-    # MACD
-    feat["MACD"]        = df.get("MACD",        pd.Series(0.0, index=df.index))
-    feat["MACD_signal"] = df.get("MACD_signal",  pd.Series(0.0, index=df.index))
-    feat["MACD_hist"]   = df.get("MACD_hist",    pd.Series(0.0, index=df.index))
+    # Scale-free MACD (% of close) with backward-compatible handling
+    if "MACD" in df.columns:
+        macd_raw = pd.to_numeric(df["MACD"], errors="coerce")
+        feat["MACD_pct"] = (macd_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
+    elif "MACD_pct" in df.columns:
+        macd_raw = pd.to_numeric(df["MACD_pct"], errors="coerce") * safe_close / 100.0
+        feat["MACD_pct"] = pd.to_numeric(df["MACD_pct"], errors="coerce").fillna(0.0).clip(-20.0, 20.0)
+    else:
+        ema12 = close.ewm(span=12, adjust=False).mean()
+        ema26 = close.ewm(span=26, adjust=False).mean()
+        macd_raw = ema12 - ema26
+        feat["MACD_pct"] = (macd_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
+
+    if "MACD_signal" in df.columns:
+        sig_raw = pd.to_numeric(df["MACD_signal"], errors="coerce")
+        feat["MACD_signal_pct"] = (sig_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
+    elif "MACD_signal_pct" in df.columns:
+        sig_raw = pd.to_numeric(df["MACD_signal_pct"], errors="coerce") * safe_close / 100.0
+        feat["MACD_signal_pct"] = pd.to_numeric(df["MACD_signal_pct"], errors="coerce").fillna(0.0).clip(-20.0, 20.0)
+    else:
+        sig_raw = macd_raw.ewm(span=9, adjust=False).mean()
+        feat["MACD_signal_pct"] = (sig_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
+
+    if "MACD_hist" in df.columns:
+        hist_raw = pd.to_numeric(df["MACD_hist"], errors="coerce")
+        feat["MACD_hist_pct"] = (hist_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
+    elif "MACD_hist_pct" in df.columns:
+        feat["MACD_hist_pct"] = pd.to_numeric(df["MACD_hist_pct"], errors="coerce").fillna(0.0).clip(-20.0, 20.0)
+    else:
+        hist_raw = macd_raw - sig_raw
+        feat["MACD_hist_pct"] = (hist_raw / safe_close * 100.0).fillna(0.0).clip(-20.0, 20.0)
 
     # ADX
     feat["ADX_14"] = df.get("ADX_14", pd.Series(20.0, index=df.index))
@@ -248,33 +281,29 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     feat["session"] = df.get("session", pd.Series(0.0, index=df.index))
     feat["dow_sin"]  = df.get("dow_sin",  pd.Series(0.0, index=df.index))
 
-    # Fill any remaining NaN with 0
-    feat = feat.fillna(0.0)
+    # Replace inf/-inf and any remaining NaN with 0.0 deterministically
+    feat = feat.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     # ── LSTM Embeddings ────────────────────────────────────────────────────
-    # Try to load LSTM model and generate 128 embedding features.
-    #
-    # Two hard requirements, both violated by the previous implementation:
-    #   1. The scaler must be the one persisted at training time. Re-fitting
-    #      mean/std on the live frame is train/serve skew, and it is worse than
-    #      no embeddings at all because the values look plausible.
-    #   2. Embeddings must be placed on the exact rows they were computed from.
-    #      `prepare_sequences` drops warm-up rows, so a `len(df) - len(embeddings)`
-    #      zero pad shifts every embedding by the number of dropped rows.
+    # Gate PyTorch loading on ENABLE_PYTORCH_MODELS so Box B (<512MB RAM)
+    # never imports torch when disabled.
     lstm_df = pd.DataFrame(0.0, index=feat.index, columns=FEATURE_COLS_LSTM_EMBED)
+    pytorch_enabled = os.environ.get("ENABLE_PYTORCH_MODELS", "false").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
 
-    try:
-        import torch
-        from agents.ai_engine.lstm_model import get_lstm_model
-        from agents.ai_engine.trainer import (
-            FEATURE_COLS,
-            FEATURE_SET_VERSION,
-            add_scale_free_features,
-            build_sequence_windows,
-            load_persisted_scaler,
-        )
+    if pytorch_enabled and os.path.exists("models/best_model.pt"):
+        try:
+            import torch
+            from agents.ai_engine.lstm_model import get_lstm_model
+            from agents.ai_engine.trainer import (
+                FEATURE_COLS,
+                FEATURE_SET_VERSION as _LSTM_VER,
+                add_scale_free_features,
+                build_sequence_windows,
+                load_persisted_scaler,
+            )
 
-        if os.path.exists("models/best_model.pt"):
             enriched = add_scale_free_features(df)
             available_cols = [c for c in FEATURE_COLS if c in enriched.columns]
             scaler = load_persisted_scaler("models/scaler_params.json", FEATURE_COLS)
@@ -282,12 +311,12 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
             if available_cols != list(FEATURE_COLS):
                 log.debug(
                     "LSTM embeddings skipped: frame only produced %d/%d %s features",
-                    len(available_cols), len(FEATURE_COLS), FEATURE_SET_VERSION,
+                    len(available_cols), len(FEATURE_COLS), _LSTM_VER,
                 )
             elif scaler is None:
                 log.debug(
                     "LSTM embeddings skipped: no scaler artifact matching %s",
-                    FEATURE_SET_VERSION,
+                    _LSTM_VER,
                 )
             else:
                 seq_length = int(scaler.get("seq_length") or 60)
@@ -327,10 +356,11 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
                                     "align with the feature frame (%d windows)",
                                     len(end_index),
                                 )
-    except Exception as e:
-        log.debug("Could not generate LSTM embeddings for XGBoost: %s", e)
+        except Exception as e:
+            log.debug("Could not generate LSTM embeddings for XGBoost: %s", e)
 
     feat = pd.concat([feat, lstm_df], axis=1)
+    feat = feat.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     return feat[FEATURE_COLS_XGB]
 
@@ -339,12 +369,15 @@ def prepare_training_data(
     df: pd.DataFrame,
     forward_bars: int = 12,
     min_return_pct: float = 0.5,
+    keep_flat: bool = False,
+    round_trip_cost_pct: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Build forward-return feature matrix X and binary labels y for XGBoost training.
+    Build forward-return feature matrix X and directional binary labels y (1=UP, 0=DOWN/FLAT).
 
-    Guards short frames and zero/non-finite close prices before filtering bars
-    whose forward return exceeds +/-min_return_pct.
+    Extracts features on the unfiltered frame BEFORE masking rows so rolling/lagged
+    features (ret_5, ret_10, ret_20, volume_ratio) never bridge across dropped bars.
+    Guards short frames and zero/non-finite close prices.
     """
     if df is None or forward_bars <= 0 or len(df) <= forward_bars or "close" not in df.columns:
         return np.empty((0, len(FEATURE_COLS_XGB)), dtype=np.float64), np.empty(0, dtype=int)
@@ -358,16 +391,96 @@ def prepare_training_data(
         fwd_ret = (future - base) / safe_base * 100.0
 
     valid = np.isfinite(fwd_ret)
-    up_mask = valid & (fwd_ret > min_return_pct)
-    down_mask = valid & (fwd_ret < -min_return_pct)
-    keep_mask = up_mask | down_mask
+    if keep_flat:
+        keep_mask = valid
+        if not keep_mask.any():
+            return np.empty((0, len(FEATURE_COLS_XGB)), dtype=np.float64), np.empty(0, dtype=int)
+        cost_pct = float(round_trip_cost_pct) * 100.0
+        y = (fwd_ret[keep_mask] > cost_pct).astype(int)
+    else:
+        up_mask = valid & (fwd_ret > min_return_pct)
+        down_mask = valid & (fwd_ret < -min_return_pct)
+        keep_mask = up_mask | down_mask
+        if not keep_mask.any():
+            return np.empty((0, len(FEATURE_COLS_XGB)), dtype=np.float64), np.empty(0, dtype=int)
+        y = up_mask[keep_mask].astype(int)
+
+    feat_all = extract_features(df)
+    X = feat_all.iloc[: n - forward_bars].values[keep_mask].astype(np.float64)
+    return X, y
+
+
+def prepare_trade_quality_data(
+    df: pd.DataFrame,
+    round_trip_cost_pct: float = 0.0006,
+    keep_timeouts: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Separated 1R:2R trade-quality dataset builder (WIN=1 / LOSS=0) for optional
+    trade-quality modeling, kept strictly separate from directional P(UP) training.
+    """
+    if df is None or len(df) < 10 or "signal" not in df.columns:
+        return np.empty((0, len(FEATURE_COLS_XGB)), dtype=np.float64), np.empty(0, dtype=int)
+
+    from agents.feature_engine.label_generator import label_1r2r_outcome
+
+    feat_all = extract_features(df)
+    labels = label_1r2r_outcome(df, round_trip_cost_pct=round_trip_cost_pct)
+    if keep_timeouts:
+        keep_mask = np.ones(len(df), dtype=bool)
+        y = (labels == 1).astype(int).values
+    else:
+        keep_mask = (labels != 0).values
+        y = (labels.values[keep_mask] == 1).astype(int)
+
     if not keep_mask.any():
         return np.empty((0, len(FEATURE_COLS_XGB)), dtype=np.float64), np.empty(0, dtype=int)
 
-    df_filtered = df.iloc[: n - forward_bars][keep_mask].copy()
-    y = up_mask[keep_mask].astype(int)
-    X = extract_features(df_filtered).values.astype(np.float64)
+    X = feat_all.values[keep_mask].astype(np.float64)
     return X, y
+
+
+def _prepare_inference_features(
+    df: pd.DataFrame,
+    feature_cols: list[str] | None,
+    model: Any,
+    tail_rows: int | None = None,
+) -> np.ndarray:
+    """
+    Extract and align inference features consistently across predict_row and predict_batch.
+
+    When `tail_rows` is specified (e.g. `_INFER_CONTEXT_BARS` in `predict_row`),
+    features are computed over trailing context and `.iloc[[-1]]` is sliced AFTER
+    `extract_features` so rolling windows (`ret_5/10/20`, `volume_ratio`) match `predict_batch`.
+    """
+    df_in = df.tail(tail_rows) if (tail_rows is not None and len(df) > tail_rows) else df
+    features = extract_features(df_in)
+
+    if tail_rows is not None:
+        features = features.iloc[[-1]]
+        df_ref = df_in.iloc[[-1]]
+    else:
+        df_ref = df_in
+
+    if feature_cols:
+        # Backward compatibility if an in-memory mock fixture expects legacy raw MACD columns
+        for legacy_col, pct_col in (
+            ("MACD", "MACD_pct"),
+            ("MACD_signal", "MACD_signal_pct"),
+            ("MACD_hist", "MACD_hist_pct"),
+        ):
+            if legacy_col in feature_cols and legacy_col not in features.columns:
+                if legacy_col in df_ref.columns:
+                    features[legacy_col] = pd.to_numeric(df_ref[legacy_col], errors="coerce").fillna(0.0).values
+                else:
+                    close_ref = pd.to_numeric(df_ref["close"], errors="coerce").fillna(0.0).values
+                    features[legacy_col] = features[pct_col].values * close_ref / 100.0
+        features = features.reindex(columns=feature_cols, fill_value=0.0)
+    elif model is not None and hasattr(model, "n_features_in_") and features.shape[1] > model.n_features_in_:
+        features = features.iloc[:, :model.n_features_in_]
+
+    X = features.values.astype(np.float64)
+    return np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 # ── Optuna Hyperparameter Tuning ───────────────────────────────────────────────
@@ -449,119 +562,106 @@ class XGBoostPredictor:
     """
     XGBoost-based trade direction predictor.
 
-    Trains on 1R:2R outcome labels (WIN=1 / LOSS=0).
-    Predicts probability of WIN for each bar.
-
-    Attributes:
-        model:              Trained classifier (XGBClassifier or GBC)
-        is_fitted:          True after successful training
-        _feature_importance: Dict of feature → importance score
+    Trains on directional P(UP) labels (1=UP, 0=DOWN/FLAT) by default, aligned
+    with predict_row, predict_batch, MetaStackingLearner, and ProbabilityCalibrator.
     """
 
     def __init__(self, model_path: str = "models/xgb_model.pkl"):
         self.model_path = model_path
         self.model = None
         self.is_fitted = False
+        self.feature_cols: list[str] = list(FEATURE_COLS_XGB)
+        self.feature_set_version: str = FEATURE_SET_VERSION
+        self.target_mode: str = TARGET_MODE_DIRECTION
         self._feature_importance: dict[str, float] = {}
         self._load()
 
     def _load(self):
-        """Load a previously trained model from disk."""
-        if os.path.exists(self.model_path):
+        """Load a previously trained model from disk if feature_set_version matches."""
+        if self.model_path and os.path.exists(self.model_path):
             try:
                 with open(self.model_path, "rb") as f:
                     saved = pickle.load(f)
+                stored_version = saved.get("feature_set_version") if isinstance(saved, dict) else None
+                if stored_version != FEATURE_SET_VERSION:
+                    log.warning(
+                        "Ignoring stale XGBoost artifact %s (feature_set_version=%r != %r)",
+                        self.model_path, stored_version, FEATURE_SET_VERSION,
+                    )
+                    self.model = None
+                    self.is_fitted = False
+                    return
                 self.model = saved.get("model")
                 self._feature_importance = saved.get("feature_importance", {})
-                self.feature_cols = saved.get("feature_cols", None)
+                self.feature_cols = list(saved.get("feature_cols") or FEATURE_COLS_XGB)
+                self.feature_set_version = stored_version
+                self.target_mode = saved.get("target_mode", TARGET_MODE_DIRECTION)
                 self.is_fitted = self.model is not None
                 if self.is_fitted:
-                    log.info("XGBoost model loaded from %s", self.model_path)
+                    log.info("XGBoost model loaded from %s (%s)", self.model_path, stored_version)
             except Exception as e:
                 log.warning("Failed to load XGBoost model: %s", e)
 
     def _save(self):
         """Persist the trained model to disk."""
+        if not self.model_path:
+            return
         os.makedirs(os.path.dirname(self.model_path) or ".", exist_ok=True)
         with open(self.model_path, "wb") as f:
             pickle.dump({
                 "model": self.model,
                 "feature_importance": self._feature_importance,
-                "feature_cols": FEATURE_COLS_XGB,
+                "feature_cols": list(self.feature_cols or FEATURE_COLS_XGB),
+                "feature_set_version": self.feature_set_version,
+                "target_mode": self.target_mode,
             }, f)
         log.info("XGBoost model saved to %s", self.model_path)
 
-    def train(
+    def fit_from_arrays(
         self,
-        df: pd.DataFrame,
-        use_optuna: bool = True,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        X_val: np.ndarray | None = None,
+        y_val: np.ndarray | None = None,
+        use_optuna: bool = False,
         n_optuna_trials: int = 30,
-        test_size: float = 0.2,
-        round_trip_cost_pct: float = 0.0006,
-        keep_timeouts: bool = False,
-        embargo_bars: int = 20,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+        n_total: int | None = None,
     ) -> dict:
-        """
-        Train the XGBoost model on a labeled DataFrame.
-
-        Args:
-            df:                   DataFrame with signal column (LONG/SHORT/HOLD/SKIP)
-                                  and all indicator columns.
-            use_optuna:           Whether to run Optuna hyperparameter tuning.
-            n_optuna_trials:      Number of Optuna trials (more = better but slower).
-            test_size:            Fraction of data to hold out for validation.
-            round_trip_cost_pct:  Execution cost drag hurdle (0.0025 for authentic 0.25% delivery swing round-trip).
-            keep_timeouts:        Whether to keep vertical barrier timeouts as class 0 non-wins.
-            embargo_bars:         Purged embargo gap to avoid look-ahead leakage across folds.
-
-        Returns:
-            dict with val_accuracy, val_auc, n_samples, feature_importance, etc.
-        """
+        """Fit XGBoost directly from pre-split train/val arrays with train-only imputation."""
         if not MODEL_AVAILABLE:
             return {"error": "No ML library available (install xgboost or scikit-learn)"}
 
-        # ── Generate outcome labels & extract features ─────────────────────
-        # Fast path: forward-return labels when 'signal' column is absent
-        if "signal" not in df.columns:
-            X, y = prepare_training_data(df)
-        else:
-            from agents.feature_engine.label_generator import label_1r2r_outcome
-            labels = label_1r2r_outcome(df, round_trip_cost_pct=round_trip_cost_pct)
-            if keep_timeouts:
-                df_filtered = df.copy()
-                y = (labels == 1).astype(int).values  # 1=WIN, 0=LOSS or TIMEOUT
-            else:
-                mask = labels != 0
-                df_filtered = df[mask].copy()
-                y = (labels[mask] == 1).astype(int).values  # 1=WIN, 0=LOSS
-            X = extract_features(df_filtered).values.astype(np.float64)
-
-        if len(X) < 50:
-            return {"error": f"Insufficient labeled samples: {len(X)} (need >=50)"}
-
-        log.info("Training XGBoost: %d samples (WIN=%d, LOSS=%d)",
-                 len(X), y.sum(), (y == 0).sum())
-
-        # Replace inf/-inf with NaN, then fill NaN with column medians
-        X = np.where(np.isinf(X), np.nan, X)
-        col_medians = np.nanmedian(X, axis=0)
-        nan_mask = np.isnan(X)
-        if nan_mask.any():
-            X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-
-        # ── Train/validation split with embargo (purged walk-forward) ─────
-        split_idx = int(len(X) * (1 - test_size))
-        train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
-        X_train, y_train = X[:train_end], y[:train_end]
-        X_val, y_val = X[split_idx:], y[split_idx:]
-
-        if len(np.unique(y_train)) < 2:
+        X_tr = np.asarray(X_train, dtype=np.float64).copy()
+        y_tr = np.asarray(y_train, dtype=int)
+        if len(X_tr) < 20:
+            return {"error": f"Insufficient training samples: {len(X_tr)} (need >=20)"}
+        if len(np.unique(y_tr)) < 2:
             return {"error": "Training set has only one class — need more data"}
 
-        # ── Hyperparameter tuning ──────────────────────────────────────────
-        if use_optuna and OPTUNA_AVAILABLE and XGB_AVAILABLE and len(X_train) >= 200:
+        # Compute imputation medians strictly on X_train (zero validation leakage)
+        X_tr = np.where(np.isinf(X_tr), np.nan, X_tr)
+        col_medians = np.nan_to_num(np.nanmedian(X_tr, axis=0), nan=0.0)
+        tr_nan = np.isnan(X_tr)
+        if tr_nan.any():
+            X_tr[tr_nan] = np.take(col_medians, np.where(tr_nan)[1])
+
+        has_val = X_val is not None and y_val is not None and len(X_val) > 0
+        if has_val:
+            X_va = np.asarray(X_val, dtype=np.float64).copy()
+            y_va = np.asarray(y_val, dtype=int)
+            X_va = np.where(np.isinf(X_va), np.nan, X_va)
+            va_nan = np.isnan(X_va)
+            if va_nan.any():
+                X_va[va_nan] = np.take(col_medians, np.where(va_nan)[1])
+        else:
+            X_va = np.empty((0, X_tr.shape[1]), dtype=np.float64)
+            y_va = np.empty(0, dtype=int)
+
+        if use_optuna and OPTUNA_AVAILABLE and XGB_AVAILABLE and len(X_tr) >= 200:
             log.info("Running Optuna hyperparameter tuning (%d trials)...", n_optuna_trials)
-            best_params = _tune_xgboost(X_train, y_train, n_trials=n_optuna_trials)
+            best_params = _tune_xgboost(X_tr, y_tr, n_trials=n_optuna_trials)
         else:
             best_params = {
                 "n_estimators":     300,
@@ -575,28 +675,28 @@ class XGBoostPredictor:
                 "reg_lambda":       3.0,
             }
 
-        # ── Train final model ──────────────────────────────────────────────
         if XGB_AVAILABLE:
+            use_es = has_val and len(np.unique(y_va)) >= 2 and len(X_va) >= 10
+            xgb_kwargs = dict(best_params)
+            if use_es:
+                xgb_kwargs["early_stopping_rounds"] = 30
             model = _xgb_lib.XGBClassifier(
-                **best_params,
+                **xgb_kwargs,
                 use_label_encoder=False,
                 eval_metric="logloss",
                 random_state=42,
                 n_jobs=-1,
             )
-            model.fit(
-                X_train, y_train,
-                eval_set=[(X_val, y_val)],
-                verbose=False,
-            )
-            # Feature importances
+            fit_kwargs: dict[str, Any] = {"verbose": False}
+            if use_es or (has_val and len(np.unique(y_va)) >= 2):
+                fit_kwargs["eval_set"] = [(X_va, y_va)]
+            model.fit(X_tr, y_tr, **fit_kwargs)
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_XGB)
+                for i, col in enumerate(FEATURE_COLS_XGB[:len(imp)])
             }
         else:
-            # Fallback: sklearn GradientBoosting
             model = _GBC(
                 n_estimators=best_params.get("n_estimators", 200),
                 max_depth=best_params.get("max_depth", 5),
@@ -604,7 +704,7 @@ class XGBoostPredictor:
                 subsample=best_params.get("subsample", 0.8),
                 random_state=42,
             )
-            model.fit(X_train, y_train)
+            model.fit(X_tr, y_tr)
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
@@ -612,45 +712,204 @@ class XGBoostPredictor:
             }
 
         self.model = model
+        self.feature_cols = list(FEATURE_COLS_XGB[:X_tr.shape[1]])
+        self.feature_set_version = FEATURE_SET_VERSION
+        self.target_mode = target_mode
         self.is_fitted = True
 
-        # ── Evaluate ───────────────────────────────────────────────────────
-        val_preds = model.predict(X_val)
-        val_proba = model.predict_proba(X_val)[:, 1]
-        val_accuracy = float((val_preds == y_val).mean() * 100)
+        val_accuracy = 0.0
+        val_auc = 0.0
+        if has_val:
+            val_preds = model.predict(X_va)
+            val_proba = model.predict_proba(X_va)[:, 1]
+            val_accuracy = float((val_preds == y_va).mean() * 100.0)
+            try:
+                from sklearn.metrics import roc_auc_score
+                if len(np.unique(y_va)) >= 2:
+                    val_auc = float(roc_auc_score(y_va, val_proba))
+            except Exception:
+                val_auc = 0.0
 
-        try:
-            from sklearn.metrics import roc_auc_score
-            val_auc = float(roc_auc_score(y_val, val_proba))
-        except Exception:
-            val_auc = 0.0
+        if save:
+            self._save()
 
-        self._save()
-
+        total_samples = n_total if n_total is not None else (len(X_tr) + len(X_va))
         log.info(
-            "XGBoost trained: accuracy=%.1f%%, AUC=%.4f, samples=%d, features=%d",
-            val_accuracy, val_auc, len(X), len(FEATURE_COLS_XGB),
+            "XGBoost trained (%s): accuracy=%.1f%%, AUC=%.4f, train=%d, val=%d, features=%d",
+            target_mode, val_accuracy, val_auc, len(X_tr), len(X_va), X_tr.shape[1],
         )
 
         return {
-            "val_accuracy":       round(val_accuracy, 2),
-            "val_auc":            round(val_auc, 4),
-            "n_samples":          len(X),
-            "n_features":         len(FEATURE_COLS_XGB),
-            "n_train":            len(X_train),
-            "n_val":              len(X_val),
-            "best_params":        best_params,
-            "feature_importance": self.get_feature_importance(),
+            "val_accuracy":        round(val_accuracy, 2),
+            "val_auc":             round(val_auc, 4),
+            "n_samples":           total_samples,
+            "n_features":          X_tr.shape[1],
+            "n_train":             len(X_tr),
+            "n_val":               len(X_va),
+            "target_mode":         target_mode,
+            "feature_set_version": FEATURE_SET_VERSION,
+            "best_params":         best_params,
+            "feature_importance":  self.get_feature_importance(),
         }
+
+    def train(
+        self,
+        df: pd.DataFrame,
+        use_optuna: bool = True,
+        n_optuna_trials: int = 30,
+        test_size: float = 0.2,
+        round_trip_cost_pct: float = 0.0006,
+        keep_timeouts: bool = False,
+        embargo_bars: int = 20,
+        forward_bars: int = 5,
+        min_return_pct: float | None = None,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+    ) -> dict:
+        """
+        Train the XGBoost model on a DataFrame with purged chronological embargo.
+
+        Defaults to directional P(UP) labels (`target_mode="direction_up"`) even
+        if `df` contains a `"signal"` column, keeping 1R:2R quality training
+        separated under `target_mode="outcome_1r2r"`.
+        """
+        if not MODEL_AVAILABLE:
+            return {"error": "No ML library available (install xgboost or scikit-learn)"}
+
+        if target_mode == TARGET_MODE_DIRECTION:
+            if keep_timeouts:
+                X, y = prepare_training_data(
+                    df,
+                    forward_bars=forward_bars,
+                    keep_flat=True,
+                    round_trip_cost_pct=round_trip_cost_pct,
+                )
+            else:
+                thr = min_return_pct if min_return_pct is not None else max(round_trip_cost_pct * 100.0, 0.25)
+                X, y = prepare_training_data(
+                    df,
+                    forward_bars=forward_bars,
+                    min_return_pct=thr,
+                    keep_flat=False,
+                )
+        else:
+            X, y = prepare_trade_quality_data(
+                df,
+                round_trip_cost_pct=round_trip_cost_pct,
+                keep_timeouts=keep_timeouts,
+            )
+
+        if len(X) < 50:
+            return {"error": f"Insufficient labeled samples: {len(X)} (need >=50)"}
+
+        log.info("Training XGBoost (%s): %d samples (POS=%d, NEG=%d)",
+                 target_mode, len(X), int(y.sum()), int((y == 0).sum()))
+
+        # ── Train/validation split with embargo (purged walk-forward) ─────
+        split_idx = len(X) - int(len(X) * test_size)
+        train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
+        X_train, y_train = X[:train_end], y[:train_end]
+        X_val, y_val = X[split_idx:], y[split_idx:]
+
+        return self.fit_from_arrays(
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            use_optuna=use_optuna,
+            n_optuna_trials=n_optuna_trials,
+            target_mode=target_mode,
+            save=save,
+            n_total=len(X),
+        )
+
+    def train_pooled(
+        self,
+        dfs: list[pd.DataFrame],
+        use_optuna: bool = False,
+        n_optuna_trials: int = 15,
+        test_size: float = 0.2,
+        round_trip_cost_pct: float = 0.0025,
+        keep_timeouts: bool = True,
+        embargo_bars: int = 20,
+        forward_bars: int = 5,
+        min_return_pct: float | None = None,
+        target_mode: str = TARGET_MODE_DIRECTION,
+        save: bool = True,
+    ) -> dict:
+        """
+        Pool multiple symbols by splitting & embargoing each symbol chronologically
+        BEFORE concatenating cross-sectional train/val matrices.
+        """
+        if not MODEL_AVAILABLE:
+            return {"error": "No ML library available (install xgboost or scikit-learn)"}
+
+        X_tr_list, y_tr_list, X_va_list, y_va_list = [], [], [], []
+        total_samples = 0
+        thr = min_return_pct if min_return_pct is not None else max(round_trip_cost_pct * 100.0, 0.25)
+
+        for sym_df in dfs:
+            if sym_df is None or len(sym_df) <= forward_bars:
+                continue
+            if target_mode == TARGET_MODE_DIRECTION:
+                if keep_timeouts:
+                    X_sym, y_sym = prepare_training_data(
+                        sym_df,
+                        forward_bars=forward_bars,
+                        keep_flat=True,
+                        round_trip_cost_pct=round_trip_cost_pct,
+                    )
+                else:
+                    X_sym, y_sym = prepare_training_data(
+                        sym_df,
+                        forward_bars=forward_bars,
+                        min_return_pct=thr,
+                        keep_flat=False,
+                    )
+            else:
+                X_sym, y_sym = prepare_trade_quality_data(
+                    sym_df,
+                    round_trip_cost_pct=round_trip_cost_pct,
+                    keep_timeouts=keep_timeouts,
+                )
+
+            if len(X_sym) < max(30, embargo_bars + 20):
+                continue
+
+            split_idx = len(X_sym) - int(len(X_sym) * test_size)
+            train_end = max(0, split_idx - embargo_bars) if embargo_bars > 0 else split_idx
+            if train_end < 10 or (len(X_sym) - split_idx) < 5:
+                continue
+
+            X_tr_list.append(X_sym[:train_end])
+            y_tr_list.append(y_sym[:train_end])
+            X_va_list.append(X_sym[split_idx:])
+            y_va_list.append(y_sym[split_idx:])
+            total_samples += len(X_sym)
+
+        if not X_tr_list:
+            return {"error": "Insufficient pooled samples after per-symbol embargo splits"}
+
+        return self.fit_from_arrays(
+            np.vstack(X_tr_list),
+            np.concatenate(y_tr_list),
+            np.vstack(X_va_list),
+            np.concatenate(y_va_list),
+            use_optuna=use_optuna,
+            n_optuna_trials=n_optuna_trials,
+            target_mode=target_mode,
+            save=save,
+            n_total=total_samples,
+        )
 
     def predict_row(self, df: pd.DataFrame) -> dict:
         """
-        Predict direction and confidence for the latest bar in df.
+        Predict direction and P(UP) for the latest bar in df using trailing context.
 
         Returns:
             dict with direction, confidence, prob_up, prob_down, method
         """
-        if not self.is_fitted or self.model is None:
+        if not self.is_fitted or self.model is None or df is None or df.empty:
             return {
                 "direction": "NEUTRAL", "confidence": 0,
                 "prob_up": 50.0, "prob_down": 50.0,
@@ -658,37 +917,30 @@ class XGBoostPredictor:
             }
 
         try:
-            features = extract_features(df.tail(1))
-            if getattr(self, "feature_cols", None):
-                features = features.reindex(columns=self.feature_cols, fill_value=0.0)
-            elif hasattr(self.model, "n_features_in_") and features.shape[1] > self.model.n_features_in_:
-                features = features.iloc[:, :self.model.n_features_in_]
-            X = features.values.astype(np.float64)
-
-            col_medians = np.nanmedian(X, axis=0)
-            col_medians = np.nan_to_num(col_medians, nan=0.0)
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-            X = np.nan_to_num(X, nan=0.0)
+            X = _prepare_inference_features(
+                df,
+                getattr(self, "feature_cols", None),
+                self.model,
+                tail_rows=_INFER_CONTEXT_BARS,
+            )
 
             probs = self.model.predict_proba(X)[0]
-            prob_up   = float(probs[1]) * 100
-            prob_down = float(probs[0]) * 100
-            confidence = abs(prob_up - 50) * 2  # 0-100 scale
+            prob_up = round(float(probs[1]) * 100.0, 1)
+            prob_down = round(100.0 - prob_up, 1)
+            confidence = round(abs(prob_up - 50.0) * 2.0, 1)
 
-            if prob_up >= 55:
+            if prob_up >= 55.0:
                 direction = "UP"
-            elif prob_up < 45:
+            elif prob_up < 45.0:
                 direction = "DOWN"
             else:
                 direction = "NEUTRAL"
 
             return {
                 "direction":  direction,
-                "confidence": round(confidence, 1),
-                "prob_up":    round(prob_up, 1),
-                "prob_down":  round(prob_down, 1),
+                "confidence": confidence,
+                "prob_up":    prob_up,
+                "prob_down":  prob_down,
                 "method":     "xgboost",
             }
 
@@ -702,36 +954,30 @@ class XGBoostPredictor:
 
     def predict_batch(self, df: pd.DataFrame) -> pd.Series:
         """
-        Generate probability-of-WIN scores for all rows in df.
+        Generate directional P(UP) scores (0-100) for all rows in df.
 
         Returns Series with values 0-100:
-          >50 = bullish lean  (e.g. 70 means 70% chance of WIN)
+          >50 = bullish lean  (e.g. 70 means 70% P(UP))
           <50 = bearish lean
           ~50 = no conviction
         """
+        if df is None or df.empty:
+            return pd.Series(dtype=float, name="xgb_confidence")
         if not self.is_fitted or self.model is None:
             return pd.Series(50.0, index=df.index, name="xgb_confidence")
 
         try:
-            features = extract_features(df)
-            if getattr(self, "feature_cols", None):
-                features = features.reindex(columns=self.feature_cols, fill_value=0.0)
-            elif hasattr(self.model, "n_features_in_") and features.shape[1] > self.model.n_features_in_:
-                features = features.iloc[:, :self.model.n_features_in_]
-            X = features.values.astype(np.float64)
-
-            # Fill NaN with column medians
-            col_medians = np.nanmedian(X, axis=0)
-            col_medians = np.nan_to_num(col_medians, nan=0.0)
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                X[nan_mask] = np.take(col_medians, np.where(nan_mask)[1])
-            X = np.nan_to_num(X, nan=0.0)
+            X = _prepare_inference_features(
+                df,
+                getattr(self, "feature_cols", None),
+                self.model,
+                tail_rows=None,
+            )
 
             probs = self.model.predict_proba(X)
-            prob_up = probs[:, 1] * 100  # WIN probability as 0-100
+            prob_up = np.round(np.asarray(probs[:, 1], dtype=np.float64) * 100.0, 1)
 
-            return pd.Series(prob_up.round(1), index=df.index, name="xgb_confidence")
+            return pd.Series(prob_up, index=df.index, name="xgb_confidence")
 
         except Exception as e:
             log.warning("XGBoost batch prediction error: %s", e)

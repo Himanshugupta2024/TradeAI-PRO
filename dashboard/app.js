@@ -28351,7 +28351,10 @@ async function openAiPredictionModal(sym) {
         // and has measured ~48s on the free tier. The edge kills it around 43-48s with a
         // 502, so the client budget sits just above that to surface the real reason.
         // 429 / 503 are retried inside fetchWithTimeout (Retry-After aware).
-        const resp = await fetchWithTimeout(`/api/prediction/${cleanSym}`, {}, 55000, 3, 4000);
+        const apiBase = typeof API !== 'undefined' ? API : '';
+        const forceRefresh = arguments.length > 1 && Boolean(arguments[1]);
+        const querySuffix = forceRefresh ? '?force=true' : '';
+        const resp = await fetchWithTimeout(`${apiBase}/api/prediction/${cleanSym}${querySuffix}`, {}, 55000, 3, 4000);
         if (!resp.ok) {
             const httpErr = new Error(_predictionErrorText(resp.status));
             httpErr.status = resp.status;
@@ -28445,13 +28448,14 @@ async function openAiPredictionModal(sym) {
 
         nameEl.textContent = data.company_name || cleanSym;
         dirEl.style.display = 'inline-block';
-        dirEl.textContent = data.direction || 'SIDEWAYS';
+        const isVetoed = Boolean(data.is_vetoed) || data.direction === 'SKIP' || data.direction === 'HOLD';
+        dirEl.textContent = isVetoed ? `${data.direction || 'SKIP'} (VETOED)` : (data.direction || 'SIDEWAYS');
 
-        const isUp = data.direction === 'UP';
-        const isDown = data.direction === 'DOWN';
-        dirEl.style.background = isUp ? 'rgba(16,185,129,0.18)' : (isDown ? 'rgba(239,68,68,0.18)' : 'rgba(56,189,248,0.18)');
-        dirEl.style.color = isUp ? '#34d399' : (isDown ? '#f87171' : '#38bdf8');
-        dirEl.style.borderColor = isUp ? 'rgba(16,185,129,0.4)' : (isDown ? 'rgba(239,68,68,0.4)' : 'rgba(56,189,248,0.4)');
+        const isUp = !isVetoed && data.direction === 'UP';
+        const isDown = !isVetoed && data.direction === 'DOWN';
+        dirEl.style.background = isVetoed ? 'rgba(245,158,11,0.18)' : (isUp ? 'rgba(16,185,129,0.18)' : (isDown ? 'rgba(244,63,94,0.18)' : 'rgba(34,211,238,0.16)'));
+        dirEl.style.color = isVetoed ? 'var(--warn, #f59e0b)' : (isUp ? 'var(--bull, #10b981)' : (isDown ? 'var(--bear, #f43f5e)' : 'var(--accent-brand, #22d3ee)'));
+        dirEl.style.borderColor = isVetoed ? 'rgba(245,158,11,0.4)' : (isUp ? 'rgba(16,185,129,0.4)' : (isDown ? 'rgba(244,63,94,0.4)' : 'rgba(34,211,238,0.4)'));
 
         const isMktClosed = typeof _isNseMarketOpen === 'function' ? !_isNseMarketOpen() : false;
         const feedSrc = String(data.feed_source || '').toUpperCase();
@@ -28490,13 +28494,63 @@ async function openAiPredictionModal(sym) {
         const pl = data.price_levels || {};
         const mc = data.market_context || {};
         const ind = data.indicators || {};
+        const vm = data.validation_metrics || {};
+
+        const horizonText = data.horizon_label || data.horizon || '5–8 Days';
+        const sourceText = data.source || 'LOCAL_HEURISTIC';
+        const modelVerText = data.model_version || 'v1.2.0';
+        const rawBrier = data.brier_score_historical !== undefined && data.brier_score_historical !== null
+            ? data.brier_score_historical
+            : (vm.brier_score !== undefined ? vm.brier_score : null);
+        const brierDisplay = (rawBrier !== null && rawBrier !== undefined && Number.isFinite(Number(rawBrier)))
+            ? String(Number(Number(rawBrier).toFixed(4)))
+            : '--';
+        const accDisplay = (vm.directional_accuracy !== null && vm.directional_accuracy !== undefined && Number.isFinite(Number(vm.directional_accuracy)))
+            ? `${Number(vm.directional_accuracy).toFixed(1)}%`
+            : '--';
+        const sampleCount = Number.isFinite(Number(vm.sample_count)) ? Number(vm.sample_count) : 0;
+        const embargoBars = Number.isFinite(Number(vm.embargo_bars)) && Number(vm.embargo_bars) > 0 ? Number(vm.embargo_bars) : 5;
+        const calWinDisplay = (data.calibrated_trade_win_probability !== null && data.calibrated_trade_win_probability !== undefined && Number.isFinite(Number(data.calibrated_trade_win_probability)))
+            ? `${Number(data.calibrated_trade_win_probability).toFixed(1)}%`
+            : null;
+
+        let votesHtml = '';
+        if (data.model_votes && typeof data.model_votes === 'object') {
+            const voteCards = Object.entries(data.model_votes)
+                .filter(([, v]) => v && typeof v === 'object')
+                .map(([name, v]) => {
+                    const vd = String(v.direction || 'NEUTRAL').toUpperCase();
+                    const vc = vd === 'UP' ? 'var(--bull, #10b981)' : (vd === 'DOWN' ? 'var(--bear, #f43f5e)' : 'var(--text-muted, #94a3b8)');
+                    const vProb = v.prob_up !== undefined && v.prob_up !== null ? `${Number(v.prob_up).toFixed(1)}%` : '--';
+                    return `<div style="background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle,rgba(255,255,255,0.08));padding:6px 8px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                        <span style="font-size:0.7rem;color:#cbd5e1;text-transform:uppercase;font-weight:600;">${_escHtml(name)}</span>
+                        <span style="font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;font-size:0.72rem;font-weight:700;color:${vc};">${_escHtml(vd)} · ${vProb}</span>
+                    </div>`;
+                }).join('');
+            if (voteCards) {
+                votesHtml = `
+                    <div style="background:rgba(255,255,255,0.025);border:1px solid var(--border-subtle,rgba(255,255,255,0.08));border-radius:10px;padding:12px;">
+                        <div style="font-size:0.72rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:8px;">Model Votes Breakdown</div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px;">${voteCards}</div>
+                    </div>
+                `;
+            }
+        }
 
         contentEl.innerHTML = `
+            <!-- Provenance & Model Metadata Strip -->
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle,rgba(255,255,255,0.08));border-radius:8px;padding:8px 12px;font-size:0.72rem;">
+                <span>Source: <b style="color:var(--accent-brand,#22d3ee);font-family:var(--font-num,var(--font-mono));">${_escHtml(sourceText)}</b> · <span style="color:#94a3b8;font-family:var(--font-num,var(--font-mono));">${_escHtml(modelVerText)}</span></span>
+                <span>Horizon: <b style="color:#e2e8f0;font-family:var(--font-num,var(--font-mono));">${_escHtml(horizonText)}</b>${calWinDisplay ? ` · Win Prob: <b style="color:var(--bull,#10b981);font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${calWinDisplay}</b>` : ''}</span>
+            </div>
+
+            ${isVetoed ? `<div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px 12px;font-size:0.76rem;color:#fbbf24;">⚠️ Anomaly Veto Active (${_escHtml(data.anomaly_tier || 'SEVERE_ANOMALY')}): Actionable trade entry suppressed.</div>` : ''}
+
             <!-- Layer 3: 3-Class Probabilities Card -->
             <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                     <span style="font-size:0.75rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;">Layer 3: Probabilistic Forecast (Sum = 100%)</span>
-                    <span style="font-size:0.72rem;font-family:var(--font-mono);color:#c084fc;font-weight:700;" title="Calibrated Confidence Score via Platt Sigmoid">Confidence: ${data.confidence_score || '--'}%</span>
+                    <span style="font-size:0.72rem;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;color:#c084fc;font-weight:700;" title="Calibrated Confidence Score via Platt Sigmoid">Confidence: ${data.confidence_score !== null && data.confidence_score !== undefined ? data.confidence_score : '--'}%</span>
                 </div>
 
                 <!-- Multi-Class Segmented Bar -->
@@ -28510,15 +28564,15 @@ async function openAiPredictionModal(sym) {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;text-align:center;">
                     <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);padding:6px;border-radius:6px;">
                         <div style="font-size:0.68rem;color:#34d399;font-weight:600;">UP Probability</div>
-                        <div style="font-size:1.15rem;font-weight:800;color:#34d399;font-family:var(--font-mono);">${p.up}%</div>
+                        <div style="font-size:1.15rem;font-weight:800;color:#34d399;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${p.up}%</div>
                     </div>
                     <div style="background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.22);padding:6px;border-radius:6px;">
                         <div style="font-size:0.68rem;color:#94a3b8;font-weight:600;">SIDEWAYS Prob</div>
-                        <div style="font-size:1.15rem;font-weight:800;color:#cbd5e1;font-family:var(--font-mono);">${p.sideways}%</div>
+                        <div style="font-size:1.15rem;font-weight:800;color:#cbd5e1;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${p.sideways}%</div>
                     </div>
                     <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.22);padding:6px;border-radius:6px;">
                         <div style="font-size:0.68rem;color:#f87171;font-weight:600;">DOWN Probability</div>
-                        <div style="font-size:1.15rem;font-weight:800;color:#f87171;font-family:var(--font-mono);">${p.down}%</div>
+                        <div style="font-size:1.15rem;font-weight:800;color:#f87171;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${p.down}%</div>
                     </div>
                 </div>
             </div>
@@ -28526,23 +28580,23 @@ async function openAiPredictionModal(sym) {
             <!-- Layer 5: Dynamic Volatility Range & Targets Card -->
             <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                    <span style="font-size:0.75rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;">Layer 5: Expected Price Range (${data.horizon || '5–8 Days'})</span>
-                    <span style="font-size:0.72rem;color:#38bdf8;font-family:var(--font-mono);">Range Width: ±${pl.range_width_pct || '--'}%</span>
+                    <span style="font-size:0.75rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;">Layer 5: Expected Price Range (${_escHtml(horizonText)})</span>
+                    <span style="font-size:0.72rem;color:#38bdf8;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">Range Width: ±${pl.range_width_pct || '--'}%</span>
                 </div>
 
                 <!-- Price Range Bracket Visual -->
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;background:rgba(0,0,0,0.3);padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);margin-bottom:10px;">
                     <div>
                         <div style="font-size:0.68rem;color:#ef4444;text-transform:uppercase;">Lower Range (Floor)</div>
-                        <div style="font-size:1.1rem;font-weight:800;color:#fca5a5;font-family:var(--font-mono);">₹${Number(pl.lower_range || 0).toFixed(2)}</div>
+                        <div style="font-size:1.1rem;font-weight:800;color:#fca5a5;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">₹${Number(pl.lower_range || 0).toFixed(2)}</div>
                     </div>
                     <div style="text-align:center;">
                         <div style="font-size:0.68rem;color:#94a3b8;text-transform:uppercase;">Ref Mark (LTP)</div>
-                        <div style="font-size:1.1rem;font-weight:800;color:#f8fafc;font-family:var(--font-mono);">₹${Number(pl.reference_price || 0).toFixed(2)}</div>
+                        <div style="font-size:1.1rem;font-weight:800;color:#f8fafc;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">₹${Number(pl.reference_price || 0).toFixed(2)}</div>
                     </div>
                     <div style="text-align:right;">
                         <div style="font-size:0.68rem;color:#10b981;text-transform:uppercase;">Upper Range (Cap)</div>
-                        <div style="font-size:1.1rem;font-weight:800;color:#86efac;font-family:var(--font-mono);">₹${Number(pl.upper_range || 0).toFixed(2)}</div>
+                        <div style="font-size:1.1rem;font-weight:800;color:#86efac;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">₹${Number(pl.upper_range || 0).toFixed(2)}</div>
                     </div>
                 </div>
 
@@ -28550,57 +28604,63 @@ async function openAiPredictionModal(sym) {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:0.75rem;">
                     <div style="background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.18);padding:8px;border-radius:6px;">
                         <div style="color:var(--text-muted);font-size:0.68rem;">Expected Target</div>
-                        <div style="font-size:0.95rem;font-weight:700;color:#34d399;font-family:var(--font-mono);">₹${Number(pl.expected_target || 0).toFixed(2)}</div>
+                        <div style="font-size:0.95rem;font-weight:700;color:#34d399;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">₹${Number(pl.expected_target || 0).toFixed(2)}</div>
                     </div>
                     <div style="background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.18);padding:8px;border-radius:6px;">
                         <div style="color:var(--text-muted);font-size:0.68rem;">Invalidation / Stop Loss</div>
-                        <div style="font-size:0.95rem;font-weight:700;color:#f87171;font-family:var(--font-mono);">${pl.stop_loss ? '₹' + Number(pl.stop_loss).toFixed(2) : '—'}</div>
+                        <div style="font-size:0.95rem;font-weight:700;color:#f87171;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${pl.stop_loss ? '₹' + Number(pl.stop_loss).toFixed(2) : '—'}</div>
                     </div>
                     <div style="background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.18);padding:8px;border-radius:6px;">
                         <div style="color:var(--text-muted);font-size:0.68rem;">Risk : Reward Ratio</div>
-                        <div style="font-size:0.95rem;font-weight:700;color:#60a5fa;font-family:var(--font-mono);">${pl.risk_reward_ratio ? pl.risk_reward_ratio + 'R' : 'Range-Bound'}</div>
+                        <div style="font-size:0.95rem;font-weight:700;color:#60a5fa;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${pl.risk_reward_ratio ? pl.risk_reward_ratio + 'R' : 'Range-Bound'}</div>
                     </div>
                 </div>
             </div>
+
+            ${votesHtml}
 
             <!-- Layer 4: Market Intelligence & Indicators Strip -->
             <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:12px;">
                 <div style="font-size:0.75rem;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">Layer 4: Market Intelligence & Technical Confluence</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:0.72rem;">
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        📊 <b>NIFTY 20d RS:</b> <span style="color:${(mc.nifty_rs_20d || 0) >= 0 ? '#34d399' : '#f87171'};font-weight:700;">${(mc.nifty_rs_20d || 0) >= 0 ? '+' : ''}${mc.nifty_rs_20d || 0}%</span>
+                        📊 <b>NIFTY 20d RS:</b> <span style="color:${(mc.nifty_rs_20d || 0) >= 0 ? '#34d399' : '#f87171'};font-weight:700;font-family:var(--font-num,var(--font-mono));">${(mc.nifty_rs_20d || 0) >= 0 ? '+' : ''}${mc.nifty_rs_20d || 0}%</span>
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        ⚡ <b>India VIX:</b> <span style="color:#fbbf24;font-weight:700;">${mc.vix_level || '--'}</span> (${mc.vix_regime || 'NORMAL'})
+                        ⚡ <b>India VIX:</b> <span style="color:#fbbf24;font-weight:700;font-family:var(--font-num,var(--font-mono));">${mc.vix_level || '--'}</span> (${_escHtml(mc.vix_regime || 'NORMAL')})
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        🧭 <b>Supertrend:</b> <span style="color:${mc.supertrend_direction === 'BULLISH' ? '#34d399' : '#f87171'};font-weight:700;">${mc.supertrend_direction || '--'}</span> (₹${mc.supertrend_level || '--'})
+                        🧭 <b>Supertrend:</b> <span style="color:${mc.supertrend_direction === 'BULLISH' ? '#34d399' : '#f87171'};font-weight:700;">${_escHtml(mc.supertrend_direction || '--')}</span> (<span style="font-family:var(--font-num,var(--font-mono));">₹${mc.supertrend_level || '--'}</span>)
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        📈 <b>RSI (14):</b> ${ind.rsi_14 || '--'}
+                        📈 <b>RSI (14):</b> <span style="font-family:var(--font-num,var(--font-mono));">${ind.rsi_14 || '--'}</span>
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        🌊 <b>ATR (14):</b> ₹${ind.atr_14 || '--'}
+                        🌊 <b>ATR (14):</b> <span style="font-family:var(--font-num,var(--font-mono));">₹${ind.atr_14 || '--'}</span>
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        🎯 <b>Volume POC:</b> ₹${(mc.volume_profile && mc.volume_profile.poc) || '--'}
+                        🎯 <b>Volume POC:</b> <span style="font-family:var(--font-num,var(--font-mono));">₹${(mc.volume_profile && mc.volume_profile.poc) || '--'}</span>
                     </span>
                     <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
-                        🎯 <b>Brier Score:</b> <span style="color:#38bdf8;">${data.brier_score_historical || '0.184'}</span>
+                        🎯 <b>Brier Score:</b> <span style="color:var(--accent-brand,#38bdf8);font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${brierDisplay}</span>
+                    </span>
+                    <span style="background:rgba(255,255,255,0.05);padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08);">
+                        ✅ <b>Accuracy:</b> <span style="color:#34d399;font-family:var(--font-num,var(--font-mono));font-variant-numeric:tabular-nums;">${accDisplay}</span> (n=${sampleCount})
                     </span>
                 </div>
             </div>
 
             <!-- Layer 6: Deterministic Plain-Language Rationale -->
-            <div style="background:rgba(99,102,241,0.08);border-left:3px solid #818cf8;border-radius:6px;padding:10px 12px;font-size:0.75rem;color:#cbd5e1;line-height:1.45;">
-                <div style="font-weight:700;color:#a5b4fc;margin-bottom:3px;font-size:0.72rem;text-transform:uppercase;">Layer 6 Synthesis & Rationale:</div>
+            <div style="background:rgba(34,211,238,0.06);border-left:3px solid var(--accent-brand,#22d3ee);border-radius:6px;padding:10px 12px;font-size:0.75rem;color:#cbd5e1;line-height:1.45;">
+                <div style="font-weight:700;color:var(--accent-brand,#22d3ee);margin-bottom:3px;font-size:0.72rem;text-transform:uppercase;">Layer 6 Synthesis & Rationale:</div>
                 ${_escHtml(data.rationale || '')}
             </div>
 
             <!-- Timestamp & Validation Footer -->
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.68rem;color:#64748b;margin-top:2px;">
-                <span>As of: ${data.as_of || '--'}</span>
-                <span>Walk-Forward Embargo: 5 Bars (Zero Leakage)</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.68rem;color:#64748b;margin-top:2px;font-family:var(--font-num,var(--font-mono));">
+                <span>As of: ${_escHtml(data.as_of || '--')}</span>
+                <span>Walk-Forward Embargo: ${embargoBars} Bars (Zero Leakage · n=${sampleCount})</span>
+                <button onclick="openAiPredictionModal('${_escHtml(cleanSym)}', true)" style="background:rgba(34,211,238,0.12);border:1px solid rgba(34,211,238,0.35);color:var(--accent-brand,#22d3ee);padding:2px 8px;border-radius:4px;cursor:pointer;font-size:0.68rem;font-family:var(--font-sans,sans-serif);font-weight:600;" title="Bypass cache and run fresh prediction">🔄 Refresh</button>
             </div>
         `;
 

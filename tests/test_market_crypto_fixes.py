@@ -274,11 +274,14 @@ async def test_predictions_never_import_transformers_and_score_lexically(monkeyp
     assert nse_out["news"]["sentiment_score"] > 0.5
     assert nse_out["prediction"]["inputs"]["external_news_sentiment"] > 0.5
 
-    # 2. Crypto prediction
+    # 2. Crypto prediction (allowed via off-hours read-only crypto research)
     monkeypatch.setattr(
-        "agents.execution.market_control.is_crypto_forex_enabled",
+        "agents.execution.market_control.is_crypto_research_allowed",
         lambda: True,
     )
+    monkeypatch.setattr(crypto_mod, "_CRYPTO_PRED_CACHE", {})
+    monkeypatch.setattr(crypto_mod, "_CRYPTO_PREDICTION_HISTORY_LOADED", True)
+    monkeypatch.setattr(crypto_mod, "_save_crypto_prediction_history_sync", lambda _rows: None)
     monkeypatch.setattr(
         crypto_mod,
         "get_market_mood_api",
@@ -338,6 +341,41 @@ async def test_predictions_never_import_transformers_and_score_lexically(monkeyp
     crypto_out = await crypto_mod.get_crypto_prediction(timeframe="1h")
     assert crypto_out["real_data"] is True
     assert crypto_out["prediction"]["inputs"]["external_news_sentiment"] < -0.5
+    assert len(crypto_out.get("signals", [])) >= 1
+    for sig_row in crypto_out["signals"]:
+        assert sig_row["action"] in ("LONG", "SHORT", "HOLD")
+
+
+@pytest.mark.asyncio
+async def test_crypto_meme_warming_up_no_store_and_prediction_gate(monkeypatch):
+    """Cold /api/crypto/meme returns no-store headers; /api/crypto/prediction aligns with is_crypto_research_allowed."""
+    import api.routers.crypto as crypto_mod
+    from agents.execution import market_control
+
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_research_allowed", lambda: True)
+    monkeypatch.setattr(crypto_mod, "_meme_cache", {"payload": None, "timestamp": 0.0})
+    monkeypatch.setattr(crypto_mod, "_refresh_meme_signals_bg", AsyncMock())
+
+    resp = await crypto_mod.get_meme_coin_signals()
+    assert resp.status_code == 200
+    assert "no-store" in (resp.headers.get("cache-control") or "").lower()
+    body = json.loads(resp.body.decode("utf-8"))
+    assert body["status"] == "warming_up"
+    assert body["meme_coins"] == []
+
+    # When research window is inactive AND crypto_forex_enabled is False -> 403
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_research_allowed", lambda: False)
+    blocked = await crypto_mod.get_crypto_prediction(timeframe="1h")
+    assert blocked.status_code == 403
+
+    # /api/market-control/status exposes crypto_research_allowed
+    monkeypatch.setattr(market_control, "get_market_control_state", lambda: {"crypto_forex_enabled": False})
+    monkeypatch.setattr(market_control, "is_nse_activity_window_active", lambda: (False, "NSE_POST_MARKET"))
+    monkeypatch.setattr(market_control, "is_crypto_schedule_active", lambda: True)
+    monkeypatch.setattr(market_control, "check_active_crypto_forex_positions", lambda: [])
+    mc_status = market_control.get_market_control_status()
+    assert mc_status["crypto_forex_enabled"] is False
+    assert mc_status["crypto_research_allowed"] is True
 
 
 @pytest.mark.asyncio

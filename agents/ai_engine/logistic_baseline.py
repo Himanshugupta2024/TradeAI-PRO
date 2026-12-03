@@ -140,17 +140,26 @@ class LogisticBaselinePredictor:
     ) -> LogisticBaselinePredictor:
         """Fit scaler and logistic regression model on training data."""
         X = extract_logistic_features(df)
+        return self.fit_from_features(X, y, save=save)
+
+    def fit_from_features(
+        self,
+        X: pd.DataFrame,
+        y: pd.Series | np.ndarray,
+        save: bool = True,
+    ) -> LogisticBaselinePredictor:
+        """Fit scaler and logistic regression directly on pre-extracted per-symbol features."""
         if len(X) < 20:
             log.warning("[LogisticBaseline] Insufficient data to fit (%d rows)", len(X))
             return self
 
         self._scaler = StandardScaler()
-        X_scaled = self._scaler.fit_transform(X)
+        X_scaled = self._scaler.fit_transform(X[LOGISTIC_FEATURE_COLS].fillna(0.0))
 
         self._model = LogisticRegression(
-            C=1.0,
+            C=0.1,
             solver="lbfgs",
-            max_iter=200,
+            max_iter=300,
             random_state=42,
         )
         self._model.fit(X_scaled, y)

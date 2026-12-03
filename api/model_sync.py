@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -29,6 +30,9 @@ from typing import Any, Optional
 from config.logger import get_logger
 
 log = get_logger(__name__)
+
+_SYNC_LOCK = threading.Lock()
+_MAX_BACKUP_DIRS = 2
 
 BUNDLE_KEY = "model_bundle:v1"
 MARKER_NAME = ".model_bundle.json"
@@ -143,6 +147,20 @@ def validate_bundle(bundle: Any, *, force: bool = False) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _prune_old_backups(out_dir: Path, keep: int = _MAX_BACKUP_DIRS) -> None:
+    backups = sorted(
+        (p for p in out_dir.glob("backup-*") if p.is_dir()),
+        key=lambda p: p.name,
+    )
+    if len(backups) <= keep:
+        return
+    for old_dir in backups[:-keep]:
+        try:
+            shutil.rmtree(old_dir, ignore_errors=True)
+        except Exception as exc:  # pragma: no cover
+            log.debug("[model-sync] failed pruning backup %s: %s", old_dir, exc)
+
+
 def apply_bundle(bundle: dict[str, Any], *, target_dir: Optional[Path] = None) -> dict[str, Any]:
     """Verify every file, back up the current models, then write atomically."""
     ok, reason = validate_bundle(bundle, force=True)
@@ -153,13 +171,24 @@ def apply_bundle(bundle: dict[str, Any], *, target_dir: Optional[Path] = None) -
     out_dir.mkdir(parents=True, exist_ok=True)
 
     decoded: dict[str, bytes] = {}
+    total_decoded = 0
     for name, entry in bundle["files"].items():
-        payload = _decode(entry["data"])
+        try:
+            payload = _decode(entry["data"])
+        except Exception as exc:
+            return {"ok": False, "error": f"{name}: decode failed ({exc})"}
+
+        if len(payload) > MAX_FILE_BYTES:
+            return {"ok": False, "error": f"{name}: decoded size {len(payload)} exceeds {MAX_FILE_BYTES}"}
+        total_decoded += len(payload)
+        if total_decoded > MAX_TOTAL_BYTES:
+            return {"ok": False, "error": f"decoded bundle exceeds {MAX_TOTAL_BYTES}"}
+
         if len(payload) != int(entry["size"]) or _sha256(payload) != entry["sha256"]:
             return {"ok": False, "error": f"{name}: integrity check failed"}
         decoded[name] = payload
 
-    backup_dir = out_dir / f"backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    backup_dir = out_dir / f"backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}"
     existing = [n for n in decoded if (out_dir / n).exists()]
     if existing:
         backup_dir.mkdir(parents=True, exist_ok=True)
@@ -186,7 +215,12 @@ def apply_bundle(bundle: dict[str, Any], *, target_dir: Optional[Path] = None) -
         "applied_at": datetime.now(timezone.utc).isoformat(),
         "backup_dir": str(backup_dir) if existing else None,
     }
-    (out_dir / MARKER_NAME).write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    marker_tmp = out_dir / f".{MARKER_NAME}.tmp"
+    marker_tmp.write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    os.replace(marker_tmp, out_dir / MARKER_NAME)
+
+    _prune_old_backups(out_dir, keep=_MAX_BACKUP_DIRS)
+
     log.info("[model-sync] applied bundle %s (%d files)", marker["version"], len(written))
     return {"ok": True, **marker}
 
@@ -272,28 +306,29 @@ def publish_models_dir(
 
 
 def sync_from_db(*, target_dir: Optional[Path] = None, force: bool = False) -> dict[str, Any]:
-    """Apply the newest published bundle, if it passes the gates."""
-    try:
-        bundle = read_bundle_from_db()
-    except Exception as exc:
-        return {"ok": False, "error": f"could not read bundle: {exc}"}
-    if not bundle:
-        return {"ok": False, "error": "no bundle published", "applied": False}
+    """Apply the newest published bundle, if it passes the gates (thread-safe)."""
+    with _SYNC_LOCK:
+        try:
+            bundle = read_bundle_from_db()
+        except Exception as exc:
+            return {"ok": False, "error": f"could not read bundle: {exc}"}
+        if not bundle:
+            return {"ok": False, "error": "no bundle published", "applied": False}
 
-    ok, reason = validate_bundle(bundle, force=force)
-    if not ok:
-        return {"ok": False, "error": reason, "applied": False}
+        ok, reason = validate_bundle(bundle, force=force)
+        if not ok:
+            return {"ok": False, "error": reason, "applied": False}
 
-    status = current_status(target_dir)
-    current_version = (status.get("bundle") or {}).get("version")
-    if current_version and str(bundle.get("version")) <= str(current_version) and not force:
-        return {
-            "ok": True,
-            "applied": False,
-            "reason": f"already at {current_version}",
-            "version": current_version,
-        }
+        status = current_status(target_dir)
+        current_version = (status.get("bundle") or {}).get("version")
+        if current_version and str(bundle.get("version")) <= str(current_version) and not force:
+            return {
+                "ok": True,
+                "applied": False,
+                "reason": f"already at {current_version}",
+                "version": current_version,
+            }
 
-    result = apply_bundle(bundle, target_dir=target_dir)
-    result["applied"] = bool(result.get("ok"))
-    return result
+        result = apply_bundle(bundle, target_dir=target_dir)
+        result["applied"] = bool(result.get("ok"))
+        return result

@@ -48,14 +48,60 @@ class ProbabilityCalibrator:
         return self._is_fitted
 
     def _load_if_available(self) -> None:
-        if os.path.exists(self.model_path):
+        if self.model_path and os.path.exists(self.model_path):
             try:
                 with open(self.model_path, "rb") as f:
                     self._calibrator = pickle.load(f)
-                    self._is_fitted = True
+                    self._is_fitted = self._calibrator is not None
                     log.info("[Calibrator] Loaded calibrator from %s", self.model_path)
             except Exception as exc:
                 log.warning("[Calibrator] Failed to load %s: %s", self.model_path, exc)
+
+    def is_degenerate(self) -> bool:
+        """
+        Return True if the calibrator is unfitted, has zero Platt slope / flat isotonic
+        thresholds, or produces near-constant output across varied inputs.
+        """
+        if not self._is_fitted or self._calibrator is None:
+            return True
+
+        cc_list = getattr(self._calibrator, "calibrated_classifiers_", None)
+        if not cc_list:
+            return True
+
+        for cc in cc_list:
+            cals = getattr(cc, "calibrators", None) or []
+            if not cals:
+                return True
+            for cal in cals:
+                if hasattr(cal, "a_"):
+                    a_val = float(cal.a_)
+                    b_val = float(getattr(cal, "b_", 0.0))
+                    if not (np.isfinite(a_val) and np.isfinite(b_val)) or abs(a_val) < 1e-6:
+                        return True
+                elif hasattr(cal, "y_thresholds_"):
+                    y_th = np.asarray(cal.y_thresholds_, dtype=np.float64)
+                    if y_th.size < 2 or not np.all(np.isfinite(y_th)) or float(np.ptp(y_th)) < 1e-4:
+                        return True
+
+        n_feat = getattr(self._calibrator, "n_features_in_", None)
+        if n_feat is not None and int(n_feat) > 0:
+            try:
+                rng = np.random.RandomState(0)
+                X_probe = rng.uniform(0.05, 0.95, size=(12, int(n_feat)))
+                feat_names = getattr(self._calibrator, "feature_names_in_", None)
+                probe_in: Any = (
+                    pd.DataFrame(X_probe, columns=list(feat_names))
+                    if feat_names is not None
+                    else X_probe
+                )
+                probs = np.asarray(self._calibrator.predict_proba(probe_in)[:, 1], dtype=np.float64)
+                if not np.all(np.isfinite(probs)) or float(np.var(probs)) < 1e-6:
+                    return True
+            except Exception:
+                return True
+
+        return False
 
     def fit_calibration(
         self,
@@ -63,22 +109,34 @@ class ProbabilityCalibrator:
         X_calib: pd.DataFrame | np.ndarray,
         y_calib: pd.Series | np.ndarray,
         save: bool = True,
+        method: str = "sigmoid",
     ) -> ProbabilityCalibrator:
         """
         Calibrate probabilities on an independent chronological holdout slice.
         Wraps base_estimator with FrozenEstimator to prevent refitting base model weights.
         """
+        if method not in ("sigmoid", "isotonic"):
+            raise ValueError(f"Unsupported calibration method: {method!r}")
         if len(X_calib) < 20:
             log.warning("[Calibrator] Insufficient data for calibration (%d rows)", len(X_calib))
             return self
 
-        # Wrap in FrozenEstimator as mandated by scikit-learn 1.6+
+        y_arr = np.asarray(y_calib, dtype=int)
+        if len(np.unique(y_arr)) < 2:
+            log.warning("[Calibrator] Single class in calibration slice — skipping")
+            return self
+
+        # Wrap in FrozenEstimator as mandated by scikit-learn 1.6+ (ensemble=False fits single global curve on OOS holdout)
         frozen = FrozenEstimator(base_estimator)
-        self._calibrator = CalibratedClassifierCV(frozen, method="sigmoid")
-        self._calibrator.fit(X_calib, y_calib)
+        self._calibrator = CalibratedClassifierCV(frozen, method=method, ensemble=False)
+        self._calibrator.fit(X_calib, y_arr)
         self._is_fitted = True
 
-        if save:
+        if self.is_degenerate():
+            log.warning("[Calibrator] Fitted calibrator collapsed (degenerate slope/output)")
+            return self
+
+        if save and self.model_path:
             try:
                 Path(self.model_path).parent.mkdir(parents=True, exist_ok=True)
                 with open(self.model_path, "wb") as f:
@@ -91,17 +149,35 @@ class ProbabilityCalibrator:
 
     def calibrate(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
         """
-        Calibrate probabilities for input feature matrix.
-        Returns calibrated win probability array (0.0 to 1.0).
+        Calibrate P(UP) probabilities for input feature matrix.
+        Returns calibrated probability array in [0.0, 1.0].
         """
-        if self._is_fitted and self._calibrator is not None:
+        if not self.is_degenerate() and self._calibrator is not None:
             try:
-                probs = self._calibrator.predict_proba(X)[:, 1]
-                return probs
+                probs = np.asarray(self._calibrator.predict_proba(X)[:, 1], dtype=np.float64)
+                return np.clip(probs, 0.0, 1.0)
             except Exception as exc:
                 log.debug("[Calibrator] Calibration inference failed: %s", exc)
 
-        # Fallback: sigmoid transformation centered at 0.50
+        return np.full(len(X), 0.50)
+
+    def calibrate_directional(
+        self,
+        X: pd.DataFrame | np.ndarray,
+        direction: str = "UP",
+    ) -> np.ndarray:
+        """
+        Return directional win probability aligned to the signal direction:
+          - UP / LONG / BULLISH -> P(UP)
+          - DOWN / SHORT / BEARISH -> 1 - P(UP)
+          - Otherwise -> 0.50
+        """
+        p_up = self.calibrate(X)
+        d = (direction or "NEUTRAL").strip().upper()
+        if d in ("UP", "LONG", "BULLISH"):
+            return p_up
+        if d in ("DOWN", "SHORT", "BEARISH"):
+            return 1.0 - p_up
         return np.full(len(X), 0.50)
 
     def evaluate_quality(
@@ -112,9 +188,11 @@ class ProbabilityCalibrator:
         """
         Compute calibration quality metrics: Brier score, log loss, and ECE.
         """
+        y_arr = np.asarray(y_test, dtype=float)
         probs = self.calibrate(X_test)
-        brier = float(brier_score_loss(y_test, probs))
-        ll = float(log_loss(y_test, probs))
+        brier = float(brier_score_loss(y_arr, probs))
+        probs_clipped = np.clip(probs, 1e-7, 1.0 - 1e-7)
+        ll = float(log_loss(y_arr, probs_clipped, labels=[0, 1]))
 
         # Expected Calibration Error (ECE) over 5 bins
         bins = np.linspace(0.0, 1.0, 6)
@@ -126,7 +204,7 @@ class ProbabilityCalibrator:
             mask = bin_indices == b
             if np.any(mask):
                 bin_prob = float(np.mean(probs[mask]))
-                bin_true = float(np.mean(y_test[mask]))
+                bin_true = float(np.mean(y_arr[mask]))
                 ece += (np.sum(mask) / n) * abs(bin_prob - bin_true)
 
         return {

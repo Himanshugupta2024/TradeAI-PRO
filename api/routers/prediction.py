@@ -15,7 +15,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -32,12 +32,37 @@ class BatchPredictionRequest(BaseModel):
 async def get_prediction_engine_status() -> Dict[str, Any]:
     """Get status and layer availability for the 6-layer prediction engine."""
     from config import settings
+    import api.ml_client as ml_client
+    import httpx
+
+    sidecar_url = (os.getenv("ML_SIDECAR_URL") or getattr(ml_client, "ML_SIDECAR_URL", "") or "").rstrip("/")
+    sidecar_reachable = False
+    sidecar_models_ready = False
+    if sidecar_url:
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                h_resp = await client.get(f"{sidecar_url}/health")
+                if h_resp.status_code == 200:
+                    h_data = h_resp.json()
+                    sidecar_reachable = isinstance(h_data, dict) and h_data.get("status") in ("ok", "healthy", "alive")
+                    sidecar_models_ready = bool(h_data.get("models_ready", False)) if isinstance(h_data, dict) else False
+        except Exception as exc:
+            logger.debug("[PredictionStatus] Box B sidecar health probe failed: %s", exc)
+            sidecar_reachable = False
+
     return {
         "engine": "TradeAI PRO 6-Layer Advanced Prediction Engine",
         "version": "1.0.0",
         "status": "ONLINE",
         "horizon": "2-5 Trading Days (Swing)",
         "lightweight_api_mode": bool(getattr(settings, "LIGHTWEIGHT_API_MODE", True)),
+        "sidecar_reachable": sidecar_reachable,
+        "sidecar_active": sidecar_reachable,
+        "ml_sidecar": {
+            "configured": bool(sidecar_url),
+            "reachable": sidecar_reachable,
+            "models_ready": sidecar_models_ready,
+        },
         "layers": {
             "L1_market_data": "ACTIVE (Yahoo daily + ^NSEI + ^INDIAVIX, 15m delay tracking)",
             "L2_technical_analysis": "ACTIVE (EMA, VWAP, RSI, MACD, ATR, Supertrend, ADX, Volume Profile, Pivots)",
@@ -55,18 +80,35 @@ async def get_walk_forward_metrics(
 ) -> Dict[str, Any]:
     """
     Run walk-forward validation with zero-leakage embargo gap on historical data.
-    Returns Multi-class Brier score, directional accuracy, profit factor, and max drawdown.
+    In LIGHTWEIGHT_API_MODE=true, returns persisted OOS summary (or structured `unavailable`, never 409).
     """
-    is_lightweight = os.getenv("LIGHTWEIGHT_API_MODE", "false").strip().lower() in (
-        "1", "true", "yes", "on"
-    )
-    if is_lightweight:
-        raise HTTPException(
-            status_code=409,
-            detail="Walk-forward validation backtest is disabled in LIGHTWEIGHT_API_MODE to protect the 512MB RAM budget.",
-        )
+    from config import settings
+    from agents.ai_engine.backtest_validator import load_validation_summary, run_walk_forward_backtest
 
     clean_sym = symbol.strip().upper().replace(".NS", "")
+    env_lw = os.getenv("LIGHTWEIGHT_API_MODE", "").strip().lower()
+    if env_lw:
+        is_lightweight = env_lw in ("1", "true", "yes", "on")
+    else:
+        is_lightweight = bool(getattr(settings, "LIGHTWEIGHT_API_MODE", False))
+
+    if is_lightweight:
+        persisted = load_validation_summary(clean_sym)
+        if isinstance(persisted, dict) and persisted.get("status") in ("VALIDATED", "PERSISTED"):
+            out = dict(persisted)
+            out["symbol"] = clean_sym
+            out["lightweight_mode"] = True
+            return out
+        return {
+            "symbol": clean_sym,
+            "status": "unavailable",
+            "brier_score": None,
+            "directional_accuracy": None,
+            "sample_count": 0,
+            "embargo_bars": 5,
+            "lightweight_mode": True,
+        }
+
     from data.providers.yahoo import YahooProvider
 
     provider = YahooProvider(timeout=10.0)
@@ -80,11 +122,26 @@ async def get_walk_forward_metrics(
             "message": "At least 120 daily bars required for walk-forward validation.",
         }
 
-    from agents.ai_engine.backtest_validator import run_walk_forward_backtest
-
-    metrics = await asyncio.to_thread(
-        run_walk_forward_backtest, df, n_splits=4, embargo_bars=5, forward_bars=3
-    )
+    import inspect
+    bt_sig = inspect.signature(run_walk_forward_backtest)
+    if "persist_summary" in bt_sig.parameters:
+        metrics = await asyncio.to_thread(
+            run_walk_forward_backtest,
+            df,
+            n_splits=4,
+            embargo_bars=5,
+            forward_bars=3,
+            persist_summary=True,
+            symbol=clean_sym,
+        )
+    else:
+        metrics = await asyncio.to_thread(
+            run_walk_forward_backtest,
+            df,
+            n_splits=4,
+            embargo_bars=5,
+            forward_bars=3,
+        )
     metrics["symbol"] = clean_sym
     return metrics
 
@@ -92,6 +149,7 @@ async def get_walk_forward_metrics(
 @router.get("/{symbol}")
 async def get_single_stock_prediction(
     symbol: str,
+    response: Response,
     force: bool = Query(False, description="Force refresh bypass cache"),
 ) -> Dict[str, Any]:
     """
@@ -110,6 +168,12 @@ async def get_single_stock_prediction(
     res = await predict_stock_price(clean_sym, force_refresh=force)
     if "source" not in res and res.get("status") == "PREDICTION_ACTIVE":
         res["source"] = "LOCAL_HEURISTIC"
+    if (
+        res.get("status") in ("INSUFFICIENT_DATA", "ERROR", "INVALID_SYMBOL")
+        or bool(res.get("degraded"))
+        or bool(res.get("is_vetoed"))
+    ):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return res
 
 
