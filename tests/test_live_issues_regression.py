@@ -109,3 +109,33 @@ def test_edge_top_setups_sets_no_store_when_empty(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["count"] == 0
     assert "no-store" in (resp.headers.get("cache-control") or "").lower()
+
+
+def test_edge_score_engine_drops_nan_closes_and_never_emits_nan_rationale(monkeypatch):
+    import pandas as pd
+    import pytest
+    from agents.macro.edge_score_engine import EdgeScoreEngine
+
+    engine = EdgeScoreEngine()
+    engine._nifty_cache = None
+
+    nan_hist = pd.DataFrame({"Close": [25000.0, float("nan"), 25100.0]})
+
+    class _FakeTicker:
+        def __init__(self, sym):
+            self.sym = sym
+
+        def history(self, *a, **kw):
+            return nan_hist
+
+    monkeypatch.setattr("agents.macro.edge_score_engine.yf.Ticker", lambda sym: _FakeTicker(sym))
+    nifty_ret, nifty_last = engine._get_nifty_benchmark()
+    assert nifty_ret == pytest.approx(((25100.0 - 25000.0) / 25000.0) * 100.0)
+    assert nifty_last == 25100.0
+
+    # Pure NaN series must return (None, None) cleanly rather than polluting rationale with +nan%
+    only_nan = pd.DataFrame({"Close": [float("nan"), float("nan")]})
+    monkeypatch.setattr("agents.macro.edge_score_engine.yf.Ticker", lambda sym: type("T", (), {"history": lambda *a, **kw: only_nan})())
+    score, spread = engine._get_relative_strength_score("RELIANCE")
+    assert score is None
+    assert spread is None

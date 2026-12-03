@@ -26,6 +26,7 @@ FNO_CACHE_TTL_SEC = 30.0
 # In-memory TTL cache: symbol -> (timestamp, data_dict)
 _FNO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _UNDERLYINGS_CACHE: Dict[str, Any] = {"ts": 0.0, "items": []}
+_SNAPSHOT_STORE_CACHE: Dict[str, Any] = {"ts": 0.0, "store": None}
 _PERSIST_THROTTLE: Dict[str, float] = {}
 _async_client: Optional[httpx.AsyncClient] = None
 _sync_client: Optional[httpx.Client] = None
@@ -48,18 +49,18 @@ def _get_sync_client(timeout: float) -> httpx.Client:
 
 # Fallback spot price anchors for major index & stock underlyings when spot is unprovided
 _DEFAULT_SPOT_ANCHORS: Dict[str, float] = {
-    "NIFTY 50": 25885.0,
-    "NIFTY BANK": 53000.0,
-    "RELIANCE": 1396.0,
-    "TCS": 2640.0,
-    "INFY": 1183.0,
-    "HDFCBANK": 862.0,
-    "ICICIBANK": 1290.0,
-    "SBIN": 840.0,
+    "NIFTY 50": 25670.0,
+    "NIFTY BANK": 63786.0,
+    "RELIANCE": 1382.0,
+    "TCS": 2500.0,
+    "INFY": 1520.0,
+    "HDFCBANK": 1740.0,
+    "ICICIBANK": 1637.0,
+    "SBIN": 1116.0,
     "BHARTIARTL": 1620.0,
     "ITC": 480.0,
     "KOTAKBANK": 1760.0,
-    "LT": 3600.0,
+    "LT": 4130.0,
 }
 
 
@@ -84,7 +85,9 @@ def _build_atr_fallback(symbol: str, spot: float, atr: float) -> Dict[str, Any]:
     """Graceful fallback when Box C derivatives feed is unavailable."""
     sym_clean = symbol.strip().upper().replace(".NS", "")
     clean_spot = float(spot) if spot > 0 else _DEFAULT_SPOT_ANCHORS.get(sym_clean, 100.0)
-    clean_atr = float(atr) if atr > 0 else (clean_spot * 0.015)
+    raw_atr = float(atr) if atr and atr > 0 else 0.0
+    # Guard against 5-min intraday bar ATR (<0.5% of spot) collapsing annualized IV to ~2%.
+    clean_atr = raw_atr if raw_atr >= (clean_spot * 0.005) else (clean_spot * 0.015)
     move_1d = round((clean_atr / clean_spot) * 100.0, 2)
     move_5d = round(move_1d * math.sqrt(5.0), 2)
     step = _STRIKE_STEPS.get(sym_clean, 10.0)
@@ -137,6 +140,7 @@ def _persist_fno_snapshot_sync(sym: str, data: Dict[str, Any]) -> None:
             if oldest_key != sym:
                 store.pop(oldest_key, None)
         set_runtime_state(_FNO_SNAPSHOT_STATE_KEY, store)
+        _SNAPSHOT_STORE_CACHE["ts"] = 0.0
     except Exception as exc:
         logger.debug("[FNOClient] Persist snapshot skipped for %s: %s", sym, exc)
 
@@ -144,8 +148,13 @@ def _persist_fno_snapshot_sync(sym: str, data: Dict[str, Any]) -> None:
 def _load_cached_fno_snapshot_sync(sym: str, spot: float, atr: float) -> Optional[Dict[str, Any]]:
     """Return last persisted real Box C F&O snapshot when Box C is sleeping or off-hours."""
     try:
-        from db.runtime_state import get_runtime_state
-        store = get_runtime_state(_FNO_SNAPSHOT_STATE_KEY)
+        now = time.monotonic()
+        store = _SNAPSHOT_STORE_CACHE.get("store")
+        if store is None or (now - float(_SNAPSHOT_STORE_CACHE.get("ts", 0.0))) >= 5.0:
+            from db.runtime_state import get_runtime_state
+            store = get_runtime_state(_FNO_SNAPSHOT_STATE_KEY)
+            _SNAPSHOT_STORE_CACHE["ts"] = now
+            _SNAPSHOT_STORE_CACHE["store"] = store if isinstance(store, dict) else {}
         if not isinstance(store, dict):
             return None
         cached = store.get(sym)
@@ -177,18 +186,20 @@ def _apply_atr_fallback_if_unbacked(
             data.clear()
             data.update(cached)
             return data
-        fb = _build_atr_fallback(sym, spot, atr)
+        effective_spot = float(spot) if spot > 0 else float(data.get("spot_price") or 0.0)
+        fb = _build_atr_fallback(sym, effective_spot, atr)
         data.update({
+            "spot_price": fb["spot_price"],
             "ce_wall": fb["ce_wall"],
             "pe_wall": fb["pe_wall"],
             "atm_strike": fb["atm_strike"],
             "straddle_price": fb["straddle_price"],
             "straddle_iv": fb["straddle_iv"],
             "max_pain": fb["max_pain"],
-            "pcr_oi": data.get("pcr_oi") or fb["pcr_oi"],
-            "pcr_volume": data.get("pcr_volume") or fb["pcr_volume"],
-            "implied_move_1d_pct": data.get("implied_move_1d_pct") or fb["implied_move_1d_pct"],
-            "implied_move_5d_pct": data.get("implied_move_5d_pct") or fb["implied_move_5d_pct"],
+            "pcr_oi": fb["pcr_oi"],
+            "pcr_volume": fb["pcr_volume"],
+            "implied_move_1d_pct": fb["implied_move_1d_pct"],
+            "implied_move_5d_pct": fb["implied_move_5d_pct"],
             "envelope_source": "ATR_FALLBACK",
         })
     return data

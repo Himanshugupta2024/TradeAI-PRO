@@ -366,3 +366,25 @@ def test_fno_null_walls_never_claim_box_c_model(monkeypatch):
     with patch("api.fno_client._get_async_client", return_value=mock_client):
         res = asyncio.run(fno_client.fetch_fno_analytics("TCS", spot=2640.0, atr=40.0))
         assert res["envelope_source"] == "ATR_FALLBACK"
+
+
+def test_fno_fallback_guards_5m_atr_and_resolves_banknifty_alias(monkeypatch):
+    """Sub-daily 5m ATR (<0.5% of spot) must not collapse Black-76 IV, and BANKNIFTY maps to NIFTY BANK."""
+    from api.fno_client import _build_atr_fallback
+    import api.routers.market as market_router
+
+    fb = _build_atr_fallback("RELIANCE", spot=1336.4, atr=2.14)
+    assert fb["implied_move_1d_pct"] >= 1.0
+    assert fb["straddle_iv"] >= 0.15
+
+    monkeypatch.setattr(
+        "db.runtime_state.get_runtime_state",
+        lambda k, default=None: {"prices": {"BANKNIFTY": {"close": 63786.0, "atr": 120.0}, "RELIANCE": {"close": 1382.6, "atr": 2.14}}}
+        if k == "latest_market_snapshot"
+        else default,
+    )
+    monkeypatch.setattr(market_router, "_get_major_indices_sync", lambda: {"nifty": (25670.0, 0.0), "banknifty": (63786.0, 0.0)})
+    spots = market_router._resolve_fno_spots_sync(["NIFTY 50", "NIFTY BANK", "RELIANCE"])
+    assert spots["NIFTY 50"][0] == 25670.0
+    assert spots["NIFTY BANK"][0] == 63786.0
+    assert spots["RELIANCE"][0] == 1382.6

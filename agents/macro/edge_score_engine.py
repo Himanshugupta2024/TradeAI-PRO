@@ -15,6 +15,7 @@ Factor Breakdown by Asset Class:
 
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -218,14 +219,15 @@ class EdgeScoreEngine:
         # 2. Sector Relative Strength [-100, +100]
         rs_val, rs_spread = self._get_relative_strength_score(symbol)
         sec_name = _get_sector(symbol.replace(".NS", "").upper())
+        rs_has_spread = rs_spread is not None and math.isfinite(rs_spread)
         f_sector = FactorReading(
             name="sector_rs",
             label="Sector Relative Strength",
-            value=rs_val,
-            status="LIVE" if rs_val is not None else "UNAVAILABLE",
+            value=rs_val if (rs_val is not None and math.isfinite(rs_val)) else None,
+            status="LIVE" if (rs_val is not None and math.isfinite(rs_val) and rs_has_spread) else "UNAVAILABLE",
             weight=0.25,
             effective_weight=0.25,
-            detail=f"{sec_name} vs Nifty 50 spread: {rs_spread:+.2f}%" if rs_spread is not None else "RS benchmark pending",
+            detail=f"{sec_name} vs Nifty 50 spread: {rs_spread:+.2f}%" if rs_has_spread else "RS benchmark pending",
             source="NSE Benchmark (^NSEI)",
         )
 
@@ -307,7 +309,7 @@ class EdgeScoreEngine:
         rationale_parts = []
         if abs(mom_val) >= 15:
             rationale_parts.append(f"{'Bullish' if mom_val > 0 else 'Bearish'} momentum ({mom_val:+.1f})")
-        if rs_val is not None and abs(rs_val) >= 15:
+        if rs_val is not None and math.isfinite(rs_val) and rs_has_spread and abs(rs_val) >= 15:
             rationale_parts.append(f"{'Outperforming' if rs_val > 0 else 'Lagging'} benchmark by {rs_spread:+.1f}%")
         if abs(sent_val) >= 20:
             rationale_parts.append(f"{news_payload.get('sentiment')} news sentiment")
@@ -629,14 +631,19 @@ class EdgeScoreEngine:
 
         try:
             hist = yf.Ticker(ticker).history(period="5d", interval="1d")
-            if hist is None or len(hist) < 2:
+            if hist is None or "Close" not in hist:
                 return None, None
-            c_first = float(hist["Close"].iloc[0])
-            c_last = float(hist["Close"].iloc[-1])
+            closes = [float(v) for v in hist["Close"].dropna().tolist() if math.isfinite(float(v))]
+            if len(closes) < 2:
+                return None, None
+            c_first = closes[0]
+            c_last = closes[-1]
             if c_first <= 0:
                 return None, None
             stock_ret = ((c_last - c_first) / c_first) * 100.0
             rs_spread = stock_ret - nifty_ret
+            if not math.isfinite(rs_spread):
+                return None, None
             # Scale: +/-6.6% relative spread maps to +/-100
             score = max(-100.0, min(100.0, rs_spread * 15.0))
             return round(score, 1), round(rs_spread, 2)
@@ -652,12 +659,13 @@ class EdgeScoreEngine:
 
         try:
             hist = yf.Ticker("^NSEI").history(period="5d", interval="1d")
-            if hist is not None and len(hist) >= 2:
-                c_first = float(hist["Close"].iloc[0])
-                c_last = float(hist["Close"].iloc[-1])
-                ret = ((c_last - c_first) / c_first) * 100.0
-                self._nifty_cache = (now, ret, c_last)
-                return ret, c_last
+            if hist is not None and "Close" in hist:
+                closes = [float(v) for v in hist["Close"].dropna().tolist() if math.isfinite(float(v))]
+                if len(closes) >= 2 and closes[0] > 0:
+                    ret = ((closes[-1] - closes[0]) / closes[0]) * 100.0
+                    if math.isfinite(ret):
+                        self._nifty_cache = (now, ret, closes[-1])
+                        return ret, closes[-1]
         except Exception as exc:
             logger.debug("Failed to fetch Nifty benchmark: %s", exc)
         return None, None

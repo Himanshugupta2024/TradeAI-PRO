@@ -4188,6 +4188,52 @@ async def get_context_snapshot(symbol: str):
         return {"error": str(exc), "symbol": symbol}
 
 
+_FNO_INDEX_ALIASES: Dict[str, tuple[str, ...]] = {
+    "NIFTY 50": ("NIFTY 50", "NIFTY", "^NSEI"),
+    "NIFTY BANK": ("NIFTY BANK", "BANKNIFTY", "^NSEBANK", "BANK_NIFTY"),
+}
+
+
+def _resolve_fno_spots_sync(symbols: list[str]) -> Dict[str, Tuple[float, float]]:
+    """Resolve current spot and ATR for F&O underlyings, matching header index snapshots."""
+    spots_map: Dict[str, Tuple[float, float]] = {}
+    prices: Dict[str, Any] = {}
+    try:
+        from db.runtime_state import get_runtime_state
+        snap = get_runtime_state("latest_market_snapshot")
+        if snap and isinstance(snap, dict) and isinstance(snap.get("prices"), dict):
+            prices = snap["prices"]
+    except Exception:
+        prices = {}
+
+    needs_index_sync = any(
+        s in _FNO_INDEX_ALIASES for s in symbols
+    )
+    indices = _get_major_indices_sync() if needs_index_sync else {}
+
+    for raw_sym in symbols:
+        sym = raw_sym.strip().upper().replace(".NS", "")
+        candidates = _FNO_INDEX_ALIASES.get(sym, (sym, f"{sym}.NS"))
+        resolved_spot = 0.0
+        resolved_atr = 0.0
+        for cand in candidates:
+            entry = prices.get(cand)
+            if isinstance(entry, dict) and entry.get("close") is not None:
+                resolved_spot = float(entry.get("close") or 0.0)
+                resolved_atr = float(entry.get("atr") or 0.0)
+                if resolved_spot > 0:
+                    break
+
+        if sym == "NIFTY 50" and indices.get("nifty", (None,))[0]:
+            resolved_spot = float(indices["nifty"][0])
+        elif sym == "NIFTY BANK" and indices.get("banknifty", (None,))[0]:
+            resolved_spot = float(indices["banknifty"][0])
+
+        if resolved_spot > 0:
+            spots_map[sym] = (resolved_spot, resolved_atr)
+    return spots_map
+
+
 @router.get("/api/fno/symbol/{symbol}")
 async def get_fno_symbol_analytics(symbol: str, spot: float = 0.0, atr: float = 0.0):
     """Fetch F&O analytics for symbol with 30s TTL and graceful ATR fallback."""
@@ -4196,14 +4242,9 @@ async def get_fno_symbol_analytics(symbol: str, spot: float = 0.0, atr: float = 
     resolved_spot = spot
     resolved_atr = atr
     if resolved_spot <= 0:
-        try:
-            from db.runtime_state import get_runtime_state
-            snap = await asyncio.to_thread(get_runtime_state, "latest_market_snapshot")
-            if snap and isinstance(snap, dict) and "prices" in snap and sym in snap["prices"]:
-                resolved_spot = float(snap["prices"][sym].get("close", 0.0))
-                resolved_atr = float(snap["prices"][sym].get("atr", 0.0))
-        except Exception:
-            pass
+        spots_map = await asyncio.to_thread(_resolve_fno_spots_sync, [sym])
+        if sym in spots_map:
+            resolved_spot, resolved_atr = spots_map[sym]
     return await fetch_fno_analytics(sym, spot=resolved_spot, atr=resolved_atr)
 
 
@@ -4232,18 +4273,8 @@ async def get_fno_overview(
         symbols = all_u[:limit] if all_u else core_symbols
     else:
         symbols = core_symbols
-    
-    # Try resolving spots from latest snapshot & index sync
-    spots_map: Dict[str, Tuple[float, float]] = {}
-    try:
-        from db.runtime_state import get_runtime_state
-        snap = await asyncio.to_thread(get_runtime_state, "latest_market_snapshot")
-        if snap and isinstance(snap, dict) and "prices" in snap:
-            for s, p_data in snap["prices"].items():
-                if isinstance(p_data, dict):
-                    spots_map[s] = (float(p_data.get("close", 0.0)), float(p_data.get("atr", 0.0)))
-    except Exception:
-        pass
+
+    spots_map = await asyncio.to_thread(_resolve_fno_spots_sync, symbols)
 
     tasks = [
         fetch_fno_analytics(s, spot=spots_map.get(s, (0.0, 0.0))[0], atr=spots_map.get(s, (0.0, 0.0))[1])

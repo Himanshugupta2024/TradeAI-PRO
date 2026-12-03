@@ -28726,9 +28726,17 @@ async function loadFnoAnalyticsTab(symbolOverride = null) {
         refreshBtn._hasClickListener = true;
     }
 
-    // 1. Fetch F&O Overview (up to 24 indexed underlyings)
+    const cleanSym = (_fnoSelectedSymbol || "NIFTY 50").trim().toUpperCase();
+    // Instant paint from cached overview row if available while fresh requests run in parallel
+    if (_fnoOverviewCache && _fnoOverviewCache.data && _fnoOverviewCache.data[cleanSym]) {
+        renderFnoSymbolKPIs(_fnoOverviewCache.data[cleanSym]);
+    }
+
+    const overviewPromise = fetchSafeJSON(`${API}/api/fno/overview?universe=all&limit=24`, {}, 20000);
+    const detailPromise = loadFnoSymbolDetail(cleanSym);
+
     try {
-        const res = await fetchSafeJSON(`${API}/api/fno/overview?universe=all&limit=24`, {}, 15000);
+        const res = await overviewPromise;
         if (res && res.ok && res.data) {
             const data = res.data;
             _fnoOverviewCache = data;
@@ -28737,13 +28745,16 @@ async function loadFnoAnalyticsTab(symbolOverride = null) {
             if (asOfEl && data.as_of) {
                 asOfEl.textContent = `As of: ${new Date(data.as_of).toLocaleTimeString()} · ${data.count || 0} Underlyings`;
             }
+            // Populate KPI cards right away from overview row instead of waiting on a second round-trip
+            if (data.data && data.data[cleanSym]) {
+                renderFnoSymbolKPIs(data.data[cleanSym]);
+            }
         }
     } catch (err) {
         console.warn("[FNO] Overview fetch failed:", err);
     }
 
-    // 2. Fetch Selected Underlying Detail
-    await loadFnoSymbolDetail(_fnoSelectedSymbol);
+    await detailPromise;
 }
 
 async function loadFnoSymbolDetail(symbol) {
@@ -28755,7 +28766,7 @@ async function loadFnoSymbolDetail(symbol) {
     if (selectEl) selectEl.value = cleanSym;
 
     try {
-        const res = await fetchSafeJSON(`${API}/api/fno/symbol/${encodeURIComponent(cleanSym)}`, {}, 15000);
+        const res = await fetchSafeJSON(`${API}/api/fno/symbol/${encodeURIComponent(cleanSym)}`, {}, 20000);
         if (res && res.ok && res.data) {
             renderFnoSymbolKPIs(res.data);
         } else {
@@ -28773,12 +28784,30 @@ async function loadFnoSymbolDetail(symbol) {
 function renderFnoSymbolKPIs(d) {
     if (!d) return;
 
+    const isLive = d.envelope_source === "BOX_C_STREAM" || d.envelope_source === "SHOONYA_OPTIONS_CHAIN";
+    const isCached = d.envelope_source === "BOX_C_CACHED" || d.envelope_source === "BOX_C_STALE";
+    const isModel = d.envelope_source === "BOX_C_MODEL";
+
+    // Header telemetry pill (honest live OI vs fallback provenance)
+    const feedPill = document.getElementById("fnoFeedPill");
+    const feedDot = document.getElementById("fnoFeedDot");
+    const feedText = document.getElementById("fnoFeedStatusText");
+    if (feedPill && feedText) {
+        feedPill.classList.toggle("live", isLive);
+        if (feedDot) {
+            feedDot.classList.toggle("live", isLive);
+            feedDot.style.background = isLive ? "#10b981" : (isCached ? "#38bdf8" : "#f59e0b");
+        }
+        feedText.textContent = isLive
+            ? "Box C Derivatives: Live OI"
+            : (isCached
+                ? "Box C: Cached Last OI"
+                : "ATR Estimated · No Live OI Feed");
+    }
+
     // Source badge
     const srcBadge = document.getElementById("fnoEnvelopeSourceBadge");
     if (srcBadge) {
-        const isLive = d.envelope_source === "BOX_C_STREAM" || d.envelope_source === "SHOONYA_OPTIONS_CHAIN";
-        const isCached = d.envelope_source === "BOX_C_CACHED" || d.envelope_source === "BOX_C_STALE";
-        const isModel = d.envelope_source === "BOX_C_MODEL";
         const label = isLive
             ? "BOX_C_STREAM (Live Institutional)"
             : (isCached
