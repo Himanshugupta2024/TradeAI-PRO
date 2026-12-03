@@ -162,7 +162,7 @@ body::before {
     z-index: 1;
     max-width: 1400px;
     margin: 0 auto;
-    padding: 1.25rem 1.5rem 2rem;
+    padding: 1.25rem 1.5rem 4.5rem;
 }
 /* New layout: app-main replaces main-content */
 .app-main {

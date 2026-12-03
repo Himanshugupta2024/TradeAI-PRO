@@ -200,6 +200,15 @@ _data_quality_cache: dict[str, float] = {}
 
 # Feed heartbeat status for dashboard/API consumers.
 _last_feed_update: datetime = datetime.min
+
+
+def _utc_iso(dt: datetime | None = None) -> str:
+    """Serialize *dt* (or current UTC clock) as timezone-aware UTC ISO-8601."""
+    if dt is None:
+        return datetime.now(timezone.utc).isoformat()
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).isoformat()
+    return dt.astimezone(timezone.utc).isoformat()
 # Throttle SwingSpectrum SQLite outcome evaluation (yFinance budget).
 _last_swing_outcome_eval_monotonic: float = 0.0
 
@@ -769,7 +778,7 @@ async def _recompute_swing_cache(
         _swing_cache["total_found"] = len(raw_setups)
         _swing_cache["symbols_scanned"] = len(_daily_data_cache)
         _swing_cache["real_data"] = True  # Always mark real after a completed scan
-        _swing_cache["updated_at"] = datetime.now().isoformat()
+        _swing_cache["updated_at"] = _utc_iso()
         _swing_cache["market_context"] = ctx
         logger.info(
             "Swing cache updated: %d setups from %d symbols (trend=%s).",
@@ -808,14 +817,14 @@ async def _recompute_swing_cache(
         # Even on timeout, mark as real so UI stops showing "warming up"
         _swing_cache["real_data"] = True
         _swing_cache["symbols_scanned"] = len(_daily_data_cache)
-        _swing_cache["updated_at"] = datetime.now().isoformat()
+        _swing_cache["updated_at"] = _utc_iso()
         _swing_cache["market_context"] = _build_swing_market_context()
         return False
     except Exception as exc:
         logger.error("Swing scan failed: %s", exc, exc_info=True)
         _swing_cache["real_data"] = True  # Avoid permanent "warming up" on error
         _swing_cache["symbols_scanned"] = len(_daily_data_cache)
-        _swing_cache["updated_at"] = datetime.now().isoformat()
+        _swing_cache["updated_at"] = _utc_iso()
         return False
 
 
@@ -1420,7 +1429,7 @@ async def _initial_load():
         _loading_status["phase"] = "complete"
         _loading_status["loaded"] = len(_market_data)
         global _last_refresh
-        _last_refresh = datetime.now()
+        _last_refresh = datetime.now(timezone.utc)
         logger.info("Initial load complete. Tracking %d symbols.", len(_market_data))
 
     except Exception as e:
@@ -1880,7 +1889,7 @@ async def _fetch_nse_symbol(
             df = df.iloc[-300:].copy()
         _market_data[display_name] = df
         _signal_cache[display_name] = df
-        _last_feed_update = datetime.now()
+        _last_feed_update = datetime.now(timezone.utc)
 
         # Fire Telegram alert + journal for new LONG/SHORT signals (non-blocking)
         await asyncio.to_thread(_fire_telegram_signal, display_name, df)
@@ -1932,7 +1941,7 @@ async def _refresh_lightweight_state_inner() -> None:
             snap = await fetch_feed_snapshot(TOP_NSE_SYMBOLS)
             if isinstance(snap, dict) and isinstance(snap.get("quotes"), dict) and snap["quotes"]:
                 now_utc = datetime.now(timezone.utc)
-                _last_feed_update = datetime.now()
+                _last_feed_update = datetime.now(timezone.utc)
                 quotes = snap["quotes"]
                 if _persisted_signals_snapshot:
                     for sig in _persisted_signals_snapshot:
@@ -2000,7 +2009,7 @@ async def _refresh_market_data():
     Enforces a 60-second minimum interval guard to eliminate redundant polling loops.
     """
     global _refresh_task, _last_refresh
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     if _last_refresh != datetime.min and (now - _last_refresh).total_seconds() < 60.0:
         logger.debug("[SingleFlight] Min interval guard: %.1fs since last refresh (min 60s required)", (now - _last_refresh).total_seconds())
         return
@@ -2169,7 +2178,7 @@ async def _refresh_market_data_inner():
                     )
                     _market_data[symbol] = df
                     _signal_cache[symbol] = df
-                    _last_feed_update = datetime.now()
+                    _last_feed_update = datetime.now(timezone.utc)
 
                     await asyncio.to_thread(_fire_telegram_signal, symbol, df)
 
@@ -2455,7 +2464,7 @@ async def _refresh_market_data_inner():
         except Exception as persist_exc:
             logger.debug("Failed to persist data brain v3 context: %s", persist_exc)
 
-        _last_refresh = datetime.now()
+        _last_refresh = datetime.now(timezone.utc)
         refresh_tracker.set_meta("nse_loaded", len(TOP_NSE_SYMBOLS))
         refresh_tracker.set_meta("total_symbols", len(_market_data))
         refresh_tracker.finish()
@@ -3348,6 +3357,36 @@ def _compute_sectors_from_cache() -> list[dict]:
         except Exception:
             continue
 
+    # Fallback to _persisted_signals_snapshot / latest_market_snapshot when _market_data is sparse (e.g. LIGHTWEIGHT_API_MODE)
+    if len(sector_changes) < 2:
+        fallback_items: list[tuple[str, float]] = []
+        for s in (_persisted_signals_snapshot or []):
+            if isinstance(s, dict) and s.get("symbol") and s.get("change_pct") is not None:
+                try:
+                    fallback_items.append((str(s["symbol"]).upper().replace(".NS", ""), float(s["change_pct"])))
+                except (TypeError, ValueError):
+                    pass
+        if not fallback_items:
+            try:
+                from db.runtime_state import get_runtime_state
+                snap = get_runtime_state("latest_market_snapshot") or {}
+                for s_sym, s_data in (snap.get("prices") or {}).items():
+                    if isinstance(s_data, dict) and s_data.get("change_pct") is not None:
+                        try:
+                            fallback_items.append((str(s_sym).upper().replace(".NS", ""), float(s_data["change_pct"])))
+                        except (TypeError, ValueError):
+                            pass
+            except Exception:
+                pass
+        for sym_u, pct in fallback_items:
+            if sym_u.startswith(("NIFTY", "BANKNIFTY", "SENSEX")) or "/" in sym_u:
+                continue
+            sector = _get_sector_for_symbol(sym_u)
+            if sector != "Others" and abs(pct) <= 20.0 and sector not in sector_changes:
+                sector_changes.setdefault(sector, []).append(pct)
+            elif sector != "Others" and abs(pct) <= 20.0 and len(sector_changes[sector]) < 10:
+                sector_changes[sector].append(pct)
+
     sectors = []
     for name, changes in sector_changes.items():
         if not changes:
@@ -3380,13 +3419,13 @@ def _refresh_movers_cache() -> None:
     losers = _compute_gainers_losers_from_cache("losers")
     _movers_cache["gainers"] = gainers
     _movers_cache["losers"] = losers
-    _movers_cache["updated_at"] = datetime.now().isoformat()
+    _movers_cache["updated_at"] = datetime.now(timezone.utc).isoformat()
 
 
 def _compute_market_mood() -> dict:
     """Compute market mood score from breadth, signals, regimes, and sectors."""
-    gainers = _movers_cache.get("gainers") or []
-    losers = _movers_cache.get("losers") or []
+    gainers = list(_movers_cache.get("gainers") or [])
+    losers = list(_movers_cache.get("losers") or [])
     if not gainers and not losers:
         gainers = _compute_gainers_losers_from_cache("gainers")
         losers = _compute_gainers_losers_from_cache("losers")
@@ -3399,7 +3438,14 @@ def _compute_market_mood() -> dict:
     long_count = 0
     short_count = 0
     hold_count = 0
-    for symbol, item in list(_signal_cache.items()):
+    sig_items = list(_signal_cache.items())
+    if not sig_items and _persisted_signals_snapshot:
+        sig_items = [
+            (str(s.get("symbol", "")), s)
+            for s in _persisted_signals_snapshot
+            if isinstance(s, dict) and s.get("symbol")
+        ]
+    for symbol, item in sig_items:
         sig_label = "HOLD"
         try:
             if isinstance(item, pd.DataFrame) and not item.empty:
@@ -3444,42 +3490,52 @@ def _compute_market_mood() -> dict:
         if float(close_val) > float(dma20_val):
             breadth_above_20 += 1
 
-    # Durable snapshot fallback when in-memory _market_data is empty (e.g. LIGHTWEIGHT_API_MODE or off-hours)
+    # Durable snapshot fallback when in-memory _market_data is empty or partial (e.g. LIGHTWEIGHT_API_MODE or 1-stock warm-up)
     snap_market = None
-    if breadth_universe == 0 or total_movers == 0:
+    if breadth_universe < 10 or total_movers < 10:
         try:
             from db.runtime_state import get_runtime_state
             snap_market = get_runtime_state("latest_market_snapshot")
         except Exception:
             snap_market = None
 
-    if breadth_universe == 0 and snap_market and isinstance(snap_market, dict):
+    if breadth_universe < 10 and snap_market and isinstance(snap_market, dict):
         snap_prices = snap_market.get("prices") or {}
-        for s_sym, s_data in snap_prices.items():
-            if "/" in str(s_sym) or s_sym in index_symbols:
-                continue
-            if not isinstance(s_data, dict):
-                continue
-            breadth_universe += 1
-            rsi_val = float(s_data.get("rsi") or 50.0)
-            reg_val = str(s_data.get("regime") or "").upper()
-            if rsi_val >= 50.0 or reg_val == "TRENDING":
-                breadth_above_20 += 1
+        if len(snap_prices) > breadth_universe:
+            breadth_universe = 0
+            breadth_above_20 = 0
+            for s_sym, s_data in snap_prices.items():
+                if "/" in str(s_sym) or s_sym in index_symbols:
+                    continue
+                if not isinstance(s_data, dict):
+                    continue
+                breadth_universe += 1
+                rsi_val = float(s_data.get("rsi") or 50.0)
+                reg_val = str(s_data.get("regime") or "").upper()
+                if rsi_val >= 50.0 or reg_val == "TRENDING":
+                    breadth_above_20 += 1
 
-    if total_movers == 0 and snap_market and isinstance(snap_market, dict):
+    if total_movers < 10 and snap_market and isinstance(snap_market, dict):
         snap_prices = snap_market.get("prices") or {}
-        for s_sym, s_data in snap_prices.items():
-            if not isinstance(s_data, dict):
-                continue
-            rsi_val = float(s_data.get("rsi") or 50.0)
-            if rsi_val >= 50.0:
-                gainers.append(s_sym)
-            else:
-                losers.append(s_sym)
-        total_movers = len(gainers) + len(losers)
-        breadth_pct = (
-            ((len(gainers) - len(losers)) / total_movers * 100.0) if total_movers else 0.0
-        )
+        if len(snap_prices) > total_movers:
+            gainers = []
+            losers = []
+            for s_sym, s_data in snap_prices.items():
+                if not isinstance(s_data, dict):
+                    continue
+                chg = s_data.get("change_pct")
+                if chg is not None:
+                    is_up = float(chg) >= 0.0
+                else:
+                    is_up = float(s_data.get("rsi") or 50.0) >= 50.0
+                if is_up:
+                    gainers.append(s_sym)
+                else:
+                    losers.append(s_sym)
+            total_movers = len(gainers) + len(losers)
+            breadth_pct = (
+                ((len(gainers) - len(losers)) / total_movers * 100.0) if total_movers else 0.0
+            )
 
     def _split_label(value: float | None) -> str:
         if value is None:
@@ -3617,7 +3673,7 @@ def _compute_market_mood() -> dict:
         },
         "regimes": regime_counts,
         "sector_avg_pct": round(avg_sector_move, 2),
-        "updated_at": datetime.now().isoformat(),
+        "updated_at": _utc_iso(),
     }
 
     _market_mood_cache.update(payload)
@@ -3667,7 +3723,7 @@ def _build_ai_market_summary(mood_payload: dict | None = None) -> dict:
     return {
         "lines": lines,
         "summary": " ".join(lines),
-        "generated_at": datetime.now().isoformat(),
+        "generated_at": _utc_iso(),
     }
 
 
@@ -4495,7 +4551,7 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
             if not (isinstance(db_snap, dict) and db_snap):
                 db_snap = get_runtime_state("latest_overview_intelligence:v1")
             if db_snap and isinstance(db_snap, dict):
-                now_iso = datetime.now().isoformat()
+                now_iso = _utc_iso()
                 current_feed = {}
                 try:
                     current_feed = _get_feed_status()
@@ -4530,7 +4586,9 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
                         "daily_drawdown_pct": round(float(risk.get("daily_loss_pct", 0)) * 100, 2),
                         "consecutive_losses": consec_losses,
                         "last_market_refresh": (
-                            _last_refresh.isoformat() if _last_refresh != datetime.min else None
+                            _utc_iso(_last_refresh)
+                            if _last_refresh != datetime.min
+                            else (_persisted_signals_updated_at or (db_snap.get("system_state") or {}).get("last_market_refresh"))
                         ),
                     }
                 except Exception as e:
@@ -4603,6 +4661,12 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
                     )
                     db_snap["market_guardrails"] = grd
 
+                # Hydrate sparse sector_rotation on lightweight snapshots from persisted signals
+                if not db_snap.get("sector_rotation"):
+                    computed_sectors = _sector_rotation_summary()
+                    if computed_sectors:
+                        db_snap["sector_rotation"] = computed_sectors
+
                 # Fresh evaluation timestamp
                 db_snap["updated_at"] = now_iso
 
@@ -4644,6 +4708,14 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
             signals_to_process.append(sig)
 
     # Cold-boot resilience: if local signal_cache has no items yet, fallback to persisted DB signals
+    if not signals_to_process and not _persisted_signals_snapshot:
+        try:
+            from db.runtime_state import get_runtime_state
+            snap_v1 = get_runtime_state("latest_signals:v1") or get_runtime_state("latest_signals_snapshot")
+            if isinstance(snap_v1, dict) and isinstance(snap_v1.get("signals"), list):
+                signals_to_process = [s for s in snap_v1["signals"] if isinstance(s, dict) and s.get("symbol")]
+        except Exception:
+            pass
     if not signals_to_process and _persisted_signals_snapshot:
         signals_to_process = list(_persisted_signals_snapshot)
 
@@ -5099,7 +5171,7 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
     _assign_setup_percentiles(top_setups)
 
     # ── Phase 4: opportunity timeline — record first-seen per actionable setup ─
-    now_iso = datetime.now().isoformat()
+    now_iso = _utc_iso()
     active_syms = {t["symbol"] for t in top_setups}
     for sym in list(_setup_first_seen.keys()):
         if sym not in active_syms:
@@ -5234,9 +5306,9 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
     # Update snapshot for next delta computation
     _last_intelligence_snapshot["signals"] = current_signals_snapshot
     _last_intelligence_snapshot["mood_score"] = current_mood_score
-    _last_intelligence_snapshot["captured_at"] = datetime.now().isoformat()
+    _last_intelligence_snapshot["captured_at"] = _utc_iso()
 
-    updated_at = datetime.now().isoformat()
+    updated_at = _utc_iso()
     truly_actionable = [
         t for t in top_setups
         if not t.get("stale")
@@ -5291,7 +5363,9 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
             "daily_drawdown_pct": round(float(risk.get("daily_loss_pct", 0)) * 100, 2),
             "consecutive_losses": consec_losses,
             "last_market_refresh": (
-                _last_refresh.isoformat() if _last_refresh != datetime.min else None
+                _utc_iso(_last_refresh)
+                if _last_refresh != datetime.min
+                else _persisted_signals_updated_at
             ),
         },
         "learning_overlay": learning_hint,
@@ -5568,7 +5642,7 @@ def _compute_crypto_intelligence() -> dict:
         pass
 
     # ── Signals from the in-memory cache (aligned with NSE flow) ────────────
-    now_iso = datetime.now().isoformat()
+    now_iso = _utc_iso()
     now_ts = datetime.now()
     active_syms: set[str] = set()
 

@@ -37,8 +37,35 @@ function extractFunction(name) {
   let inTemplate = false;
   let escaped = false;
 
+  let inLineComment = false;
+  let inBlockComment = false;
+
   for (; i < appSource.length; i++) {
     const ch = appSource[i];
+    const next = appSource[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inTemplate) {
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+    }
     if (escaped) {
       escaped = false;
       continue;
@@ -281,10 +308,68 @@ async function runTests() {
       loadAllSrc.includes('open_trades: freshOpen.length'),
       'loadAllData must reconcile _lastStatsData.open_trades from /api/paper/open'
     );
-    console.log('✓ Test 3: loadAllData reconciles edge-cached /api/stats against /api/paper/open before rendering strip');
+    assert(
+      loadAllSrc.includes('_cryptoAllowed'),
+      'loadAllData must gate /api/crypto/intelligence behind active market focus'
+    );
+    assert(
+      loadAllSrc.includes('_renderWatchlistPanel'),
+      'loadAllData must refresh watchlist panel when signals update'
+    );
+    console.log('✓ Test 3: loadAllData reconciles stats, respects market focus, and updates watchlist');
   }
 
-  console.log('\nALL OPEN POSITIONS UI TESTS PASSED!');
+  // 4. _parseUtcIso treats naive server timestamps as UTC and preserves explicit offsets
+  {
+    const utcSandbox = { Date, String, RegExp };
+    vm.createContext(utcSandbox);
+    vm.runInContext(extractFunction('_parseUtcIso'), utcSandbox);
+    const naiveDt = utcSandbox._parseUtcIso('2026-12-03T09:14:06.097099');
+    const explicitDt = utcSandbox._parseUtcIso('2026-12-03T09:14:06.097099Z');
+    assert.strictEqual(naiveDt.getTime(), explicitDt.getTime());
+    console.log('✓ Test 4: _parseUtcIso treats naive server ISO timestamps as UTC');
+  }
+
+  // 5. _checkAndTriggerMorningAutoScan never calls runIntradayScan without admin key
+  {
+    let scanCalled = 0;
+    const elements = new Map([['intradayScanMeta', makeFakeElement()], ['idAutoScanToggle', { checked: true }]]);
+    const intraSandbox = {
+      _intradayScanInProgress: false,
+      _intradaySession: { is_trading_active: true, allows_new_entries: true },
+      _intradayAutoScanTriggeredAt: 0,
+      _intradayAllSigs: [],
+      Date,
+      Boolean,
+      console,
+      document: {
+        getElementById(id) {
+          return elements.get(id) || null;
+        },
+      },
+      _hasAdminKey: () => false,
+      runIntradayScan: () => { scanCalled += 1; },
+    };
+    vm.createContext(intraSandbox);
+    vm.runInContext(extractFunction('_checkAndTriggerMorningAutoScan'), intraSandbox);
+    intraSandbox._checkAndTriggerMorningAutoScan({ scan_time: null, last_scan_at: null, session: { is_trading_active: true } });
+    assert.strictEqual(scanCalled, 0);
+    assert(elements.get('intradayScanMeta').innerHTML.includes('Admin key required'));
+
+    intraSandbox._hasAdminKey = () => true;
+    intraSandbox._checkAndTriggerMorningAutoScan({ scan_time: null, last_scan_at: null, session: { is_trading_active: true } });
+    assert.strictEqual(scanCalled, 1);
+    console.log('✓ Test 5: _checkAndTriggerMorningAutoScan skips unauthenticated POST /api/intraday/scan');
+  }
+
+  // 6. RSI rendering formats numbers cleanly to 1 decimal
+  {
+    assert(appSource.includes('const rsiDisplay = rsiNum !== null ? rsiNum.toFixed(1)'));
+    assert(appSource.includes('RSI: ${rsiOppNum.toFixed(1)}'));
+    console.log('✓ Test 6: Signal & Opportunity RSI values formatted cleanly with .toFixed(1)');
+  }
+
+  console.log('\nALL OPEN POSITIONS & LIVE UI REGRESSION TESTS PASSED!');
 }
 
 runTests().catch((err) => {

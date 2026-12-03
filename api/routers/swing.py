@@ -1696,6 +1696,16 @@ async def get_morning_scan():
                 .first()
             )
             if not latest:
+                from db.runtime_state import get_runtime_state
+                ms_meta = get_runtime_state("morning_scan_meta:v1")
+                if isinstance(ms_meta, dict) and ms_meta.get("scan_date") == datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat():
+                    return {
+                        "scan_time": ms_meta.get("scan_time"),
+                        "count": 0,
+                        "results": [],
+                        "status": "SCANNED_EMPTY",
+                        "message": "Morning scan completed for today with 0 qualified breakouts.",
+                    }
                 return {
                     "scan_time": None,
                     "count": 0,

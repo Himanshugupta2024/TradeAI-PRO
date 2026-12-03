@@ -284,13 +284,13 @@ MTF_SCORE_WEAK_THRESHOLD = float(os.getenv("MTF_SCORE_WEAK_THRESHOLD", "35"))
 MTF_SCORE_WEAK_PENALTY = float(os.getenv("MTF_SCORE_WEAK_PENALTY", "6.0"))
 
 # ── Strict Signal Gates (accuracy-first) ─────────────────────────────────────
-# 3-of-5 directional confluence gate: RSI + EMA + MACD + Volume + Divergence
+# 2-of-5 directional confluence gate: RSI + EMA + MACD + Volume + Divergence
 SIGNAL_CONFLUENCE_GATE_ENABLED = os.getenv("SIGNAL_CONFLUENCE_GATE_ENABLED", "true").lower() in (
     "1",
     "true",
     "yes",
 )
-SIGNAL_CONFLUENCE_MIN_VOTES = int(os.getenv("SIGNAL_CONFLUENCE_MIN_VOTES", "3"))
+SIGNAL_CONFLUENCE_MIN_VOTES = int(os.getenv("SIGNAL_CONFLUENCE_MIN_VOTES", "2"))
 
 # Long-term directional hard filter using EMA200
 SIGNAL_EMA200_HARD_FILTER_ENABLED = os.getenv("SIGNAL_EMA200_HARD_FILTER_ENABLED", "true").lower() in (

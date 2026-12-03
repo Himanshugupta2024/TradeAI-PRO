@@ -614,6 +614,25 @@ function _escHtml(s) {
 
 
 
+function _hasAdminKey() {
+    try {
+        const key = localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key');
+        return Boolean(key && key.trim());
+    } catch (_) {
+        return false;
+    }
+}
+
+function _parseUtcIso(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim();
+    if (!s) return null;
+    // Server UTC naive timestamps lack a trailing offset; append 'Z' so browser displays IST accurately.
+    const normalized = (/[zZ]$|[+\-]\d{2}:?\d{2}$/.test(s)) ? s : `${s}Z`;
+    const dt = new Date(normalized);
+    return isNaN(dt.getTime()) ? new Date(s) : dt;
+}
+
 function _getAuthHeaders(customHeaders = {}) {
 
 
@@ -2489,6 +2508,16 @@ function switchTab(tab) {
 
     currentTab = tab;
 
+    // Reset main scroll container so new tabs never appear scrolled under fixed topbar on mobile
+    const appMainEl = document.querySelector('.app-main');
+    if (appMainEl) {
+        appMainEl.scrollTop = 0;
+        appMainEl.scrollLeft = 0;
+    }
+    if (typeof window !== 'undefined' && window.scrollTo) {
+        window.scrollTo(0, 0);
+    }
+
 
 
 
@@ -3390,7 +3419,11 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
     // Fetch screener opportunities for Overview tab with a 2-minute cadence
     const shouldFetchOpps = (currentTab === 'overview' || currentTab === 'opportunities') && (nowTs - (_lastOppsFetchTs || 0) > 120000);
-    const shouldFetchCrypto = (currentTab === 'crypto') || (!isColdBoot && (nowTs - (_lastCryptoFetchTs || 0) > 180000));
+    const _focusStr = String((typeof _marketFocusConfig === 'object' && _marketFocusConfig && _marketFocusConfig.active_focus) || 'all').toLowerCase();
+    const _controlReady = Boolean(typeof _marketControlState === 'object' && _marketControlState && _marketControlState._loaded);
+    const _controlCryptoAllowed = Boolean(_controlReady && (_marketControlState.crypto_forex_enabled || _marketControlState.crypto_research_allowed)) || (typeof isOffHoursCryptoWindow === 'function' && isOffHoursCryptoWindow());
+    const _cryptoAllowed = Boolean(!_cryptoResearchBlocked && typeof _marketFocusLoaded !== 'undefined' && _marketFocusLoaded && _marketFocusConfig && _marketFocusConfig.crypto_enabled !== false && _focusStr !== 'nse' && _focusStr !== 'forex' && _controlCryptoAllowed);
+    const shouldFetchCrypto = (currentTab === 'crypto') || (_cryptoAllowed && !isColdBoot && (nowTs - (_lastCryptoFetchTs || 0) > 180000));
     const shouldFetchMorning = (currentTab === 'morning-scan') || (!isColdBoot && (nowTs - (_lastMorningFetchTs || 0) > 300000));
 
 
@@ -3410,7 +3443,7 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
         () => shouldFetchMorning ? fetchWithTimeout(`${API}/api/morning-scan`, reqOpts, 20000).then((r) => { _lastMorningFetchTs = nowTs; return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
 
-        () => shouldFetchCrypto ? fetchWithTimeout(`${API}/api/crypto/intelligence`, reqOpts, 25000).then((r) => { _lastCryptoFetchTs = nowTs; return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
+        () => shouldFetchCrypto ? fetchWithTimeout(`${API}/api/crypto/intelligence`, reqOpts, 25000).then((r) => { _lastCryptoFetchTs = nowTs; if (r && r.status === 403) { _cryptoResearchBlocked = true; return null; } return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
 
         () => fetchWithTimeout(`${API}/api/paper/open`, reqOpts, 15000).then((r) => parseJsonResponse(r)).catch(() => null),
 
@@ -3501,8 +3534,7 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
 
         updateSummary(allSignals);
-
-
+        if (typeof _renderWatchlistPanel === 'function') _renderWatchlistPanel();
 
         updateMarketSessionBanner();
 
@@ -4160,7 +4192,7 @@ function _renderSystemState(sys, intelligenceUpdatedAt) {
 
 
 
-            const t = new Date(sys.last_market_refresh);
+            const t = _parseUtcIso(sys.last_market_refresh);
 
 
 
@@ -4231,7 +4263,8 @@ function _renderSystemState(sys, intelligenceUpdatedAt) {
 
 
 
-            const ti = new Date(intelligenceUpdatedAt);
+            const ti = _parseUtcIso(intelligenceUpdatedAt);
+            if (!ti || isNaN(ti.getTime())) throw new Error('Invalid snapshot time');
 
 
 
@@ -4671,7 +4704,7 @@ function _renderLearningOverlay(overlay) {
 
 
 
-            <span class="learning-stat-key">Trades Learnt</span>
+            <span class="learning-stat-key" title="Resolved closed trades recorded in the AI feedback-loop outcome table">Feedback Sample</span>
 
 
 
@@ -5827,23 +5860,18 @@ function _renderWatchlistPanel() {
 
 
 
-    // Match pinned symbols against current signals
-
-
-
+    // Match pinned symbols against current signals (normalize .NS suffixes)
     const sigMap = {};
-
-
-
-    allSignals.forEach(s => { sigMap[s.symbol] = s; });
-
-
+    allSignals.forEach(s => {
+        if (!s || !s.symbol) return;
+        const raw = String(s.symbol).toUpperCase();
+        sigMap[raw] = s;
+        sigMap[raw.replace(/\.NS$/i, '')] = s;
+    });
 
     el.innerHTML = pins.map(sym => {
-
-
-
-        const s = sigMap[sym];
+        const cleanPin = String(sym || '').toUpperCase().replace(/\.NS$/i, '');
+        const s = sigMap[String(sym || '').toUpperCase()] || sigMap[cleanPin];
 
 
 
@@ -8949,6 +8977,13 @@ function updateStatsStrip(stats) {
 
 
         pnlEl.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+        const excludedN = Number(stats?.excluded_legacy_trades || 0);
+        const rawPnl = stats?.raw_total_pnl;
+        if (excludedN > 0 && rawPnl != null && Number.isFinite(Number(rawPnl))) {
+            pnlEl.title = `Eligible INR realized P&L across ${Number(stats?.eligible_trades ?? stats?.total_trades ?? 0)} trades (${excludedN} legacy/USD trades excluded). All-time cash Δ vs seed: ${_fmtSignedMoney(Number(rawPnl))}`;
+        } else {
+            pnlEl.title = '';
+        }
 
 
 
@@ -10343,38 +10378,23 @@ function renderSignals(signals) {
 
 
         // RSI visual bar
-
-
-
         const rsiVal = sig.rsi ?? null;
-
-
+        const rsiNum = rsiVal !== null && Number.isFinite(Number(rsiVal)) ? Number(rsiVal) : null;
+        const rsiDisplay = rsiNum !== null ? rsiNum.toFixed(1) : '—';
 
         let rsiBarColor = 'var(--text-muted)';
 
+        if (rsiNum !== null) {
 
+            if (rsiNum < 30) rsiBarColor = 'var(--green)';
 
-        if (rsiVal !== null) {
-
-
-
-            if (rsiVal < 30) rsiBarColor = 'var(--green)';
-
-
-
-            else if (rsiVal > 70) rsiBarColor = 'var(--red)';
-
-
+            else if (rsiNum > 70) rsiBarColor = 'var(--red)';
 
             else rsiBarColor = 'var(--accent-light)';
 
-
-
         }
 
-
-
-        const rsiBarWidth = rsiVal !== null ? Math.min(rsiVal, 100) : 0;
+        const rsiBarWidth = rsiNum !== null ? Math.min(Math.max(rsiNum, 0), 100) : 0;
 
 
 
@@ -10799,7 +10819,7 @@ function renderSignals(signals) {
 
 
 
-                    <span class="indicator-value ${rsiClass}">${rsiVal ?? '—'}</span>
+                    <span class="indicator-value ${rsiClass}">${rsiDisplay}</span>
 
 
 
@@ -11239,7 +11259,8 @@ function updateOpportunitiesGrid(opportunities, meta) {
         // Strip .NS for display
         const symbol = String(opp.symbol || 'UNKNOWN').replace('.NS', '');
         const priceVal = Number(opp.price ?? opp.entry ?? opp.close ?? 0);
-        const leftMeta = opp.rsi != null ? `RSI: ${_escHtml(opp.rsi)}` : (opp.confidence != null ? `Conf: ${Math.round(Number(opp.confidence))}%` : 'RSI: -');
+        const rsiOppNum = opp.rsi != null && Number.isFinite(Number(opp.rsi)) ? Number(opp.rsi) : null;
+        const leftMeta = rsiOppNum !== null ? `RSI: ${rsiOppNum.toFixed(1)}` : (opp.confidence != null ? `Conf: ${Math.round(Number(opp.confidence))}%` : 'RSI: -');
         const volVal = opp.vol != null ? `${(Number(opp.vol) / 1000).toFixed(0)}k` : '-';
         const volSpike = Boolean(opp.vol_spike);
         const rightMeta = opp.vol != null
@@ -11247,17 +11268,17 @@ function updateOpportunitiesGrid(opportunities, meta) {
             : (opp.strategy ? _escHtml(opp.strategy) : 'Vol: -');
 
         return `
-            <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);padding:0.6rem;border-radius:6px;display:flex;flex-direction:column;gap:0.25rem;">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);padding:0.6rem;border-radius:6px;display:flex;flex-direction:column;gap:0.25rem;min-width:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                     <span style="font-weight:bold;font-size:0.85rem">${_escHtml(symbol)}</span>
-                    <span style="font-size: 0.72rem;color:${sigColor};border:1px solid ${sigColor};padding:1px 4px;border-radius:3px;">${_escHtml(sigText)}</span>
+                    <span style="font-size: 0.70rem;color:${sigColor};border:1px solid ${sigColor};padding:1px 4px;border-radius:3px;white-space:nowrap;">${_escHtml(sigText)}</span>
                 </div>
                 <div style="font-size:0.8rem;">
                     <span style="color:var(--text-muted);">${_symCurr(opp.symbol)}${priceVal.toFixed(2)}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:0.7rem;color:var(--text-muted);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.7rem;color:var(--text-muted);">
                     <span>${leftMeta}</span>
-                    <span>${rightMeta}</span>
+                    <span style="overflow-wrap:anywhere;">${rightMeta}</span>
                 </div>
             </div>
         `;
@@ -21858,7 +21879,7 @@ function _updateIntradayKpis(sigs, session, niftyContext, dataStatus) {
     if (session) {
         if (sessEl) {
             sessEl.textContent = session.session_label || session.state || "—";
-            sessEl.style.color = session.status_color || "#cbd5e1";
+            sessEl.style.color = session.status_color || "var(--text-1)";
         }
         const badgeTxt = document.getElementById("idSessionText");
         const badgeDot = document.getElementById("idSessionDot");
@@ -22043,9 +22064,9 @@ function _renderIntradayTable(sigs) {
         const dirBg = dir === "LONG" ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.12)";
         const dirBorder = dir === "LONG" ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)";
 
-        const stc = _ID_STRAT_COLORS[s.strategy] || { bg: "rgba(148,163,184,0.15)", color: "#cbd5e1", border: "rgba(148,163,184,0.3)" };
+        const stc = _ID_STRAT_COLORS[s.strategy] || { bg: "rgba(148,163,184,0.15)", color: "var(--text-2)", border: "var(--border-subtle)" };
         const score = Number(s.confluence_score ?? s.score ?? 0);
-        const scoreColor = score >= 80 ? "#10b981" : (score >= 65 ? "#818cf8" : "#f59e0b");
+        const scoreColor = score >= 80 ? "var(--bull)" : (score >= 65 ? "var(--accent-brand)" : "var(--warn)");
 
         const ltpTxt = s.ltp != null ? "₹" + Number(s.ltp).toFixed(2) : (s.entry != null ? "₹" + Number(s.entry).toFixed(2) : "—");
         const entryFmt = s.entry != null ? "₹" + Number(s.entry).toFixed(2) : "—";
@@ -22059,21 +22080,21 @@ function _renderIntradayTable(sigs) {
 
         const isExpired = !!s.is_expired;
         const statusBadge = isExpired
-            ? `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:rgba(148,163,184,0.12);color:#94a3b8;border:1px solid rgba(148,163,184,0.3);">EXPIRED</span>`
+            ? `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:rgba(148,163,184,0.12);color:var(--text-2);border:1px solid var(--border-subtle);">EXPIRED</span>`
             : `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:rgba(16,185,129,0.12);color:var(--green);border:1px solid rgba(16,185,129,0.35);">ACTIVE</span>`;
 
         const isCrypto = (s.symbol || "").includes("/");
         const feedBadge = isCrypto
-            ? `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:rgba(56,189,248,0.1);color:#38bdf8;border:1px solid rgba(56,189,248,0.25);">CRYPTO 24/7</span>`
-            : `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:rgba(56,189,248,0.1);color:#38bdf8;border:1px solid rgba(56,189,248,0.25);">15m DELAYED</span>`;
+            ? `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:var(--info-soft);color:var(--info);border:1px solid var(--border-accent);">CRYPTO 24/7</span>`
+            : `<span style="font-size: 0.70rem;padding:2px 6px;border-radius:4px;background:var(--info-soft);color:var(--info);border:1px solid var(--border-accent);">15m DELAYED</span>`;
 
         const classification = s.classification || (dir === "LONG" ? (score >= 80 ? "STRONG LONG" : "LONG") : (score >= 80 ? "STRONG SHORT" : "SHORT"));
 
         return `
-            <tr style="border-bottom:1px solid rgba(255,255,255,0.05);transition:background 0.15s;cursor:pointer;" onmouseover="this.style.background='rgba(255,255,255,0.03)'" onmouseout="this.style.background='transparent'" onclick="openIntradayDrawer('${_escHtml(s.symbol)}')">
+            <tr style="border-bottom:1px solid var(--border-subtle);transition:background 0.15s;cursor:pointer;" onmouseover="this.style.background='var(--surface-2)'" onmouseout="this.style.background='transparent'" onclick="openIntradayDrawer('${_escHtml(s.symbol)}')">
                 <td style="padding:${pad};color:var(--text-muted);font-weight:700;font-family:var(--font-mono);">${s.rank || (idx + 1)}</td>
                 <td style="padding:${pad};">
-                    <div style="font-weight:800;font-size:0.85rem;color:#fff;">${_escHtml(s.symbol)}</div>
+                    <div style="font-weight:800;font-size:0.85rem;color:var(--text-1);">${_escHtml(s.symbol)}</div>
                     <div style="font-size: 0.72rem;color:var(--text-muted);">${_escHtml(s.market || "NSE")}</div>
                 </td>
                 <td style="padding:${pad};">
@@ -22085,17 +22106,17 @@ function _renderIntradayTable(sigs) {
                 <td style="padding:${pad};">
                     <div style="display:flex;align-items:center;gap:6px;">
                         <span style="font-weight:800;font-family:var(--font-mono);color:${scoreColor};font-size:0.82rem;">${score.toFixed(1)}%</span>
-                        <div style="flex:1;height:5px;background:rgba(255,255,255,0.08);border-radius:3px;overflow:hidden;min-width:40px;">
+                        <div style="flex:1;height:5px;background:var(--border-subtle);border-radius:3px;overflow:hidden;min-width:40px;">
                             <div style="height:100%;width:${Math.min(100, score)}%;background:${scoreColor};border-radius:3px;"></div>
                         </div>
                     </div>
                 </td>
-                <td style="padding:${pad};font-family:var(--font-mono);font-weight:700;color:#fff;">${ltpTxt}</td>
+                <td style="padding:${pad};font-family:var(--font-mono);font-weight:700;color:var(--text-1);">${ltpTxt}</td>
                 <td style="padding:${pad};font-family:var(--font-mono);color:var(--text-primary);">${entryFmt}</td>
                 <td style="padding:${pad};font-family:var(--font-mono);color:var(--red);">${slFmt}</td>
                 <td style="padding:${pad};font-family:var(--font-mono);color:var(--green);">${t1Fmt}</td>
                 <td style="padding:${pad};font-family:var(--font-mono);color:var(--green);">${t2Fmt}</td>
-                <td style="padding:${pad};font-family:var(--font-mono);font-weight:700;color:#cbd5e1;">${rrTxt}</td>
+                <td style="padding:${pad};font-family:var(--font-mono);font-weight:700;color:var(--text-2);">${rrTxt}</td>
                 <td style="padding:${pad};font-family:var(--font-mono);">${rvolTxt}</td>
                 <td style="padding:${pad};">${feedBadge}</td>
                 <td style="padding:${pad};">${statusBadge}</td>
@@ -22556,6 +22577,13 @@ function _checkAndTriggerMorningAutoScan(row) {
     }
 
     if (needsMorningScan) {
+        if (!_hasAdminKey()) {
+            const meta = document.getElementById("intradayScanMeta");
+            if (meta && (!_intradayAllSigs || _intradayAllSigs.length === 0)) {
+                meta.innerHTML = `<span style="color:#94a3b8;">Awaiting scheduled worker intraday scan (Admin key required to force manual scan).</span>`;
+            }
+            return;
+        }
         _intradayAutoScanTriggeredAt = now;
         console.log("⚡ [Intraday] Active morning session detected with stale/missing scan. Auto-triggering morning scan...");
         const meta = document.getElementById("intradayScanMeta");
@@ -22696,8 +22724,13 @@ async function runIntradayScan(isAuto = false) {
     try {
         const res = await fetchWithTimeout(`${API}/api/intraday/scan`, { method: "POST", headers: _getAuthHeaders() }, 300000);
         if (res.status === 401 || res.status === 403) {
-            _handleAuthChallenge(res.status);
+            if (!isAuto) _handleAuthChallenge(res.status);
             if (btn) { btn.disabled = false; btn.innerHTML = "⚡ Run Scan"; }
+            if (_intradayAllSigs && _intradayAllSigs.length > 0) {
+                applyIntradayFilters();
+            } else if (tbody) {
+                tbody.innerHTML = '<tr><td colspan="15" style="text-align:center;padding:2rem;color:var(--text-muted);">Admin authentication required to trigger an on-demand intraday scan. Scheduled worker scans load automatically here.</td></tr>';
+            }
             return;
         }
 
@@ -23350,8 +23383,26 @@ async function loadEdgeTopSetups(universe = null, force = false) {
             return;
         }
 
-        const data = await setupsRes.json();
+        let data = await setupsRes.json();
         _edgeAllSetups = data.setups || [];
+        // If cold cache returned 0 setups for an active universe without force, try one fresh pass
+        if (_edgeAllSetups.length === 0 && !force) {
+            try {
+                const retryRes = await fetchWithTimeout(
+                    `${API}/api/edge/top-setups?asset_class=${assetParam}&limit=40&force_refresh=true`,
+                    { isManual: true },
+                    25000,
+                    1
+                );
+                if (retryRes && retryRes.ok) {
+                    const retryData = await retryRes.json();
+                    if (Array.isArray(retryData.setups) && retryData.setups.length > 0) {
+                        data = retryData;
+                        _edgeAllSetups = retryData.setups;
+                    }
+                }
+            } catch (_) {}
+        }
 
         // Parse optional peripheral telemetry
         const overviewData = await parseSafe(overviewRes);
@@ -23617,7 +23668,7 @@ function renderEdgeTable() {
         const ltpStr = effectiveLtp != null ? `${curr}${Number(effectiveLtp).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}` : '—';
         const chgVal = effectiveChg != null ? Number(effectiveChg) : null;
         const chgStr = chgVal != null ? `${chgVal >= 0 ? '+' : ''}${chgVal.toFixed(2)}%` : '—';
-        const chgColor = chgVal != null ? (chgVal > 0 ? '#10b981' : (chgVal < 0 ? '#ef4444' : '#94a3b8')) : '#94a3b8';
+        const chgColor = chgVal != null ? (chgVal > 0 ? 'var(--bull, #10b981)' : (chgVal < 0 ? 'var(--bear, #ef4444)' : 'var(--text-2)')) : 'var(--text-2)';
 
         // Bias Pill
         const bias = score >= 20 ? 'BULLISH' : score <= -20 ? 'BEARISH' : 'NEUTRAL';
@@ -23629,24 +23680,24 @@ function renderEdgeTable() {
 
         // Format Factors
         const momStr = s.momentum != null ? `${Number(s.momentum) >= 0 ? '+' : ''}${Number(s.momentum).toFixed(1)}` : '—';
-        const momColor = s.momentum != null ? (Number(s.momentum) >= 0 ? '#10b981' : '#ef4444') : '#94a3b8';
+        const momColor = s.momentum != null ? (Number(s.momentum) >= 0 ? 'var(--bull, #10b981)' : 'var(--bear, #ef4444)') : 'var(--text-2)';
 
         const macroStr = s.macro != null ? Number(s.macro).toFixed(1) : '—';
         const instStr = s.cot != null && cls === 'forex' ? Number(s.cot).toFixed(1) : (cls === 'nse' ? '+FII Buy' : 'N/A');
         const sentStr = s.sentiment != null ? `${Number(s.sentiment) > 0 ? '+' : ''}${Number(s.sentiment).toFixed(1)}` : '—';
-        const sentColor = s.sentiment != null ? (Number(s.sentiment) > 0 ? '#10b981' : (Number(s.sentiment) < 0 ? '#ef4444' : '#94a3b8')) : '#94a3b8';
+        const sentColor = s.sentiment != null ? (Number(s.sentiment) > 0 ? 'var(--bull, #10b981)' : (Number(s.sentiment) < 0 ? 'var(--bear, #ef4444)' : 'var(--text-2)')) : 'var(--text-2)';
         const riskStr = s.risk != null ? Number(s.risk).toFixed(1) : '—';
         const confStr = s.confidence != null ? `${(Number(s.confidence) * 100).toFixed(0)}%` : '100%';
 
         return `<tr>
-            <td style="font-family:var(--font-mono);font-weight:700;color:#64748b;">#${rank}</td>
+            <td style="font-family:var(--font-mono);font-weight:700;color:var(--text-3);">#${rank}</td>
             <td>
                 <div style="display:flex;align-items:center;gap:6px;">
-                    <strong style="color:#f8fafc;font-size:0.84rem;">${sym}</strong>
+                    <strong style="color:var(--text-1);font-size:0.84rem;">${sym}</strong>
                     <span class="asset-class-badge asset-class-${cls}">${cls.toUpperCase()}</span>
                 </div>
             </td>
-            <td style="font-family:var(--font-mono);font-weight:700;">${ltpStr}</td>
+            <td style="font-family:var(--font-mono);font-weight:700;color:var(--text-1);">${ltpStr}</td>
             <td style="font-family:var(--font-mono);font-weight:700;color:${chgColor};">${chgStr}</td>
             <td>
                 <div class="ee-score-bar-wrap">
@@ -23655,12 +23706,12 @@ function renderEdgeTable() {
                 </div>
             </td>
             <td><span class="ee-bias-pill ${biasCls}">${bias}</span></td>
-            <td style="font-family:var(--font-mono);color:#cbd5e1;">${macroStr}</td>
-            <td style="font-family:var(--font-mono);color:#94a3b8;font-size:0.74rem;">${instStr}</td>
+            <td style="font-family:var(--font-mono);color:var(--text-2);">${macroStr}</td>
+            <td style="font-family:var(--font-mono);color:var(--text-2);font-size:0.74rem;">${instStr}</td>
             <td style="font-family:var(--font-mono);color:${sentColor};">${sentStr}</td>
             <td style="font-family:var(--font-mono);color:${momColor};font-weight:600;">${momStr}</td>
-            <td style="font-family:var(--font-mono);color:#cbd5e1;">${riskStr}</td>
-            <td style="font-family:var(--font-mono);color:#60a5fa;font-weight:700;">${confStr}</td>
+            <td style="font-family:var(--font-mono);color:var(--text-2);">${riskStr}</td>
+            <td style="font-family:var(--font-mono);color:var(--accent-brand, #0284c7);font-weight:700;">${confStr}</td>
             <td style="text-align:center;">
                 <button class="ee-action-btn" onclick="openEdgeResearchDrawer('${sym}', '${cls}')" style="padding:0.25rem 0.55rem;font-size:0.7rem;margin:0 auto;">
                     <span>Deep-Dive</span>
@@ -25385,10 +25436,10 @@ window.getForexRetryCount = getForexRetryCount;
 
 
 
+let _nsePredInFlight = false;
 async function loadNsePredictionTab() {
-
-
-
+    if (_nsePredInFlight) return;
+    _nsePredInFlight = true;
     try {
 
 
@@ -25535,15 +25586,13 @@ async function loadNsePredictionTab() {
 
     } catch (err) {
 
-
-
         console.warn('[loadNsePredictionTab] deferred:', err && err.message ? err.message : err);
 
+    } finally {
 
+        _nsePredInFlight = false;
 
     }
-
-
 
 }
 
@@ -26546,6 +26595,7 @@ function renderMacroIntelligence(macro) {
 
 // ── Section 6A: Market Control & Protected Crypto / Forex Switch ─────────────
 let _marketControlState = { crypto_forex_enabled: false };
+let _cryptoResearchBlocked = false;
 let _marketFocusConfig = { active_focus: "all", nse_enabled: true, crypto_enabled: true, forex_enabled: true };
 
 async function fetchMarketControlStatus() {
@@ -26680,6 +26730,7 @@ function renderMarketControlUI(data) {
     if (!btn || !badge) return;
 
     const isEnabled = Boolean(data.crypto_forex_enabled);
+    if (isEnabled || data.crypto_research_allowed) _cryptoResearchBlocked = false;
     btn.classList.toggle("is-enabled", isEnabled);
     badge.classList.toggle("is-enabled", isEnabled);
     btn.style.background = "";

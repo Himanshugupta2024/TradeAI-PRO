@@ -1445,6 +1445,7 @@ class PaperTradingEngine:
             "deployed_margin": equity_info["deployed_margin"],
             "free_cash": equity_info["free_cash"],
             "total_pnl": round(sum(pnls), 2),
+            "raw_total_pnl": round(self.capital - self.initial_capital, 2),
             "avg_pnl": round(sum(pnls) / len(pnls), 2) if pnls else 0.0,
             "avg_win": round(np.mean([self._trade_total_pnl(t) for t in wins]), 2) if wins else 0.0,
             "avg_loss": round(np.mean([self._trade_total_pnl(t) for t in losses]), 2) if losses else 0.0,

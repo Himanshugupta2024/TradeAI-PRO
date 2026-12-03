@@ -851,26 +851,41 @@ async def run_single_autonomous_cycle(
                     if prev_close_val and prev_close_val > 0 and all_scanned_signals[-1].get("prev_close") is None:
                         all_scanned_signals[-1]["prev_close"] = round(float(prev_close_val), 2)
                 else:
+                    raw_qs = sig_last.get("quality_score")
+                    if raw_qs is None or pd.isna(raw_qs):
+                        raw_qs = sig_last.get("quant_score", 0.0)
+                    raw_conf = sig_last.get("confidence", sig_last.get("ai_confidence", 0.0))
+                    try:
+                        hold_qs = round(float(raw_qs or 0.0), 1)
+                    except (TypeError, ValueError):
+                        hold_qs = 0.0
+                    try:
+                        hold_conf = round(float(raw_conf or 0.0), 1)
+                    except (TypeError, ValueError):
+                        hold_conf = 0.0
                     all_scanned_signals.append({
                         "symbol": sym,
                         "signal": "HOLD",
                         "direction": "HOLD",
                         "signal_status": "NO_SIGNAL",
                         "actionable": False,
-                        "quant_score": 0.0,
-                        "confidence": 0.0,
+                        "quant_score": hold_qs,
+                        "quality_score": hold_qs,
+                        "confidence": hold_conf,
+                        "ai_confidence": hold_conf,
                         "entry": close_price,
                         "close": close_price,
                         "stop_loss": None,
                         "target": None,
                         "risk_reward": 1.0,
-                        "atr": atr_val,
-                        "rsi": rsi_val,
+                        "atr": round(atr_val, 2),
+                        "rsi": round(rsi_val, 1),
                         "regime": regime.value,
                         "trend": str(sig_last.get("htf_trend", "NEUTRAL")),
                         "strategy": "HOLD",
                         "candle_time": c_time,
                         "timestamp": c_time,
+                        "source_candle_time": c_time,
                         "data_status": freshness,
                         "days_to_next_event": ev_days,
                         "event_risk_active": bool(sig_last.get("event_risk_active", False)),
@@ -1452,8 +1467,30 @@ async def run_single_autonomous_cycle(
                 logger.info("ℹ️ [AutonomousWorker] 0 scanned signals (off-hours / skipped); preserving existing latest_signals:v1 snapshot")
 
             try:
-                from api.service import _compute_overview_intelligence
-                overview_payload = await asyncio.to_thread(_compute_overview_intelligence, True)
+                import api.service as _svc
+
+                if persisted_sigs:
+                    _svc._persisted_signals_snapshot = list(persisted_sigs)
+                    _svc._persisted_signals_updated_at = now_iso
+                _svc._last_refresh = datetime.now(timezone.utc)
+                if symbol_dfs:
+                    for s_k, s_df in symbol_dfs.items():
+                        _svc._market_data[s_k] = s_df
+                for idx_sym in ("NIFTY 50", "BANKNIFTY"):
+                    if idx_sym not in _svc._market_data:
+                        try:
+                            idx_df = await asyncio.to_thread(fetch_ohlcv, idx_sym, "5d", "5m")
+                            if idx_df is not None and not idx_df.empty:
+                                idx_df = classify_trend(calculate_indicators(idx_df))
+                                _svc._market_data[idx_sym] = idx_df
+                                _svc._regime_cache[idx_sym] = detect_regime(idx_df).value
+                        except Exception:
+                            pass
+                for r_sym, r_val in regimes.items():
+                    _svc._regime_cache[r_sym] = r_val
+                _svc._refresh_movers_cache()
+
+                overview_payload = await asyncio.to_thread(_svc._compute_overview_intelligence, True)
                 if overview_payload and isinstance(overview_payload, dict):
                     await asyncio.to_thread(set_runtime_state, "overview_intelligence:v1", overview_payload)
                     await asyncio.to_thread(set_runtime_state, "latest_overview_intelligence", overview_payload)

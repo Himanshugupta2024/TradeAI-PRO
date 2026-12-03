@@ -1,0 +1,114 @@
+"""Regression tests for 2026-12-03 live dashboard & worker parity fixes."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from fastapi.testclient import TestClient
+
+import config.settings as settings
+import api.service as svc
+
+
+def test_default_confluence_min_votes_is_two():
+    assert settings.SIGNAL_CONFLUENCE_MIN_VOTES == 2
+
+
+def test_morning_scan_endpoint_reports_scanned_empty_when_today_ran_with_zero(monkeypatch):
+    from datetime import date
+
+    ist_today = datetime.now(timezone(datetime.now().astimezone().utcoffset() or timezone.utc)).date()
+    import api.routers.swing as swing_router
+
+    class _FakeQuery:
+        def order_by(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return None
+
+    class _FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def query(self, *args, **kwargs):
+            return _FakeQuery()
+
+    monkeypatch.setattr("db.connection.SessionLocal", lambda: _FakeSession())
+    from zoneinfo import ZoneInfo
+
+    today_ist_str = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    monkeypatch.setattr(
+        "db.runtime_state.get_runtime_state",
+        lambda k, default=None: {
+            "scan_time": f"{today_ist_str}T08:55:00+05:30",
+            "scan_date": today_ist_str,
+            "count": 0,
+            "status": "SCANNED_EMPTY",
+        }
+        if k == "morning_scan_meta:v1"
+        else default,
+    )
+
+    from server import app
+
+    client = TestClient(app)
+    resp = client.get("/api/morning-scan")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "SCANNED_EMPTY"
+    assert body["scan_time"].startswith(today_ist_str)
+
+
+def test_lightweight_sector_rotation_and_mood_use_persisted_snapshot_over_single_symbol(monkeypatch):
+    monkeypatch.setattr(svc, "_market_data", {"VEDL": None})
+    monkeypatch.setattr(svc, "_movers_cache", {"gainers": [{"symbol": "VEDL", "pct_change": 1.4}], "losers": []})
+    monkeypatch.setattr(
+        svc,
+        "_persisted_signals_snapshot",
+        [
+            {"symbol": "TCS", "signal": "HOLD", "change_pct": 1.2, "rsi": 55.0},
+            {"symbol": "INFY", "signal": "HOLD", "change_pct": 0.8, "rsi": 54.0},
+            {"symbol": "HDFCBANK", "signal": "HOLD", "change_pct": -0.5, "rsi": 48.0},
+            {"symbol": "ICICIBANK", "signal": "HOLD", "change_pct": -0.4, "rsi": 49.0},
+            {"symbol": "RELIANCE", "signal": "HOLD", "change_pct": 0.6, "rsi": 52.0},
+            {"symbol": "SBIN", "signal": "HOLD", "change_pct": 0.3, "rsi": 51.0},
+            {"symbol": "TATASTEEL", "signal": "HOLD", "change_pct": -0.2, "rsi": 47.0},
+            {"symbol": "LT", "signal": "HOLD", "change_pct": 0.9, "rsi": 56.0},
+            {"symbol": "SUNPHARMA", "signal": "HOLD", "change_pct": 0.4, "rsi": 53.0},
+            {"symbol": "MARUTI", "signal": "HOLD", "change_pct": -0.1, "rsi": 46.0},
+        ],
+    )
+    snap_prices = {
+        s["symbol"]: {"close": 1000.0, "change_pct": s["change_pct"], "rsi": s["rsi"], "regime": "TRENDING"}
+        for s in svc._persisted_signals_snapshot
+    }
+    monkeypatch.setattr(
+        "db.runtime_state.get_runtime_state",
+        lambda k, default=None: {"prices": snap_prices, "regimes": {"TCS": "TRENDING"}}
+        if k == "latest_market_snapshot"
+        else default,
+    )
+
+    sectors = svc._compute_sectors_from_cache()
+    assert len(sectors) >= 4
+    mood = svc._compute_market_mood()
+    assert mood["breadth"]["total_tracked"] == 10
+    assert mood["breadth"]["total_movers"] == 10
+    assert mood["updated_at"].endswith("+00:00")
+
+
+def test_edge_top_setups_sets_no_store_when_empty(monkeypatch):
+    from agents.macro.edge_score_engine import EdgeScoreEngine
+
+    monkeypatch.setattr(EdgeScoreEngine, "get_top_setups", lambda self, *a, **kw: [])
+    from server import app
+
+    client = TestClient(app)
+    resp = client.get("/api/edge/top-setups?asset_class=nse&limit=10")
+    assert resp.status_code == 200
+    assert resp.json()["count"] == 0
+    assert "no-store" in (resp.headers.get("cache-control") or "").lower()

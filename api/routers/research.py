@@ -26,7 +26,7 @@ from typing import Optional, List, Dict, Any
 
 import pandas as pd
 from pydantic import BaseModel
-from fastapi import APIRouter, Query, HTTPException, Depends
+from fastapi import APIRouter, Query, HTTPException, Depends, Response
 from fastapi.responses import JSONResponse
 
 from config import settings
@@ -260,6 +260,7 @@ async def get_edge_score(
 
 @router.get("/api/edge/top-setups")
 async def get_edge_top_setups(
+    response: Response,
     asset_class: str = Query(
         "all", description="Asset class: all, forex, crypto, nse, index"
     ),
@@ -361,18 +362,23 @@ async def get_edge_top_setups(
             logger.warning("Top setups calculation timed out (5s) — loading fast cached setups without recalculation")
             try:
                 engine = EdgeScoreEngine()
-                for sym in ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN"]:
+                fallback_syms = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "ITC", "BHARTIARTL", "SUNPHARMA"]
+                for sym in fallback_syms:
                     cached = engine._load_cache(sym)
                     if cached:
                         setups.append({
                             "symbol": sym,
-                            "asset_class": "nse",
+                            "asset_class": getattr(cached, "asset_class", "nse") or "nse",
                             "edge_score": cached.edge_score,
                             "confidence": cached.confidence,
+                            "factor_coverage_pct": getattr(cached, "factor_coverage_pct", 100.0),
                             "rationale": cached.rationale or "Cached NSE Quant Score",
                         })
             except Exception:
                 setups = []
+
+        if not setups:
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
 
         return {
             "asset_class": asset_class,

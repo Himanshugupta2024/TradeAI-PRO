@@ -372,13 +372,21 @@
     .mood-clock { display: none !important; }
 }
 
-/* 2. Standard Laptops & 1440px (≤ 1480px): Ensure full NIFTY + SENSEX + BANK NIFTY visibility */
-@media (max-width: 1480px) {
-    .mood-strip-right { gap: 6px !important; }
+/* 2. Standard Laptops & 1440px (≤ 1520px): Ensure full NIFTY + SENSEX + BANK NIFTY + Search + AI visibility */
+@media (max-width: 1520px) {
+    .mood-strip { gap: 6px !important; padding: 0 10px !important; }
+    .mood-strip-logo { margin-right: 0.45rem !important; }
+    .mood-strip-right { gap: 5px !important; }
+    .search-input-row { padding: 0 6px !important; gap: 5px !important; }
     .mood-search-input,
-    .global-search-input { width: 96px !important; }
-    .mood-ticker { padding: 0 4px !important; margin: 0 2px !important; -webkit-mask-image: none; mask-image: none; }
-    .mood-ticker-item { padding: 0 7px !important; gap: 5px !important; }
+    .global-search-input { width: 108px !important; }
+    .mood-ticker { padding: 0 2px !important; margin: 0 !important; -webkit-mask-image: none; mask-image: none; }
+    .mood-ticker-item { padding: 0 5px !important; gap: 4px !important; }
+    .mood-ticker-sym { font-size: 0.66rem !important; letter-spacing: 0.04em !important; }
+    .mood-ticker-val { font-size: 0.72rem !important; }
+    .mood-ticker-chg { font-size: 0.68rem !important; }
+    .ai-engine-badge { max-width: none !important; overflow: visible !important; text-overflow: clip !important; padding: 0 8px !important; }
+    #btnShoonyaFeed { padding: 0 8px !important; }
 }
 
 /* 3. Compact Laptops (≤ 1260px): Tighten padding, keep indices visible */

@@ -303,6 +303,20 @@ def run_morning_scan_once(symbols: list[str] | None = None, period: str = "15mo"
         log.info("Morning scan saved %d matched symbols.", len(top_results))
     else:
         log.info("Morning scan completed with no matches.")
+    try:
+        from db.runtime_state import set_runtime_state
+
+        set_runtime_state(
+            "morning_scan_meta:v1",
+            {
+                "scan_time": scan_time.isoformat(),
+                "scan_date": scan_time.date().isoformat(),
+                "count": len(top_results),
+                "status": "POPULATED" if top_results else "SCANNED_EMPTY",
+            },
+        )
+    except Exception as meta_exc:
+        log.debug("Morning scan metadata save skipped: %s", meta_exc)
     return top_results
 
 

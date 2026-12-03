@@ -1244,6 +1244,8 @@ async def get_stats():
         "eligible_trades": stats.get("eligible_trades", stats.get("total_trades", 0)),
 
         "excluded_legacy_trades": stats.get("excluded_legacy_trades_count", len(stats.get("unconverted_legacy_trades", []))),
+        "raw_closed_trades": stats.get("raw_closed_trades", stats.get("total_trades", 0)),
+        "raw_total_pnl": stats.get("raw_total_pnl", stats.get("total_pnl", 0)),
 
         "win_rate": stats.get("win_rate", 0),
 
