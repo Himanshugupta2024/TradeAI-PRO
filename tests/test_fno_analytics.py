@@ -383,7 +383,7 @@ def test_fno_fallback_guards_5m_atr_and_resolves_banknifty_alias(monkeypatch):
         if k == "latest_market_snapshot"
         else default,
     )
-    monkeypatch.setattr(market_router, "_get_major_indices_sync", lambda: {"nifty": (25670.0, 0.0), "banknifty": (63786.0, 0.0)})
+    monkeypatch.setattr(market_router, "_get_major_indices_sync", lambda **_kw: {"nifty": (25670.0, 0.0), "banknifty": (63786.0, 0.0)})
     spots = market_router._resolve_fno_spots_sync(["NIFTY 50", "NIFTY BANK", "RELIANCE"])
     assert spots["NIFTY 50"][0] == 25670.0
     assert spots["NIFTY BANK"][0] == 63786.0

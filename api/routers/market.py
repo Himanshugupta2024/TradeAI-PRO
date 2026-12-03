@@ -3758,7 +3758,9 @@ async def get_context_events():
 _INDICES_FALLBACK_CACHE: dict[str, tuple[float | None, float | None]] = {}
 _INDICES_FALLBACK_TS: float = 0.0
 
-def _get_major_indices_sync() -> dict[str, tuple[float | None, float | None]]:
+def _get_major_indices_sync(
+    prices_snapshot: Optional[Dict[str, Any]] = None,
+) -> dict[str, tuple[float | None, float | None]]:
     """Fetch or read cached quotes for NIFTY, SENSEX, and BANK NIFTY."""
     global _INDICES_FALLBACK_CACHE, _INDICES_FALLBACK_TS
     now = time.time()
@@ -3819,10 +3821,12 @@ def _get_major_indices_sync() -> dict[str, tuple[float | None, float | None]]:
 
     if any(res[k][0] is None for k in res):
         try:
-            from db.runtime_state import get_runtime_state
-            snap = get_runtime_state("latest_market_snapshot")
-            if snap and isinstance(snap, dict) and "prices" in snap:
-                prices = snap["prices"]
+            prices = prices_snapshot
+            if prices is None:
+                from db.runtime_state import get_runtime_state
+                snap = get_runtime_state("latest_market_snapshot")
+                prices = snap["prices"] if (snap and isinstance(snap, dict) and isinstance(snap.get("prices"), dict)) else None
+            if isinstance(prices, dict):
                 for idx_key, candidates in sym_mapping.items():
                     if res[idx_key][0] is not None:
                         continue
@@ -4209,7 +4213,14 @@ def _resolve_fno_spots_sync(symbols: list[str]) -> Dict[str, Tuple[float, float]
     needs_index_sync = any(
         s in _FNO_INDEX_ALIASES for s in symbols
     )
-    indices = _get_major_indices_sync() if needs_index_sync else {}
+    if needs_index_sync:
+        import inspect
+        if "prices_snapshot" in inspect.signature(_get_major_indices_sync).parameters:
+            indices = _get_major_indices_sync(prices_snapshot=prices)
+        else:
+            indices = _get_major_indices_sync()
+    else:
+        indices = {}
 
     for raw_sym in symbols:
         sym = raw_sym.strip().upper().replace(".NS", "")
