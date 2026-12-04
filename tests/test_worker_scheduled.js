@@ -424,7 +424,10 @@ async function runTests() {
     assert.ok(ghCall, 'must call the GitHub dispatches API');
     assert.strictEqual(ghCall.options.method, 'POST');
     assert.strictEqual(ghCall.options.headers.Authorization, 'Bearer test-token');
-    assert.deepStrictEqual(JSON.parse(ghCall.options.body), { ref: 'main' });
+    assert.deepStrictEqual(JSON.parse(ghCall.options.body), {
+      ref: 'main',
+      inputs: { universe: 'dynamic', force_scan: 'false', dry_run: 'false' },
+    });
     assert.strictEqual(dispatchResult.cycle.dispatched, true);
 
     // 8b: Keep-alive */10 cron firing on the same :50 collision minute must NOT double-dispatch
@@ -624,6 +627,14 @@ async function runTests() {
 
     // Every warm path must be edge-cacheable, otherwise the warm request skips
     // the cache branch it is supposed to populate.
+    assert.ok(
+      EDGE_WARM_PATHS.includes('/api/edge/top-setups?asset_class=nse&limit=40'),
+      'EDGE_WARM_PATHS must pre-warm Edge top-setups'
+    );
+    assert.ok(
+      EDGE_WARM_PATHS.includes('/api/research/next-day-picks'),
+      'EDGE_WARM_PATHS must pre-warm next-day-picks'
+    );
     for (const path of EDGE_WARM_PATHS) {
       assert.ok(isPathCacheable(path), `${path} must be edge-cacheable to be worth warming`);
     }

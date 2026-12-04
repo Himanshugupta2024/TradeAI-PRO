@@ -12263,41 +12263,17 @@ async function loadLearningStats() {
 
 
         const data = await parseJsonResponse(statsRes);
-
-
-
         const outcomesData = await parseJsonResponse(outcomesRes);
-
-
-
-
-
-
+        if (!data || typeof data !== 'object') {
+            throw new Error('Learning stats response unavailable');
+        }
 
         // Populate KPIs
-
-
-
         const o = data.insights?.overall || {};
-
-
-
         document.getElementById('lsTotalTradesVal').textContent = o.total_trades || 0;
-
-
-
         document.getElementById('lsAccuracyVal').textContent = ((o.model_accuracy || 0).toFixed(1)) + '%';
-
-
-
         document.getElementById('lsBestSignalVal').textContent = data.insights?.best_signal_type || '—';
-
-
-
         document.getElementById('lsWorstSignalVal').textContent = data.insights?.worst_signal_type || '—';
-
-
-
         document.getElementById('lsBestRegimeVal').textContent = data.insights?.best_regime || '—';
 
         // Populate Mathematical Expectancy (EV) & Profit Factor
@@ -12319,9 +12295,25 @@ async function loadLearningStats() {
         const h = data.health || {};
         const reqTrades = h.canonical_sample_requirement || 30;
         const totalClosed = o.total_trades || 0;
+        const learningState = h.state || data.weights?._learning_state || data._learning_state || 'COLD_START';
+        const ingestHealth = data.learning_ingest_health || h.ingest_health || data.ingest_health || {};
+        const lastIngestError = data.last_ingest_error
+            || h.last_ingest_error
+            || h.last_error
+            || ingestHealth.last_error
+            || ingestHealth.last_ingest_error
+            || data.error
+            || null;
+        const missingTradesCount = Number(
+            ingestHealth.missing_trades_count
+            ?? h.missing_trades_count
+            ?? data.missing_trades_count
+            ?? 0
+        );
+
         const badgeEl = document.getElementById('lsHealthStatusBadge');
         if (badgeEl) {
-            const stateStr = (h.state || 'COLD_START').replace(/_/g, ' ');
+            const stateStr = String(learningState).replace(/_/g, ' ');
             badgeEl.textContent = `${stateStr} (${totalClosed}/${reqTrades} trades)`;
             badgeEl.style.color = totalClosed >= reqTrades ? 'var(--green)' : 'var(--yellow)';
             badgeEl.style.borderColor = totalClosed >= reqTrades ? 'var(--green)' : 'var(--border-color)';
@@ -12346,6 +12338,34 @@ async function loadLearningStats() {
         const lastWtEl = document.getElementById('lsHealthLastWeightUpdate');
         if (lastWtEl) {
             lastWtEl.textContent = data.weights?._updated_at ? new Date(data.weights._updated_at).toLocaleTimeString() : 'Default Priors';
+        }
+        const hintEl = document.getElementById('lsHealthHint');
+        if (hintEl) {
+            hintEl.textContent = learningState === 'COLD_START'
+                ? `Learning state: COLD_START — adaptive weights remain locked at 1.00x until ${reqTrades} genuine forward trades are ingested.`
+                : `Learning state: ${learningState} — adaptive weights recalibrate every ${h.analyse_every_n_trades || reqTrades} forward trades.`;
+        }
+        const ingestBanner = document.getElementById('lsIngestAlertBanner');
+        if (ingestBanner) {
+            if (lastIngestError) {
+                ingestBanner.style.display = 'block';
+                ingestBanner.style.background = 'rgba(239, 68, 68, 0.08)';
+                ingestBanner.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+                ingestBanner.style.color = '#fca5a5';
+                const missingSuffix = missingTradesCount > 0
+                    ? ` · ${missingTradesCount} closed trade(s) pending backfill`
+                    : '';
+                ingestBanner.innerHTML = `<strong style="color:#ef4444;">⚠️ Learning Outcome Ingest Error</strong> <span style="color:var(--text-muted);">[${_escHtml(learningState)}${missingSuffix}]</span><div style="margin-top:3px;color:var(--text-secondary,#cbd5e1);">${_escHtml(String(lastIngestError))}</div>`;
+            } else if (missingTradesCount > 0) {
+                ingestBanner.style.display = 'block';
+                ingestBanner.style.background = 'rgba(245, 158, 11, 0.08)';
+                ingestBanner.style.border = '1px solid rgba(245, 158, 11, 0.35)';
+                ingestBanner.style.color = '#fcd34d';
+                ingestBanner.innerHTML = `<strong style="color:#f59e0b;">⏳ Outcome Backfill Pending</strong> <span style="color:var(--text-muted);">[${_escHtml(learningState)}]</span> — ${missingTradesCount} closed paper trade(s) awaiting ingestion into TradeOutcome.`;
+            } else {
+                ingestBanner.style.display = 'none';
+                ingestBanner.innerHTML = '';
+            }
         }
 
 
@@ -12727,10 +12747,7 @@ async function loadLearningStats() {
 
 
         const tb = document.getElementById('learningOutcomesBody');
-
-
-
-        const outcomes = outcomesData.outcomes || [];
+        const outcomes = (outcomesData && Array.isArray(outcomesData.outcomes)) ? outcomesData.outcomes : [];
 
 
 
@@ -12815,13 +12832,15 @@ async function loadLearningStats() {
 
 
     } catch (err) {
-
-
-
         console.error('Learning stats load error:', err);
-
-
-
+        const ingestBanner = document.getElementById('lsIngestAlertBanner');
+        if (ingestBanner) {
+            ingestBanner.style.display = 'block';
+            ingestBanner.style.background = 'rgba(239, 68, 68, 0.08)';
+            ingestBanner.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+            ingestBanner.style.color = '#fca5a5';
+            ingestBanner.innerHTML = `<strong style="color:#ef4444;">⚠️ Learning Telemetry Unavailable</strong> — ${_escHtml(err?.message || 'Failed to load learning stats')}`;
+        }
     }
 
 
@@ -23451,6 +23470,7 @@ let _currentEdgeAssetClass = 'all';
 // ═════════════════════════════════════════════════════════════════════════════════
 
 let _edgeAllSetups = [];
+let _edgeDisabledNotice = null;
 let _currentEdgeUniverse = 'all';
 let _currentEdgeFilter = 'all';
 let _edgeSearchQuery = '';
@@ -23465,6 +23485,7 @@ let _currentDrawerMarketData = null;
 
 async function loadEdgeTopSetups(universe = null, force = false) {
     if (universe) _currentEdgeUniverse = universe;
+    _edgeDisabledNotice = null;
     const body = document.getElementById('edgeTopSetupsBody');
     const spinner = document.getElementById('eeRefreshSpinner');
     if (spinner) spinner.style.animation = 'spin 0.8s linear infinite';
@@ -23535,9 +23556,13 @@ async function loadEdgeTopSetups(universe = null, force = false) {
         }
 
         let data = await setupsRes.json();
-        _edgeAllSetups = data.setups || [];
+        const isDisabledByMarketControl = Boolean(data && data.status === 'DISABLED_BY_MARKET_CONTROL');
+        _edgeDisabledNotice = isDisabledByMarketControl
+            ? (data.message || `${assetParam.toUpperCase()} is disabled while NSE Focus Mode is active.`)
+            : null;
+        _edgeAllSetups = Array.isArray(data && data.setups) ? data.setups : [];
         // If cold cache returned 0 setups for an active universe without force, try one fresh pass
-        if (_edgeAllSetups.length === 0 && !force) {
+        if (!isDisabledByMarketControl && _edgeAllSetups.length === 0 && !force) {
             try {
                 const retryRes = await fetchWithTimeout(
                     `${API}/api/edge/top-setups?asset_class=${assetParam}&limit=40&force_refresh=true`,
@@ -23672,11 +23697,11 @@ function renderEdgeMetrics(overviewData, setups) {
         if (rSub) rSub.textContent = '0 observations available';
     }
 
-    // 3. Bullish & Bearish Candidates
+    // 3. Bullish & Bearish Candidates (aligned with Score > +20 and < -20)
     const bullEl = document.getElementById('eeBullishCount');
     const bearEl = document.getElementById('eeBearishCount');
-    const bullCount = setups.filter(s => Number(s.edge_score || 0) > 0).length;
-    const bearCount = setups.filter(s => Number(s.edge_score || 0) < 0).length;
+    const bullCount = setups.filter(s => s && s.edge_score != null && Number(s.edge_score) > 20).length;
+    const bearCount = setups.filter(s => s && s.edge_score != null && Number(s.edge_score) < -20).length;
     if (bullEl) bullEl.textContent = `${bullCount} Assets`;
     if (bearEl) bearEl.textContent = `${bearCount} Assets`;
 
@@ -23684,9 +23709,12 @@ function renderEdgeMetrics(overviewData, setups) {
     const covEl = document.getElementById('eeCoverageVal');
     const covSub = document.getElementById('eeCoverageSub');
     if (setups.length) {
-        const avgCov = setups.reduce((acc, s) => acc + (Number(s.factor_coverage_pct) || 100), 0) / setups.length;
+        const avgCov = setups.reduce((acc, s) => acc + (s.factor_coverage_pct != null ? Number(s.factor_coverage_pct) : 100), 0) / setups.length;
         if (covEl) covEl.textContent = `${avgCov.toFixed(1)}%`;
         if (covSub) covSub.textContent = `${setups.length} assets fully verified`;
+    } else {
+        if (covEl) covEl.textContent = '—';
+        if (covSub) covSub.textContent = _edgeDisabledNotice ? 'Disabled by NSE Focus Mode' : '0 setups available';
     }
 
     // 5. Macro & Energy Alert
@@ -23765,8 +23793,17 @@ function renderEdgeTable() {
             vA = Number(a.macro || 0);
             vB = Number(b.macro || 0);
         } else if (_edgeSortColumn === 'institutional') {
-            vA = Number(a.cot || 0);
-            vB = Number(b.cot || 0);
+            const getInstNum = (item) => {
+                const clsNorm = (item.asset_class || '').toLowerCase();
+                if (clsNorm === 'forex' && item.cot != null) return Number(item.cot);
+                const rs = item.factors && item.factors.sector_rs && item.factors.sector_rs.value;
+                if (rs != null && Number.isFinite(Number(rs))) return Number(rs);
+                const sn = item.factors && item.factors.sentiment && item.factors.sentiment.value;
+                if (sn != null && Number.isFinite(Number(sn))) return Number(sn);
+                return Number(item.cot || 0);
+            };
+            vA = getInstNum(a);
+            vB = getInstNum(b);
         } else if (_edgeSortColumn === 'sentiment') {
             vA = Number(a.sentiment || 0);
             vB = Number(b.sentiment || 0);
@@ -23786,15 +23823,23 @@ function renderEdgeTable() {
     if (countBadge) countBadge.textContent = `${filtered.length} of ${_edgeAllSetups.length} setups`;
 
     if (!filtered.length) {
-        body.innerHTML = `<tr><td colspan="13" class="empty-row">
-            No active setups matching current universe/filters.
-            <button onclick="switchEdgeUniverse('all');setEdgeSecondaryFilter('all');" style="margin-left:8px;background:none;border:none;color:#38bdf8;cursor:pointer;text-decoration:underline;">Reset Filters</button>
-        </td></tr>`;
+        if (_edgeDisabledNotice) {
+            body.innerHTML = `<tr><td colspan="13" class="empty-row" style="padding:2rem;">
+                <div style="font-size:0.95rem;font-weight:700;color:var(--amber,#f59e0b);margin-bottom:6px;">🛡️ NSE Focus Mode Active</div>
+                <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:12px;">${_escHtml(_edgeDisabledNotice)}</div>
+                <button class="btn btn-secondary" onclick="switchEdgeUniverse('nse')" style="font-size:0.75rem;padding:4px 12px;border-radius:4px;cursor:pointer;">Switch to NSE Equities</button>
+            </td></tr>`;
+        } else {
+            body.innerHTML = `<tr><td colspan="13" class="empty-row">
+                No active setups matching current universe/filters.
+                <button onclick="switchEdgeUniverse('all');setEdgeSecondaryFilter('all');" style="margin-left:8px;background:none;border:none;color:#38bdf8;cursor:pointer;text-decoration:underline;">Reset Filters</button>
+            </td></tr>`;
+        }
         return;
     }
 
     body.innerHTML = filtered.map((s, idx) => {
-        const score = Number(s.edge_score || 0);
+        const score = (s.edge_score != null && Number.isFinite(Number(s.edge_score))) ? Number(s.edge_score) : 0;
         const scoreColor = score >= 50 ? '#10b981' : score >= 20 ? '#38bdf8' : score >= 0 ? '#60a5fa' : score >= -20 ? '#f59e0b' : '#ef4444';
         const sym = _escHtml(s.symbol || '—');
         const rank = idx + 1;
@@ -23834,11 +23879,30 @@ function renderEdgeTable() {
         const momColor = s.momentum != null ? (Number(s.momentum) >= 0 ? 'var(--bull, #10b981)' : 'var(--bear, #ef4444)') : 'var(--text-2)';
 
         const macroStr = s.macro != null ? Number(s.macro).toFixed(1) : '—';
-        const instStr = s.cot != null && cls === 'forex' ? Number(s.cot).toFixed(1) : (cls === 'nse' ? '+FII Buy' : 'N/A');
+        const rsFactor = s.factors && s.factors.sector_rs ? s.factors.sector_rs : null;
+        const sentFactor = s.factors && s.factors.sentiment ? s.factors.sentiment : null;
+        let instStr = '—';
+        let instTitle = '';
+        if (cls === 'forex' && s.cot != null && Number.isFinite(Number(s.cot))) {
+            const cotNum = Number(s.cot);
+            instStr = `${cotNum >= 0 ? '+' : ''}${cotNum.toFixed(1)}`;
+            instTitle = 'CFTC COT Positioning';
+        } else if (rsFactor && rsFactor.value != null && Number.isFinite(Number(rsFactor.value))) {
+            const rsNum = Number(rsFactor.value);
+            instStr = `RS ${rsNum >= 0 ? '+' : ''}${rsNum.toFixed(1)}`;
+            instTitle = rsFactor.detail || 'Sector Relative Strength vs Benchmark';
+        } else if (sentFactor && sentFactor.value != null && Number.isFinite(Number(sentFactor.value))) {
+            const snNum = Number(sentFactor.value);
+            instStr = `Sent ${snNum >= 0 ? '+' : ''}${snNum.toFixed(1)}`;
+            instTitle = sentFactor.detail || 'News Sentiment Factor';
+        } else if (s.cot != null && s.cot !== 0 && Number.isFinite(Number(s.cot))) {
+            const cotNum = Number(s.cot);
+            instStr = `${cotNum >= 0 ? '+' : ''}${cotNum.toFixed(1)}`;
+        }
         const sentStr = s.sentiment != null ? `${Number(s.sentiment) > 0 ? '+' : ''}${Number(s.sentiment).toFixed(1)}` : '—';
         const sentColor = s.sentiment != null ? (Number(s.sentiment) > 0 ? 'var(--bull, #10b981)' : (Number(s.sentiment) < 0 ? 'var(--bear, #ef4444)' : 'var(--text-2)')) : 'var(--text-2)';
         const riskStr = s.risk != null ? Number(s.risk).toFixed(1) : '—';
-        const confStr = s.confidence != null ? `${(Number(s.confidence) * 100).toFixed(0)}%` : '100%';
+        const confStr = (s.confidence != null && Number.isFinite(Number(s.confidence))) ? `${(Number(s.confidence) * 100).toFixed(0)}%` : '—';
 
         return `<tr>
             <td style="font-family:var(--font-mono);font-weight:700;color:var(--text-3);">#${rank}</td>
@@ -23858,7 +23922,7 @@ function renderEdgeTable() {
             </td>
             <td><span class="ee-bias-pill ${biasCls}">${bias}</span></td>
             <td style="font-family:var(--font-mono);color:var(--text-2);">${macroStr}</td>
-            <td style="font-family:var(--font-mono);color:var(--text-2);font-size:0.74rem;">${instStr}</td>
+            <td style="font-family:var(--font-mono);color:var(--text-2);font-size:0.74rem;"${instTitle ? ` title="${_escHtml(instTitle)}"` : ''}>${_escHtml(instStr)}</td>
             <td style="font-family:var(--font-mono);color:${sentColor};">${sentStr}</td>
             <td style="font-family:var(--font-mono);color:${momColor};font-weight:600;">${momStr}</td>
             <td style="font-family:var(--font-mono);color:var(--text-2);">${riskStr}</td>
@@ -24224,90 +24288,44 @@ async function loadEdgeMacroHeatmap() {
 
 
         const rawHeatmap = data.heatmap || {};
+        const fmtHmFactor = (val) => (val != null && Number.isFinite(Number(val)) ? Number(val).toFixed(1) : '—');
         const heatmap = Array.isArray(rawHeatmap)
             ? rawHeatmap
             : Object.entries(rawHeatmap).map(([k, v]) => ({
-                symbol: `${k.toUpperCase()} (${v.sample_symbol || ''})`,
+                symbol: `${k.toUpperCase()} (${(v && v.sample_symbol) || ''})`,
                 category: k.toUpperCase(),
-                score: Number(v.edge_score || 50),
-                summary: `Macro ${v.macro_score ?? '—'} · Sentiment ${v.sentiment_score ?? '—'} · Risk ${v.risk_score ?? '—'}`,
-                regime: v.status || 'READY'
+                score: (v && v.edge_score != null && Number.isFinite(Number(v.edge_score))) ? Number(v.edge_score) : 0,
+                summary: (v && v.summary) || `Macro ${fmtHmFactor(v && v.macro_score)} · Sentiment ${fmtHmFactor(v && v.sentiment_score)} · Risk ${fmtHmFactor(v && v.risk_score)}`,
+                status: (v && v.status) || 'READY'
             }));
         if (!heatmap.length) {
             grid.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem;">No macro heatmap data available.</p>';
             return;
         }
 
-
-
         grid.innerHTML = `
-
-
-
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:1rem;">
-
-
-
                 ${heatmap.map(item => {
-
-
-
-                    const score = Number(item.score || 0);
-
-
-
-                    const color = score >= 70 ? 'var(--green)' : score >= 50 ? 'var(--amber)' : 'var(--red)';
-
-
-
-                    const bg = score >= 70 ? 'rgba(16,185,129,0.08)' : score >= 50 ? 'rgba(245,158,11,0.08)' : 'rgba(239,68,68,0.08)';
-
-
-
+                    const score = (item.score != null && Number.isFinite(Number(item.score))) ? Number(item.score) : 0;
+                    const color = score >= 20 ? 'var(--green, #10b981)' : score <= -20 ? 'var(--red, #ef4444)' : 'var(--amber, #f59e0b)';
+                    const bg = score >= 20 ? 'rgba(16,185,129,0.08)' : score <= -20 ? 'rgba(239,68,68,0.08)' : 'rgba(245,158,11,0.08)';
+                    const scoreStr = `${score > 0 ? '+' : ''}${score.toFixed(1)}`;
+                    const statusLabel = item.status || (item.regime && item.regime !== 'DURABLE_FALLBACK' ? item.regime : '');
+                    const summaryText = item.summary || (item.regime && item.regime !== 'DURABLE_FALLBACK' ? item.regime : 'Macro regime aligned');
+                    const statusPill = statusLabel
+                        ? `<span style="font-size:0.62rem;font-family:var(--font-mono);padding:1px 5px;border-radius:4px;border:1px solid var(--border-color);color:var(--text-muted);margin-left:6px;">${_escHtml(statusLabel === 'DURABLE_FALLBACK' ? 'FALLBACK' : statusLabel)}</span>`
+                        : '';
                     return `
-
-
-
                         <div class="intel-card" style="padding:1rem;background:${bg};border:1px solid var(--border-color);border-radius:8px;">
-
-
-
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-
-
-
-                                <strong>${_escHtml(item.symbol || item.category || 'Asset')}</strong>
-
-
-
-                                <span style="font-family:var(--font-mono);font-weight:800;color:${color};font-size:1.1rem;">${score.toFixed(1)}</span>
-
-
-
+                                <div><strong>${_escHtml(item.symbol || item.category || 'Asset')}</strong>${statusPill}</div>
+                                <span style="font-family:var(--font-mono);font-weight:800;color:${color};font-size:1.1rem;">${scoreStr}</span>
                             </div>
-
-
-
-                            <div style="font-size:0.75rem;color:var(--text-muted);">${_escHtml(item.regime || item.summary || 'Macro regime aligned')}</div>
-
-
-
+                            <div style="font-size:0.75rem;color:var(--text-muted);">${_escHtml(summaryText)}</div>
                         </div>
-
-
-
                     `;
-
-
-
                 }).join('')}
-
-
-
             </div>
-
-
-
         `;
 
 
@@ -27079,8 +27097,9 @@ async function loadNextDayPicks(reportId = null) {
             screenedDetailEl.style.color = '#10b981';
         }
         if (qualifiedCountEl) {
-            const qCount = report.qualified_count || (report.picks ? report.picks.length : 0);
-            qualifiedCountEl.textContent = `${qCount} Setups`;
+            const qCount = report.qualified_count ?? (report.picks ? report.picks.length : 0);
+            const isStandDown = report.status === 'NO_QUALIFIED_SETUPS';
+            qualifiedCountEl.textContent = isStandDown && qCount === 0 ? '0 Setups (Stand-Down)' : `${qCount} Setups`;
             qualifiedCountEl.style.color = qCount > 0 ? '#10b981' : '#f59e0b';
         }
         if (generatedAtEl) {
@@ -27101,7 +27120,7 @@ async function loadNextDayPicks(reportId = null) {
             reportIdEl.textContent = `ID: ${report.report_id || '--'}`;
         }
 
-        // Render Picks or Empty State
+        // Render Picks or Honest Empty / Generating State
         const picks = report.picks || [];
         if (picks.length === 0 || report.status === 'NO_QUALIFIED_SETUPS') {
             if (grid) grid.style.display = 'none';
@@ -27109,8 +27128,24 @@ async function loadNextDayPicks(reportId = null) {
                 emptyCard.style.display = 'block';
                 const emptyTitle = document.getElementById('ndpEmptyTitle');
                 const emptyDesc = document.getElementById('ndpEmptyDesc');
-                if (emptyTitle) emptyTitle.textContent = '🛡️ Capital Preservation Mode: NO QUALIFIED TRADES TODAY';
-                if (emptyDesc) emptyDesc.textContent = report.status_reason || 'All screened Tier-1 equities failed strict noise-floor gates (≥ 1.30x ATR), statutory delivery friction (0.25%), or structural target reachability. TradeAI PRO preserves capital rather than forcing low-edge trades.';
+                const emptyBadge = document.getElementById('ndpEmptyStatusBadge');
+                const rptStatus = String(report.status || 'NO_QUALIFIED_SETUPS').toUpperCase();
+                const isGenerating = rptStatus === 'GENERATING' || rptStatus === 'WARMING_UP' || rptStatus === 'PENDING_GENERATION';
+                if (emptyTitle) {
+                    emptyTitle.textContent = isGenerating
+                        ? '⏳ Post-Close Research Screening in Progress'
+                        : '🛡️ Capital Preservation Mode: NO QUALIFIED SETUPS';
+                }
+                if (emptyDesc) {
+                    emptyDesc.textContent = report.status_reason || report.message || (
+                        isGenerating
+                            ? 'Tier-1 NSE equities are being screened asynchronously in the background. Please refresh in a few seconds.'
+                            : 'All screened Tier-1 equities failed strict Risk:Reward (≥ 1.5x), volume, or trend-strength gates. TradeAI PRO preserves capital rather than forcing low-edge trades.'
+                    );
+                }
+                if (emptyBadge) {
+                    emptyBadge.textContent = `Pipeline Status: ${rptStatus}`;
+                }
             }
         } else {
             if (emptyCard) emptyCard.style.display = 'none';
@@ -27323,7 +27358,7 @@ async function loadNextDayPicksHistory() {
         // Update select
         const currentSelected = select.value;
         select.innerHTML = '<option value="">Latest Published Report</option>' +
-            history.map(h => `<option value="${escapeHtml(h.report_id)}">${escapeHtml(h.report_id)} · ${escapeHtml(h.target_session_date || h.target_date || '')} (${h.picks_count || 0} picks)</option>`).join('');
+            history.map(h => `<option value="${escapeHtml(h.report_id)}">${escapeHtml(h.report_id)} · ${escapeHtml(h.target_session_date || h.target_date || '')} (${h.picks_count || 0} picks${h.status === 'NO_QUALIFIED_SETUPS' ? ' · Stand-Down' : ''})</option>`).join('');
         if (currentSelected) select.value = currentSelected;
 
         // Render Outcome Resolution Table
@@ -27427,7 +27462,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 }, 60000, 1);
                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                 const res = await resp.json();
-                alert(`Research pipeline complete. Generated ${res.picks ? res.picks.length : 0} qualified setups for target session.`);
+                const resPicks = res.picks ? res.picks.length : 0;
+                if (res.status === 'NO_QUALIFIED_SETUPS' || resPicks === 0) {
+                    alert(`Research pipeline complete: NO_QUALIFIED_SETUPS (${res.status_reason || 'No candidates met strict R:R >= 1.5x & quality gates'}).`);
+                } else {
+                    alert(`Research pipeline complete. Generated ${resPicks} qualified setups for target session.`);
+                }
                 await loadNextDayPicks();
             } catch (err) {
                 alert(`Pipeline execution error: ${err.message}`);

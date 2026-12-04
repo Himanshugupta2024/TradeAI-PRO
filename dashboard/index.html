@@ -5645,6 +5645,8 @@
 
                 </div>
 
+                <div id="lsIngestAlertBanner" style="display:none;margin-top:0.75rem;padding:0.65rem 0.85rem;border-radius:8px;font-size:0.78rem;line-height:1.45;font-family:var(--font-mono,monospace);"></div>
+
                 <div id="lsHealthHint" style="font-size:0.72rem;color:var(--text-muted);margin-top:0.75rem;">Learning gets more stable after enough closed trades across different regimes.</div>
 
             </div>
@@ -7139,7 +7141,7 @@
 
                                     <th style="min-width:64px;" onclick="sortEdgeTable('macro')">Macro ⬍</th>
 
-                                    <th style="min-width:76px;" onclick="sortEdgeTable('institutional')">Inst. Flow ⬍</th>
+                                    <th style="min-width:76px;" onclick="sortEdgeTable('institutional')" title="CFTC COT for Forex · Sector RS / Sentiment Factor for Equities">Inst. / RS ⬍</th>
 
                                     <th style="min-width:64px;" onclick="sortEdgeTable('sentiment')">News ⬍</th>
 
@@ -7616,7 +7618,7 @@
                     <p style="font-size: 0.875rem; color: var(--text-secondary); max-width: 580px; margin: 0 auto 1.25rem; line-height: 1.5;" id="ndpEmptyDesc">
                         All screened Tier-1 equities failed one or more risk criteria (minimum 1.5x Risk-Reward, confirming regime alignment, or clean technical invalidation). TradeAI PRO preserves capital rather than forcing low-edge trades.
                     </p>
-                    <span class="badge" style="background: rgba(100, 116, 139, 0.15); color: var(--text-muted); padding: 4px 10px; border-radius: 6px; font-size: 0.75rem;">Pipeline Status: HONEST_EMPTY_STATE</span>
+                    <span class="badge" id="ndpEmptyStatusBadge" style="background: rgba(100, 116, 139, 0.15); color: var(--text-muted); padding: 4px 10px; border-radius: 6px; font-size: 0.75rem;">Pipeline Status: NO_QUALIFIED_SETUPS</span>
                 </div>
 
                 <!-- Historical Outcome Resolution Section -->
