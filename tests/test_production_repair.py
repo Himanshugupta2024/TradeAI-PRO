@@ -11,7 +11,7 @@ from dataclasses import asdict
 import pandas as pd
 import pytest
 
-from agents.analytics.trade_journal import TradeJournal
+from agents.analytics.trade_journal import SignalOutcome, TradeJournal
 from agents.execution.paper_trading import PaperTradingEngine
 from agents.intraday_engine.types import (
     IntradaySignal,
@@ -305,6 +305,54 @@ def test_trade_journal_scorecard_mathematical_integrity():
     """Verify Scorecard calculates resolved_win_rate strictly on resolved trades."""
     journal = TradeJournal()
     scorecard = journal.get_scorecard()
+
+    if scorecard["total_signals"] == 0:
+        # Clean CI/standalone DB has no prior closed trades; seed in-memory sample
+        # so the scorecard math invariant holds independent of test execution order.
+        journal._loaded = True
+        journal._records = [
+            SignalOutcome(
+                symbol="RELIANCE",
+                timestamp="2026-12-01T10:00:00+05:30",
+                signal="LONG",
+                quality_score=80,
+                quality_grade="A",
+                regime="TRENDING",
+                hour_ist=10,
+                confidence=80.0,
+                data_quality=100.0,
+                outcome=1,
+                realized_r=2.0,
+            ),
+            SignalOutcome(
+                symbol="TCS",
+                timestamp="2026-12-01T11:00:00+05:30",
+                signal="LONG",
+                quality_score=75,
+                quality_grade="B",
+                regime="TRENDING",
+                hour_ist=11,
+                confidence=75.0,
+                data_quality=100.0,
+                outcome=-1,
+                false_reason="NO_FOLLOW_THROUGH",
+                realized_r=-1.0,
+            ),
+            SignalOutcome(
+                symbol="INFY",
+                timestamp="2026-12-01T12:00:00+05:30",
+                signal="LONG",
+                quality_score=70,
+                quality_grade="B",
+                regime="RANGING",
+                hour_ist=12,
+                confidence=70.0,
+                data_quality=100.0,
+                outcome=0,
+                realized_r=0.0,
+            ),
+        ]
+        scorecard = journal.get_scorecard()
 
     total = scorecard["total_signals"]
     resolved = scorecard["resolved"]
