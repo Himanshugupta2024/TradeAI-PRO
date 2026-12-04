@@ -26,6 +26,8 @@ import concurrent.futures
 import email.utils
 import logging
 import math
+import re
+import threading
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -44,16 +46,92 @@ STATE_KEY_LATEST = "next_day_picks:latest"
 STATE_KEY_INDEX = "next_day_picks:index"
 STATE_KEY_ARCHIVE_PREFIX = "next_day_picks:archive:"
 
-# Benchmark liquid universe for Next-Day equity research (32 diversified NSE large/mid-caps)
+# Benchmark liquid universe for Next-Day equity research (fallback when dynamic universe is unavailable)
 TIER1_RESEARCH_UNIVERSE = [
     "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK",
     "SBIN", "BHARTIARTL", "ITC", "KOTAKBANK", "LT",
-    "AXISBANK", "TATAMOTORS", "MARUTI", "SUNPHARMA", "TITAN",
+    "AXISBANK", "TMPV", "MARUTI", "SUNPHARMA", "TITAN",
     "BAJFINANCE", "ASIANPAINT", "M&M", "HCLTECH", "NTPC",
     "HAL", "BEL", "TATASTEEL", "JSWSTEEL", "TRENT",
     "DIXON", "CIPLA", "DRREDDY", "ADANIPORTS", "POWERGRID",
     "COALINDIA", "INDIGO",
 ]
+
+# Verified NSE F&O-eligible large/mid-cap symbols (SHORT picks restricted exclusively to this set)
+VERIFIED_FNO_UNIVERSE = frozenset({
+    "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL",
+    "ITC", "KOTAKBANK", "LT", "AXISBANK", "TMPV", "TMCV", "MARUTI", "SUNPHARMA",
+    "TITAN", "BAJFINANCE", "ASIANPAINT", "M&M", "HCLTECH", "NTPC", "HAL", "BEL",
+    "TATASTEEL", "JSWSTEEL", "TRENT", "DIXON", "CIPLA", "DRREDDY", "ADANIPORTS",
+    "POWERGRID", "COALINDIA", "INDIGO", "WIPRO", "ADANIENT", "HINDUNILVR",
+    "ULTRACEMCO", "BAJAJFINSV", "TECHM", "NESTLEIND", "ONGC", "GRASIM",
+    "HINDALCO", "EICHERMOT", "DIVISLAB", "APOLLOHOSP", "HEROMOTOCO", "BPCL",
+    "TATACONSUM", "SHRIRAMFIN", "SIEMENS", "ABB", "POLYCAB", "HAVELLS",
+    "DLF", "CHOLAFIN", "BANKBARODA", "PNB", "CANBK", "VEDL", "GAIL",
+})
+
+
+def is_verified_fno_symbol(symbol: str) -> bool:
+    """Return True if symbol belongs to the verified NSE F&O universe."""
+    clean = (symbol or "").strip().upper().replace(".NS", "")
+    if not clean or clean == "TATAMOTORS":
+        return False
+    if clean in VERIFIED_FNO_UNIVERSE:
+        return True
+    try:
+        from agents.intraday_engine.scanner import CORE_FNO_SYMBOLS
+        if clean in CORE_FNO_SYMBOLS and clean != "TATAMOTORS":
+            return True
+    except Exception:
+        pass
+    try:
+        from api.fno_client import _UNDERLYINGS_CACHE
+        items = _UNDERLYINGS_CACHE.get("items") or []
+        if clean in {str(x).strip().upper().replace(".NS", "") for x in items}:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _resolve_research_universe(limit: int = 40) -> List[str]:
+    """
+    Resolve liquid NSE equity research universe dynamically via resolve_dynamic_nse_universe(),
+    prioritizing Tier-1 large/mid-caps and excluding demerged tickers (TATAMOTORS).
+    """
+    ordered: List[str] = []
+    seen: set[str] = set()
+    tier1_set = set(TIER1_RESEARCH_UNIVERSE)
+
+    def _add(sym: str) -> None:
+        clean = (sym or "").strip().upper().replace(".NS", "")
+        if not clean or clean == "TATAMOTORS" or "/" in clean or clean in seen:
+            return
+        seen.add(clean)
+        ordered.append(clean)
+
+    try:
+        from agents.selector.universe import resolve_dynamic_nse_universe
+        dyn_syms, _ = resolve_dynamic_nse_universe()
+        if dyn_syms:
+            dyn_set = {s.strip().upper().replace(".NS", "") for s in dyn_syms}
+            for s in TIER1_RESEARCH_UNIVERSE:
+                if s in dyn_set:
+                    _add(s)
+            for s in dyn_syms:
+                if len(ordered) >= limit:
+                    break
+                if s not in tier1_set:
+                    _add(s)
+    except Exception as exc:
+        logger.debug("Dynamic NSE universe fallback to TIER1_RESEARCH_UNIVERSE: %s", exc)
+
+    for s in TIER1_RESEARCH_UNIVERSE:
+        if len(ordered) >= limit:
+            break
+        _add(s)
+
+    return ordered[:limit]
 
 COMPANY_NAME_MAP = {
     "RELIANCE": "Reliance Industries Ltd.",
@@ -67,6 +145,8 @@ COMPANY_NAME_MAP = {
     "KOTAKBANK": "Kotak Mahindra Bank Ltd.",
     "LT": "Larsen & Toubro Ltd.",
     "AXISBANK": "Axis Bank Ltd.",
+    "TMPV": "Tata Motors Passenger Vehicles Ltd.",
+    "TMCV": "Tata Motors Commercial Vehicles Ltd.",
     "TATAMOTORS": "Tata Motors Ltd.",
     "MARUTI": "Maruti Suzuki India Ltd.",
     "SUNPHARMA": "Sun Pharmaceutical Industries Ltd.",
@@ -102,6 +182,8 @@ SECTOR_MAP = {
     "KOTAKBANK": "Banking & Financials",
     "LT": "Infrastructure & Capital Goods",
     "AXISBANK": "Banking & Financials",
+    "TMPV": "Automobile",
+    "TMCV": "Automobile",
     "TATAMOTORS": "Automobile",
     "MARUTI": "Automobile",
     "SUNPHARMA": "Pharmaceuticals & Healthcare",
@@ -128,9 +210,14 @@ SECTOR_MAP = {
 
 # ── Calendar & Cutoff Policy ──────────────────────────────────────────────────
 
+_MARKET_OPEN_IST = dtime(9, 15)
 _MARKET_CLOSE_IST = dtime(15, 30)
 _EOD_PUBLISH_CUTOFF_IST = dtime(16, 30)
 _MAX_CATALYST_AGE_DAYS = 7
+_MODEL_VERSION = "NextDay-Confluence-v2.4"
+
+_BG_REFRESH_LOCK = threading.Lock()
+_BG_REFRESH_THREAD: Optional[threading.Thread] = None
 
 _SEO_SPAM_PATTERNS = (
     "simply wall st",
@@ -142,15 +229,43 @@ _SEO_SPAM_PATTERNS = (
     "alphaspread",
     "stock forecast",
     "analyst predictions",
+    "share price",
     "share price today",
     "stock price and chart",
     "stock price today",
+    "stock price",
     "share price target",
+    "option chain",
+    "yahoo! finance",
+    "yahoo finance",
+    "ilearn",
     "should you buy",
     "upcoming dividend",
     "prediction 202",
     "multibagger",
     "technical analysis &",
+)
+
+_BULLISH_CATALYST_RE = re.compile(
+    r"\b(?:gain|gains|surge|surges|surged|record|jump|jumps|jumped|rally|rallies|rallied|"
+    r"win|wins|won|secures|secured|profit|beats|beat|growth|upgrade|upgraded|approves|approved|"
+    r"breakout|outperform)\b",
+    re.IGNORECASE,
+)
+_BEARISH_CATALYST_RE = re.compile(
+    r"\b(?:fall|falls|fell|drop|drops|dropped|plunge|plunges|plunged|loss|losses|probe|"
+    r"miss|misses|missed|drag|drags|downgrade|downgraded|slump|slumps|slumped|decline|declines|"
+    r"selloff|cut|cuts|warning|penalty)\b",
+    re.IGNORECASE,
+)
+_DISCLOSURE_SOURCE_RE = re.compile(
+    r"\b(?:nse|bse|sebi|exchange filing|regulatory)\b",
+    re.IGNORECASE,
+)
+_DISCLOSURE_EVENT_RE = re.compile(
+    r"\b(?:q[1-4]|earnings|wins order|secures order|contract|acquisition|merger|dividend|"
+    r"board approves|exchange filing|results)\b",
+    re.IGNORECASE,
 )
 
 
@@ -215,6 +330,11 @@ def resolve_next_trading_session(
     now_ist = _to_ist(ref_dt)
     today_ist = now_ist.date()
 
+    is_pre_open_weekday = (
+        today_ist.weekday() < 5
+        and not is_holiday(today_ist)
+        and now_ist.time() < _MARKET_OPEN_IST
+    )
     if today_ist.weekday() >= 5 or is_holiday(today_ist):
         source_date = _previous_regular_trading_day(today_ist)
     elif now_ist.time() < _MARKET_CLOSE_IST:
@@ -223,11 +343,12 @@ def resolve_next_trading_session(
     else:
         source_date = today_ist
 
-    # Scan forward from today for the next eligible REGULAR trading session (Mon-Fri, non-holiday)
-    candidate_date = today_ist + timedelta(days=1)
+    # Pre-open weekday (< 09:15 IST): target today's upcoming regular session rather than skipping a day.
+    start_scan = today_ist if is_pre_open_weekday else (today_ist + timedelta(days=1))
+    candidate_date = start_scan
     special_notes_list = []
 
-    check_date = today_ist + timedelta(days=1)
+    check_date = start_scan
     while check_date.weekday() >= 5 or is_holiday(check_date):
         h_name = get_holiday_name(check_date)
         if "Diwali" in h_name or "Muhurat" in h_name or (check_date.month == 11 and check_date.day == 8):
@@ -282,6 +403,22 @@ def _compute_eod_technical_metrics(df: pd.DataFrame) -> Dict[str, Any]:
     atr14 = float(pd.Series(tr).rolling(14).mean().iloc[-1]) if len(tr) >= 14 else float(last_high - last_low)
     if atr14 <= 0 or math.isnan(atr14):
         atr14 = max(last_close * 0.015, 1.0)
+
+    # ADX 14 (Wilder's Smoothing)
+    adx14 = 0.0
+    if len(tr) >= 14:
+        up_move = highs[1:] - highs[:-1]
+        down_move = lows[:-1] - lows[1:]
+        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+        tr_s = pd.Series(tr).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+        plus_di = 100.0 * (pd.Series(plus_dm).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean() / tr_s.replace(0, np.nan))
+        minus_di = 100.0 * (pd.Series(minus_dm).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean() / tr_s.replace(0, np.nan))
+        di_sum = (plus_di + minus_di).replace(0, np.nan)
+        dx = (100.0 * (plus_di - minus_di).abs() / di_sum).fillna(0.0)
+        adx_val = float(dx.ewm(alpha=1 / 14, min_periods=min(14, len(dx)), adjust=False).mean().iloc[-1])
+        if math.isfinite(adx_val):
+            adx14 = adx_val
 
     # RSI 14 (Wilder's Smoothing)
     delta = s_closes.diff()
@@ -360,6 +497,7 @@ def _compute_eod_technical_metrics(df: pd.DataFrame) -> Dict[str, Any]:
         "ema200": round(ema200, 2),
         "atr14": round(atr14, 2),
         "rsi14": round(rsi14, 1),
+        "adx14": round(adx14, 1),
         "pivot": round(pivot, 2),
         "r1": round(r1, 2),
         "s1": round(s1, 2),
@@ -508,21 +646,16 @@ def _discover_catalysts_for_symbol(symbol: str, cutoff_date: date) -> List[Dict[
                 if age_days > _MAX_CATALYST_AGE_DAYS or age_days < -1.0:
                     continue
 
-                h_lower = headline.lower()
-                s_lower = source.lower()
-                is_disclosure_source = any(s in s_lower for s in ("nse", "bse", "exchange", "regulatory", "business standard", "economic times", "livemint", "reuters", "moneycontrol"))
-                is_corporate_event = any(k in h_lower for k in ("q1 ", "q2 ", "q3 ", "q4 ", "earnings", "wins order", "secures order", "contract", "acquisition", "merger", "dividend", "board approves", "results", "profit"))
+                is_disclosure_source = bool(_DISCLOSURE_SOURCE_RE.search(source))
+                is_corporate_event = bool(_DISCLOSURE_EVENT_RE.search(headline))
                 category = "CONFIRMED_DISCLOSURE" if (is_corporate_event and is_disclosure_source) else "FINANCIAL_NEWS"
 
-                impact = (
-                    "BULLISH"
-                    if any(w in h_lower for w in ["gain", "surge", "record", "jump", "high", "rally", "win", "secures", "profit", "beats", "growth", "upgrade", "approves"])
-                    else (
-                        "BEARISH"
-                        if any(w in h_lower for w in ["fall", "drop", "plunge", "loss", "probe", "down", "miss", "drag", "downgrade", "slump"])
-                        else "NEUTRAL"
-                    )
-                )
+                if _BULLISH_CATALYST_RE.search(headline):
+                    impact = "BULLISH"
+                elif _BEARISH_CATALYST_RE.search(headline):
+                    impact = "BEARISH"
+                else:
+                    impact = "NEUTRAL"
 
                 real_catalysts.append({
                     "headline": headline,
@@ -557,6 +690,51 @@ def _discover_catalysts_for_symbol(symbol: str, cutoff_date: date) -> List[Dict[
 
 # ── Core Candidate Analysis & Ranking Engine ──────────────────────────────────
 
+def _get_edge_and_learned_scores(
+    symbol: str,
+    bias: str,
+    benchmark_trend: str,
+    is_breakout: bool,
+    edge_breakdown: Optional[Any] = None,
+) -> Tuple[Optional[float], float, float]:
+    """
+    Resolve cached EdgeScore alignment (0-100) and Feedback WeightAdapter regime/strategy
+    multiplier from learned_weights:v1 without blocking on uncached network calls.
+    """
+    raw_edge: Optional[float] = None
+    try:
+        bd = edge_breakdown
+        if bd is None:
+            from agents.macro.edge_score_engine import EdgeScoreEngine
+            bd = EdgeScoreEngine()._load_cache(symbol)
+        if bd is not None and getattr(bd, "edge_score", None) is not None:
+            val = float(bd.edge_score)
+            if math.isfinite(val):
+                raw_edge = val
+    except Exception:
+        raw_edge = None
+
+    if raw_edge is not None:
+        edge_component = (50.0 + raw_edge * 0.5) if bias == "LONG" else (50.0 - raw_edge * 0.5)
+        edge_component = round(max(0.0, min(100.0, edge_component)), 1)
+    else:
+        edge_component = 50.0
+
+    learned_multiplier = 1.0
+    try:
+        from agents.analytics.feedback_loop import WeightAdapter
+        regime_key = "TRENDING" if benchmark_trend in ("BULLISH", "BEARISH") else "RANGING"
+        strategy_key = "BREAKOUT" if is_breakout else "EMA_CROSS"
+        weights = WeightAdapter().get_regime_weights(regime_key)
+        strat_w = float(weights.get(strategy_key, 1.0))
+        comb_w = float(weights.get("COMBINED", 1.0))
+        learned_multiplier = round(max(0.75, min(1.25, (strat_w * 0.6) + (comb_w * 0.4))), 3)
+    except Exception:
+        learned_multiplier = 1.0
+
+    return raw_edge, edge_component, learned_multiplier
+
+
 def analyze_candidate(
     symbol: str,
     df: pd.DataFrame,
@@ -564,6 +742,8 @@ def analyze_candidate(
     target_date: date,
     benchmark_trend: str = "BULLISH",
     ref_dt: Optional[datetime] = None,
+    edge_breakdown: Optional[Any] = None,
+    strict_freshness: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Perform deep Section 6B multi-factor analysis on a single candidate.
@@ -575,6 +755,18 @@ def analyze_candidate(
     if not metrics:
         return None
     bar_date = _extract_last_bar_date(df) or source_date
+
+    # Freshness gate: reject stale bars (bar_date < source_date) on live/current session runs
+    today_real_ist = datetime.now(_IST).date()
+    enforce_fresh = (
+        strict_freshness
+        if strict_freshness is not None
+        else (source_date <= today_real_ist and (today_real_ist - source_date).days <= 7)
+    )
+    if enforce_fresh and bar_date < source_date:
+        logger.debug("%s disqualified: stale bar_date %s < source_date %s", symbol, bar_date, source_date)
+        return None
+
     bar_complete = is_eod_bar_complete(bar_date, now_ist)
     freshness_label = (
         f"EOD Completed Bar ({bar_date.isoformat()})"
@@ -585,6 +777,7 @@ def analyze_candidate(
     close = metrics["close"]
     atr = metrics["atr14"]
     rsi = metrics["rsi14"]
+    adx = metrics.get("adx14", 0.0)
     vol_ratio = metrics["vol_ratio"]
     ema20 = metrics["ema20"]
     ema50 = metrics["ema50"]
@@ -594,9 +787,23 @@ def analyze_candidate(
     r2 = metrics["r2"]
     s2 = metrics["s2"]
 
-    # 1. Directional Bias & Scoring (Balanced Confluence Model)
-    bull_points = 50.0
-    bear_points = 50.0
+    # Minimum participation & trend-strength gates
+    if vol_ratio < 1.0:
+        logger.debug("%s disqualified: low volume ratio %.2fx < 1.0x", symbol, vol_ratio)
+        return None
+    if adx < 18.0:
+        logger.debug("%s disqualified: weak trend ADX(14)=%.1f < 18.0", symbol, adx)
+        return None
+
+    candle_range = max(metrics["high"] - metrics["low"], 0.001)
+    close_pos = (close - metrics["low"]) / candle_range
+    upper_wick_ratio = metrics.get("upper_wick_ratio", 0.0)
+    lower_wick_ratio = metrics.get("lower_wick_ratio", 0.0)
+    is_red = close < metrics["open"]
+
+    # 1. Directional Bias & Honest Technical Confluence Score
+    bull_points = 35.0
+    bear_points = 35.0
 
     if close > ema20 and ema20 > ema50:
         bull_points += 15.0
@@ -608,30 +815,49 @@ def analyze_candidate(
     elif close < ema200 * 0.995:
         bear_points += 10.0
 
-    if 45.0 <= rsi <= 68.0:
+    if 45.0 <= rsi <= 65.0:
         bull_points += 12.0
-    elif rsi > 68.0:
-        bull_points += 6.0  # Strong trend momentum with slight overbought discount
-    elif 32.0 <= rsi <= 48.0:
+    elif 65.0 < rsi <= 70.0:
+        bull_points += 6.0
+
+    if 32.0 <= rsi <= 52.0:
         bear_points += 12.0
     elif rsi < 32.0:
         bear_points += 6.0
 
-    if vol_ratio >= 1.25:
-        if close >= metrics["open"]:
-            bull_points += 10.0
-        else:
-            bear_points += 10.0
+    if vol_ratio >= 1.5:
+        vol_bonus = 12.0
+    elif vol_ratio >= 1.2:
+        vol_bonus = 8.0
+    else:
+        vol_bonus = 3.0
+
+    if not is_red:
+        bull_points += vol_bonus
+    else:
+        bear_points += vol_bonus
+
+    if adx >= 25.0:
+        bull_points += 8.0
+        bear_points += 8.0
+    else:
+        bull_points += 4.0
+        bear_points += 4.0
+
+    if close_pos >= 0.70:
+        bull_points += 5.0
+    elif close_pos <= 0.30:
+        bear_points += 5.0
 
     # Benchmark Regime Alignment
     if benchmark_trend == "BULLISH":
         bull_points += 8.0
     elif benchmark_trend == "BEARISH":
-        bear_points += 12.0
+        bear_points += 10.0
         bull_points -= 10.0
     elif benchmark_trend == "NEUTRAL":
-        bull_points -= 2.0
-        bear_points -= 2.0
+        bull_points -= 3.0
+        bear_points -= 3.0
 
     # Filter entangled EMAs (range-bound sideways chop)
     ema_separation_pct = abs(ema20 - ema50) / ema50 * 100.0 if ema50 > 0 else 0.0
@@ -642,48 +868,56 @@ def analyze_candidate(
 
     if bull_points >= 65.0 and bull_points >= bear_points + 4.0 and close > ema20 and ema20 > ema50:
         bias = "LONG"
-        tech_score = min(98.0, max(30.0, bull_points))
+        tech_score = round(min(98.0, max(30.0, bull_points)), 1)
     elif bear_points >= 65.0 and bear_points >= bull_points + 4.0 and close < ema20 and ema20 < ema50:
         bias = "SHORT"
-        tech_score = min(98.0, max(30.0, bear_points))
+        tech_score = round(min(98.0, max(30.0, bear_points)), 1)
     else:
         # Ambiguous chop: neither clean breakout nor breakdown
         return None
 
-    # Candlestick anatomy gate: filter severe upper-wick rejection for LONG, lower-wick absorption for SHORT
-    candle_range = max(metrics["high"] - metrics["low"], 0.001)
-    close_pos = (close - metrics["low"]) / candle_range
-    upper_wick_ratio = metrics.get("upper_wick_ratio", 0.0)
-    lower_wick_ratio = metrics.get("lower_wick_ratio", 0.0)
-    is_red = close < metrics["open"]
+    # Strict directional gates: RSI overbought cap, SHORT regime/F&O gate, breakout volume, price action
+    is_breakout = (
+        (bias == "LONG" and (close >= metrics.get("high_20d", close + 1.0) * 0.998 or close > r1))
+        or (bias == "SHORT" and (close <= metrics.get("low_20d", close - 1.0) * 1.002 or close < s1))
+    )
+    if is_breakout and vol_ratio < 1.2:
+        logger.debug("%s disqualified: breakout requires vol_ratio >= 1.2x (got %.2fx)", symbol, vol_ratio)
+        return None
 
     if bias == "LONG":
-        # Disqualify long breakout candidates if sellers rejected the highs:
-        # 1) Red candle with prominent upper wick (>35% of range)
-        # 2) Close trapped in bottom 35% of range with upper wick > 45%
-        # 3) Extreme upper wick >= 65% of entire candle range
-        if (is_red and upper_wick_ratio > 0.35) or (close_pos < 0.35 and upper_wick_ratio > 0.45) or (upper_wick_ratio >= 0.65):
-            logger.debug("%s disqualified: upper wick rejection (is_red=%s, close_pos=%.2f, upper_wick_ratio=%.2f)",
-                         symbol, is_red, close_pos, upper_wick_ratio)
+        if rsi > 70.0:
+            logger.debug("%s disqualified: LONG RSI(14)=%.1f > 70.0 overbought cap", symbol, rsi)
+            return None
+        if is_red or close_pos < 0.40:
+            logger.debug("%s disqualified: weak LONG close (is_red=%s, close_pos=%.2f)", symbol, is_red, close_pos)
+            return None
+        if upper_wick_ratio >= 0.65:
+            logger.debug("%s disqualified: extreme upper wick rejection (%.2f)", symbol, upper_wick_ratio)
             return None
     elif bias == "SHORT":
-        # Disqualify short breakdown candidates if buyers absorbed the lows:
-        # 1) Green candle with prominent lower shadow (>35% of range)
-        # 2) Close trapped in upper 65% of range with lower wick > 45%
-        # 3) Extreme lower shadow >= 65% of entire candle range
-        if ((not is_red) and lower_wick_ratio > 0.35) or (close_pos > 0.65 and lower_wick_ratio > 0.45) or (lower_wick_ratio >= 0.65):
-            logger.debug("%s disqualified: lower wick absorption (is_red=%s, close_pos=%.2f, lower_wick_ratio=%.2f)",
-                         symbol, is_red, close_pos, lower_wick_ratio)
+        if benchmark_trend != "BEARISH":
+            logger.debug("%s disqualified: SHORT restricted to BEARISH regime (got %s)", symbol, benchmark_trend)
+            return None
+        if not is_verified_fno_symbol(symbol):
+            logger.debug("%s disqualified: SHORT restricted to verified F&O universe", symbol)
+            return None
+        if (not is_red) or close_pos > 0.60:
+            logger.debug("%s disqualified: weak SHORT close (is_red=%s, close_pos=%.2f)", symbol, is_red, close_pos)
+            return None
+        if lower_wick_ratio >= 0.65:
+            logger.debug("%s disqualified: extreme lower wick absorption (%.2f)", symbol, lower_wick_ratio)
             return None
 
-    # 2. Catalysts (strictly fresh <=7d & direction-aligned)
+    # 2. Catalysts (strictly fresh <=7d, score only surfaced headlines + opposing penalty check)
     catalysts = _discover_catalysts_for_symbol(symbol, min(bar_date, now_ist.date()))
-    catalyst_score = _score_catalysts_for_bias(catalysts, bias)
+    opp_dir = "BEARISH" if bias == "LONG" else "BULLISH"
+    display_catalysts = [c for c in catalysts if c.get("impact") != opp_dir][:2]
+    opp_catalysts = [c for c in catalysts if c.get("impact") == opp_dir]
+    catalyst_score = _score_catalysts_for_bias(display_catalysts + opp_catalysts, bias)
     if catalyst_score < 50.0:
         logger.debug("%s disqualified: net opposing news catalysts (score=%.1f, bias=%s)", symbol, catalyst_score, bias)
         return None
-    opp_dir = "BEARISH" if bias == "LONG" else "BULLISH"
-    display_catalysts = [c for c in catalysts if c.get("impact") != opp_dir][:2]
     if not display_catalysts:
         display_catalysts = [
             {
@@ -697,39 +931,51 @@ def analyze_candidate(
             }
         ]
 
-    # 3. Fundamentals & Sector Context
-    sector = SECTOR_MAP.get(symbol, "Equities")
+    # 3. Sector, EdgeScore & Learned Weights Context
+    try:
+        from agents.selector.universe import get_symbol_sector
+        sector = get_symbol_sector(symbol)
+        if not sector or sector == "Others":
+            sector = SECTOR_MAP.get(symbol, "Equities")
+    except Exception:
+        sector = SECTOR_MAP.get(symbol, "Equities")
     company_name = COMPANY_NAME_MAP.get(symbol, symbol)
-    fundamentals_score = 80.0 if symbol in ("RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "LT") else 72.0
-    regime_score = 80.0 if benchmark_trend == "BULLISH" else 60.0
-    model_score = round(float(tech_score * 0.6 + catalyst_score * 0.4), 1)
 
-    # Composite Ranking Score (0 - 100)
-    composite_rank = round(
-        (tech_score * 0.35) +
-        (catalyst_score * 0.25) +
-        (fundamentals_score * 0.15) +
-        (regime_score * 0.10) +
-        (model_score * 0.15),
-        1
+    if (bias == "LONG" and benchmark_trend == "BULLISH") or (bias == "SHORT" and benchmark_trend == "BEARISH"):
+        regime_score = 75.0
+    elif benchmark_trend == "NEUTRAL":
+        regime_score = 48.0
+    else:
+        regime_score = 40.0
+
+    raw_edge_score, edge_component, learned_multiplier = _get_edge_and_learned_scores(
+        symbol=symbol,
+        bias=bias,
+        benchmark_trend=benchmark_trend,
+        is_breakout=is_breakout,
+        edge_breakdown=edge_breakdown,
     )
 
-    # 4. Construct Planned Trade Setup with Volatility-Scaled Reachability Gate
-    # Horizon is multi-session positional swing (3-4 sessions).
-    horizon_sessions = 3
+    # 4. Construct Planned Trade Setup with T+1 Realistic Reachability Gate
+    horizon_sessions = 1
     from api.fno_client import fetch_fno_analytics_sync
     fno_data = fetch_fno_analytics_sync(symbol=symbol, spot=close, atr=atr, days_to_expiry=float(horizon_sessions))
     ce_wall = fno_data.get("ce_wall")
     pe_wall = fno_data.get("pe_wall")
+    implied_1d = fno_data.get("implied_move_1d_pct")
     implied_5d = fno_data.get("implied_move_5d_pct")
     envelope_source = fno_data.get("envelope_source", "ATR_FALLBACK")
 
-    if envelope_source not in ("ATR_FALLBACK", "NO_CHAIN_DATA") and implied_5d and implied_5d > 0:
-        volatility_envelope = round(close * (implied_5d / 100.0), 2)
+    atr_t1_cap = round(atr * 2.0, 2)
+    if envelope_source not in ("ATR_FALLBACK", "NO_CHAIN_DATA") and implied_1d and implied_1d > 0:
+        volatility_envelope = round(close * (implied_1d / 100.0), 2)
+        max_reach_reward = round(min(max(volatility_envelope, atr * 1.5), atr_t1_cap), 2)
     else:
-        volatility_envelope = round(atr * 3.2, 2)  # Multi-session structural swing corridor
-    max_reach_reward = max(volatility_envelope, round(atr * 3.2, 2))
-    min_stop_distance = round(1.25 * atr, 2)  # Strictly >= 1.25x ATR to clear daily noise floor
+        max_reach_reward = atr_t1_cap
+
+    # T+1 stop distance anchored within [0.85 * ATR, 1.25 * ATR] so R:R >= 1.50 fits inside ~2.0 * ATR reach
+    min_stop_distance = round(0.85 * atr, 2)
+    max_stop_distance = round(1.25 * atr, 2)
     h20 = metrics.get("high_20d", 0.0)
     l20 = metrics.get("low_20d", 0.0)
     h60 = metrics.get("high_60d", 0.0)
@@ -742,13 +988,13 @@ def analyze_candidate(
         trigger_price = round(max(last_h * 1.001, r1 if (r1 > last_h and r1 <= last_h * 1.008) else last_h * 1.001), 2)
         trigger_zone = f"₹{round(trigger_price, 2)} – ₹{round(trigger_price + 0.25 * atr, 2)}"
 
-        # Structural stop: blend pivot and 5-day swing low anchored within [1.25*ATR, 2.2*ATR]
-        swing_floor = min(metrics["pivot"], metrics.get("low_5d", metrics["low"]) - 0.15 * atr)
+        # Structural stop: blend prior pivot and session low within [0.85*ATR, 1.25*ATR]
+        swing_floor = min(metrics["pivot"], metrics["low"] - 0.10 * atr)
         raw_risk = trigger_price - swing_floor
-        risk = round(max(min_stop_distance, min(2.2 * atr, raw_risk)), 2)
+        risk = round(max(min_stop_distance, min(max_stop_distance, raw_risk)), 2)
         stop_loss = round(trigger_price - risk, 2)
 
-        # Structural resistance targets within reachability corridor (>= 1.25x risk)
+        # Structural resistance targets within T+1 reachability corridor (>= 1.50x risk)
         structural_pool = [
             r1, r2, h20, h60,
             *metrics.get("swing_highs", []),
@@ -757,10 +1003,10 @@ def analyze_candidate(
         ]
         candidate_targets = [
             float(t) for t in structural_pool
-            if t and (trigger_price + 1.25 * risk) <= float(t) <= (trigger_price + max_reach_reward)
+            if t and (trigger_price + 1.50 * risk) <= float(t) <= (trigger_price + max_reach_reward)
         ]
         if ce_wall and ce_wall > trigger_price:
-            if (ce_wall - trigger_price) < (1.25 * risk):
+            if (ce_wall - trigger_price) < (1.50 * risk):
                 # Cramped by options call wall -> geometry fails cleanly below
                 candidate_targets = [float(ce_wall)]
             elif (ce_wall - trigger_price) <= max_reach_reward:
@@ -769,9 +1015,8 @@ def analyze_candidate(
         if candidate_targets:
             target_1 = round(min(candidate_targets), 2)
         else:
-            # Multi-month ATH breakout with no historical overhead bar: measured swing projection
             measured_ext = (0.618 * swing_range) + (0.35 * atr)
-            bounded_ext = max(1.28 * risk, min(max_reach_reward, measured_ext))
+            bounded_ext = min(max_reach_reward, measured_ext)
             target_1 = round(trigger_price + bounded_ext, 2)
 
         if ce_wall and ce_wall > trigger_price and target_1 > ce_wall:
@@ -788,9 +1033,9 @@ def analyze_candidate(
         trigger_price = round(min(last_l * 0.999, s1 if (s1 < last_l and s1 >= last_l * 0.992) else last_l * 0.999), 2)
         trigger_zone = f"₹{round(trigger_price - 0.25 * atr, 2)} – ₹{round(trigger_price, 2)}"
 
-        swing_ceil = max(metrics["pivot"], metrics.get("high_5d", metrics["high"]) + 0.15 * atr)
+        swing_ceil = max(metrics["pivot"], metrics["high"] + 0.10 * atr)
         raw_risk = swing_ceil - trigger_price
-        risk = round(max(min_stop_distance, min(2.2 * atr, raw_risk)), 2)
+        risk = round(max(min_stop_distance, min(max_stop_distance, raw_risk)), 2)
         stop_loss = round(trigger_price + risk, 2)
 
         structural_pool = [
@@ -801,10 +1046,10 @@ def analyze_candidate(
         ]
         candidate_targets = [
             float(t) for t in structural_pool
-            if t and 0.0 < float(t) and (trigger_price - max_reach_reward) <= float(t) <= (trigger_price - 1.25 * risk)
+            if t and 0.0 < float(t) and (trigger_price - max_reach_reward) <= float(t) <= (trigger_price - 1.50 * risk)
         ]
         if pe_wall and 0.0 < pe_wall < trigger_price:
-            if (trigger_price - pe_wall) < (1.25 * risk):
+            if (trigger_price - pe_wall) < (1.50 * risk):
                 candidate_targets = [float(pe_wall)]
             elif (trigger_price - pe_wall) <= max_reach_reward:
                 candidate_targets.append(float(pe_wall))
@@ -813,7 +1058,7 @@ def analyze_candidate(
             target_1 = round(max(candidate_targets), 2)
         else:
             measured_ext = (0.618 * swing_range) + (0.35 * atr)
-            bounded_ext = max(1.28 * risk, min(max_reach_reward, measured_ext))
+            bounded_ext = min(max_reach_reward, measured_ext)
             target_1 = round(max(0.05, trigger_price - bounded_ext), 2)
 
         if pe_wall and 0.0 < pe_wall < trigger_price and target_1 < pe_wall:
@@ -825,8 +1070,8 @@ def analyze_candidate(
         target_2 = round(min(target_1 - 0.8 * atr, s2 if s2 < target_1 else target_1 - 0.8 * atr), 2)
         invalidation = f"Avoid if gap up opens above ₹{stop_loss} (risk buffer breached) or strong morning sector surge."
 
-    # Minimum Risk:Reward Gate Enforcement
-    if rr_ratio < 1.25:
+    # Minimum Risk:Reward Gate Enforcement (>= 1.50x gross)
+    if rr_ratio < 1.50:
         return None
 
     # Cost-Aware Accounting: 0.25% delivery/statutory round-trip friction
@@ -836,9 +1081,20 @@ def analyze_candidate(
     net_reward = max(0.0, reward - cost_rupees)
     net_rr_ratio = round(net_reward / max(risk, 0.01), 2)
 
-    # Net Expectancy Gate: Must deliver >= 1.10x R:R net of all friction
-    if net_rr_ratio < 1.10:
+    # Net Expectancy Gate: Must deliver >= 1.35x R:R net of all friction
+    if net_rr_ratio < 1.35:
         return None
+
+    # Composite Ranking Score (0 - 100) without double-counting tech/catalyst
+    rr_bonus = min(10.0, max(0.0, (rr_ratio - 1.50) * 10.0))
+    base_composite = (
+        (tech_score * 0.45)
+        + (catalyst_score * 0.20)
+        + (edge_component * 0.20)
+        + (regime_score * 0.15)
+    )
+    composite_rank = round(min(99.0, max(0.0, (base_composite * learned_multiplier) + (rr_bonus * 0.5))), 1)
+    model_confidence = round(min(99.0, max(0.0, edge_component * learned_multiplier)), 1)
 
     # Standard Position Sizing: qty = rupee_risk / stop_distance
     standard_rupee_risk = 5000.0
@@ -891,9 +1147,11 @@ def analyze_candidate(
         "score_breakdown": {
             "technical": tech_score,
             "catalyst": catalyst_score,
-            "fundamentals": fundamentals_score,
+            "edge_score": edge_component,
+            "raw_edge_score": raw_edge_score,
             "market_context": regime_score,
-            "model_confidence": model_score,
+            "learned_multiplier": learned_multiplier,
+            "model_confidence": model_confidence,
         },
         "freshness": freshness_label,
         "bar_completed": bar_complete,
@@ -917,6 +1175,7 @@ def analyze_candidate(
             "ema50": ema50,
             "ema200": ema200,
             "rsi14": rsi,
+            "adx14": adx,
             "atr14": atr,
             "vol_ratio": vol_ratio,
         },
@@ -959,10 +1218,11 @@ def analyze_candidate(
             "planned_condition_note": "Short setups require F&O (Futures/PE) — Indian cash markets disallow overnight shorting. Planned for research only.",
         },
         "model_participation": {
-            "participating_models": ["RuleConfluenceEngine", "TechnicalCatalystBlender"],
-            "confidence": model_score,
-            "calibration_status": "Multi-Factor Confluence Index (Heuristic)",
-            "notes": "Score is a transparent confluence index blending technical levels, ATR geometry, and verified RSS news catalysts. No uncalibrated black-box claims.",
+            "participating_models": ["TechnicalConfluenceEngine", "EdgeScoreEngine", "FeedbackWeightAdapter"],
+            "confidence": model_confidence,
+            "learned_multiplier": learned_multiplier,
+            "calibration_status": "Multi-Factor Edge & Learned-Weight Confluence",
+            "notes": "Score blends technical levels, EdgeScore macro/sentiment/RS factors, learned_weights:v1 regime multipliers, and verified RSS news catalysts.",
         },
         "outcome_status": "PENDING",
         "outcome_details": None,
@@ -1021,27 +1281,42 @@ def _get_daily_candles_for_symbol(
     symbol: str,
     source_date: date,
     ref_dt: Optional[datetime] = None,
+    *,
+    completed_only: bool = True,
 ) -> Optional[pd.DataFrame]:
     """
     Retrieve completed daily candles for symbol from genuine exchange data.
     Uses nse_fetcher / yfinance with strict zero-synthetic-data policy.
-    Never returns fabricated, random-walk, or incomplete intraday bars.
+    Bypasses stale cached daily windows when bar_date lags source_date.
     """
     try:
         from agents.market_intelligence.nse_fetcher import fetch_ohlcv, fetch_arbitrary_symbol
         df = fetch_ohlcv(symbol, period="100d", interval="1d")
-        if df is None or len(df) < 15:
-            df = fetch_arbitrary_symbol(f"{symbol}.NS", period="100d", interval="1d")
-        if df is None or len(df) < 15:
+        sanitized = _sanitize_daily_bars(df, symbol, ref_dt=ref_dt, completed_only=completed_only) if df is not None and len(df) >= 15 else None
+        last_bar = _extract_last_bar_date(sanitized) if sanitized is not None else None
+
+        # Bypass stale cache if bar_date lags expected source_date on current/recent runs
+        today_real = datetime.now(_IST).date()
+        is_recent_source = source_date <= today_real and (today_real - source_date).days <= 7
+        if sanitized is None or (is_recent_source and last_bar is not None and last_bar < source_date):
+            direct_df = fetch_arbitrary_symbol(f"{symbol}.NS", period="100d", interval="1d")
+            direct_san = _sanitize_daily_bars(direct_df, symbol, ref_dt=ref_dt, completed_only=completed_only) if direct_df is not None and len(direct_df) >= 15 else None
+            direct_bar = _extract_last_bar_date(direct_san) if direct_san is not None else None
+            if direct_san is not None and (last_bar is None or (direct_bar is not None and direct_bar > last_bar)):
+                sanitized = direct_san
+                last_bar = direct_bar
+
+        if sanitized is None:
             from config.symbol_aliases import SYMBOL_ALIASES
             aliases = SYMBOL_ALIASES.get(symbol, [])
             for alias in aliases:
                 if alias not in (symbol, f"{symbol}.NS"):
-                    df = fetch_arbitrary_symbol(alias, period="100d", interval="1d")
-                    if df is not None and len(df) >= 15:
+                    alias_df = fetch_arbitrary_symbol(alias, period="100d", interval="1d")
+                    alias_san = _sanitize_daily_bars(alias_df, symbol, ref_dt=ref_dt, completed_only=completed_only) if alias_df is not None and len(alias_df) >= 15 else None
+                    if alias_san is not None:
+                        sanitized = alias_san
                         break
-        if df is not None and len(df) >= 15:
-            return _sanitize_daily_bars(df, symbol, ref_dt=ref_dt, completed_only=True)
+        return sanitized
     except Exception as exc:
         logger.warning("Live exchange fetch failed for %s: %s", symbol, exc)
 
@@ -1141,15 +1416,30 @@ def generate_next_day_picks(
     logger.info("Next-Day Picks benchmark regime evaluated: %s", benchmark_trend)
 
     # 4. Two-Stage Pipeline
-    # Stage 1: Screen Liquid Universe
-    symbols_to_screen = universe if universe is not None else TIER1_RESEARCH_UNIVERSE
+    # Stage 1: Screen Liquid Universe (dynamic NSE top universe with clean fallback)
+    symbols_to_screen = universe if universe is not None else _resolve_research_universe()
+    edge_cache_map: Dict[str, Any] = {}
+    try:
+        from agents.macro.edge_score_engine import EdgeScoreEngine
+        edge_cache_map = EdgeScoreEngine()._load_all_cached()
+    except Exception:
+        edge_cache_map = {}
+
     candidates = []
 
     def _screen_symbol(sym: str) -> Optional[Dict[str, Any]]:
         try:
             df = _get_daily_candles_for_symbol(sym, source_date, ref_dt=now_ist)
             if df is not None and len(df) >= 15:
-                cand = analyze_candidate(sym, df, source_date, target_date, benchmark_trend=benchmark_trend, ref_dt=now_ist)
+                cand = analyze_candidate(
+                    sym,
+                    df,
+                    source_date,
+                    target_date,
+                    benchmark_trend=benchmark_trend,
+                    ref_dt=now_ist,
+                    edge_breakdown=edge_cache_map.get(sym),
+                )
                 if cand:
                     cand["data_source"] = "NSE_EXCHANGE_EOD"
                     cand["is_synthetic"] = False
@@ -1166,8 +1456,8 @@ def generate_next_day_picks(
                 candidates.append(cand)
 
     # Stage 2: Rank & Quality Filter (Stand down in neutral/weak markets)
-    # Filter candidates by minimum composite rank to prevent forced padding
-    min_rank_threshold = 73.0 if benchmark_trend == "NEUTRAL" else 68.0
+    # Raise cutoffs so choppy days return honest NO_QUALIFIED_SETUPS instead of tie-padded picks
+    min_rank_threshold = 78.0 if benchmark_trend == "NEUTRAL" else 72.0
     qualified_candidates = [c for c in candidates if c.get("rank_score", 0.0) >= min_rank_threshold]
     qualified_candidates.sort(key=lambda x: x["rank_score"], reverse=True)
 
@@ -1182,10 +1472,10 @@ def generate_next_day_picks(
             if len(selected_picks) >= max_picks:
                 break
 
-    # If slots remain but we have qualified candidates with duplicate sector, only add if rank >= 75.0
+    # If slots remain with duplicate sector, only add high-conviction >= 80.0
     if len(selected_picks) < max_picks:
         for cand in qualified_candidates:
-            if cand not in selected_picks and cand.get("rank_score", 0.0) >= 75.0:
+            if cand not in selected_picks and cand.get("rank_score", 0.0) >= 80.0:
                 selected_picks.append(cand)
                 if len(selected_picks) >= max_picks:
                     break
@@ -1195,9 +1485,9 @@ def generate_next_day_picks(
 
     status = "READY" if selected_picks else "NO_QUALIFIED_SETUPS"
     status_reason = (
-        f"Successfully identified {len(selected_picks)} high-conviction setup(s) meeting structural R:R (>= 1.25x gross, >= 1.10x net) criteria in {benchmark_trend} market regime."
+        f"Successfully identified {len(selected_picks)} high-conviction setup(s) meeting structural R:R (>= 1.50x gross, >= 1.35x net) criteria in {benchmark_trend} market regime."
         if selected_picks else
-        f"No stocks met the required structural Risk:Reward ratio and multi-factor confluence gates for this session (Regime: {benchmark_trend}). Stand-down active."
+        f"No stocks met the required structural Risk:Reward ratio (>= 1.50x) and multi-factor confluence gates for this session (Regime: {benchmark_trend}). Stand-down active."
     )
 
     nominal_cutoff = datetime.combine(source_date, _EOD_PUBLISH_CUTOFF_IST, tzinfo=_IST)
@@ -1222,7 +1512,7 @@ def generate_next_day_picks(
         "generated_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
         "data_source": "NSE_EXCHANGE_EOD",
         "is_synthetic": False,
-        "model_version": "NextDay-Confluence-v2.3",
+        "model_version": _MODEL_VERSION,
         "benchmark_regime": benchmark_trend,
         "status": status,
         "status_reason": status_reason,
@@ -1417,38 +1707,197 @@ def resolve_report_outcomes(
     }
 
 
-def get_latest_next_day_picks() -> Dict[str, Any]:
-    """Retrieve the latest published Next-Day Picks report, generating on-demand if absent, stale, or outdated model version."""
-    state = get_runtime_state(STATE_KEY_LATEST)
+def _extract_bar_for_date(df: pd.DataFrame, target_date: date) -> Optional[Dict[str, float]]:
+    """Extract OHLC candle dict matching `target_date` from a daily DataFrame."""
+    if df is None or df.empty:
+        return None
+    work = df.copy()
+    work.columns = [c.lower() for c in work.columns]
+    ts_col = "timestamp" if "timestamp" in work.columns else ("date" if "date" in work.columns else None)
+    if ts_col is not None:
+        d_series = pd.to_datetime(work[ts_col], errors="coerce").dt.date
+        matched = work[d_series == target_date]
+    elif isinstance(work.index, pd.DatetimeIndex):
+        matched = work[work.index.date == target_date]
+    else:
+        return None
+    if matched.empty:
+        return None
+    row = matched.iloc[-1]
+    try:
+        return {
+            "open": round(float(row["open"]), 2),
+            "high": round(float(row["high"]), 2),
+            "low": round(float(row["low"]), 2),
+            "close": round(float(row["close"]), 2),
+        }
+    except Exception:
+        return None
+
+
+def auto_resolve_pending_reports(
+    max_reports: int = 5,
+    ref_dt: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Automatically resolve PENDING Next-Day Picks outcomes for completed target sessions
+    using genuine daily OHLCV bars. Designed for post-close scheduler execution.
+    """
+    now_ist = _to_ist(ref_dt)
+    history = get_next_day_picks_history()
+    checked = 0
+    resolved_reports = 0
+    resolved_picks = 0
+    details: List[Dict[str, Any]] = []
+    candle_df_cache: Dict[str, Optional[pd.DataFrame]] = {}
+
+    for entry in history:
+        if resolved_reports >= max(1, max_reports):
+            break
+        report_id = entry.get("report_id")
+        target_str = entry.get("target_session_date")
+        if not report_id or not target_str:
+            continue
+        try:
+            tgt_date = date.fromisoformat(str(target_str))
+        except Exception:
+            continue
+
+        # Target session must have completed (past date, or today after 15:30 IST)
+        if tgt_date > now_ist.date():
+            continue
+        if tgt_date == now_ist.date() and now_ist.time() < _MARKET_CLOSE_IST:
+            continue
+
+        report = get_next_day_pick_by_id(report_id)
+        if not isinstance(report, dict):
+            continue
+        picks = report.get("picks") or []
+        pending_picks = [p for p in picks if p.get("outcome_status") == "PENDING"]
+        if not pending_picks:
+            continue
+
+        checked += 1
+        actual_candles: Dict[str, Dict[str, float]] = {}
+        for pick in pending_picks:
+            sym = str(pick.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            if sym not in candle_df_cache:
+                candle_df_cache[sym] = _get_daily_candles_for_symbol(
+                    sym, tgt_date, ref_dt=now_ist, completed_only=False
+                )
+            df_sym = candle_df_cache[sym]
+            if df_sym is not None:
+                candle = _extract_bar_for_date(df_sym, tgt_date)
+                if candle:
+                    actual_candles[sym] = candle
+
+        if actual_candles:
+            res = resolve_report_outcomes(report_id, actual_candles)
+            if res.get("ok"):
+                cnt = int(res.get("resolved_count", 0))
+                resolved_reports += 1
+                resolved_picks += cnt
+                details.append({"report_id": report_id, "resolved_count": cnt})
+
+    return {
+        "ok": True,
+        "checked_reports": checked,
+        "resolved_reports": resolved_reports,
+        "resolved_picks": resolved_picks,
+        "details": details,
+    }
+
+
+def _trigger_background_refresh(ref_dt: Optional[datetime] = None) -> bool:
+    """Spawn a single coalesced daemon thread to refresh Next-Day Picks off the request path."""
+    global _BG_REFRESH_THREAD
+    with _BG_REFRESH_LOCK:
+        if _BG_REFRESH_THREAD is not None and _BG_REFRESH_THREAD.is_alive():
+            return False
+
+        def _worker():
+            try:
+                generate_next_day_picks(ref_dt=ref_dt, force_refresh=True)
+            except Exception as exc:
+                logger.warning("Background Next-Day Picks refresh failed: %s", exc)
+
+        t = threading.Thread(target=_worker, name="next-day-picks-refresh", daemon=True)
+        _BG_REFRESH_THREAD = t
+        t.start()
+        return True
+
+
+def _is_report_stale(state: Dict[str, Any], source_date: date, target_date: date, now_ist: datetime) -> bool:
+    state_source = state.get("source_session_date")
+    state_target = state.get("target_session_date")
+    cutoff_str = str(state.get("information_cutoff_ist") or "")
+    macro_txt = str(state.get("macro_context_summary") or "")
+    cutoff_future = bool(cutoff_str and cutoff_str > now_ist.strftime("%Y-%m-%d %H:%M:%S IST"))
+    corrupt_macro = "35,050" in macro_txt or "40,590" in macro_txt or "+3" in macro_txt or "+5" in macro_txt
+    needs_upgrade = state.get("model_version") != _MODEL_VERSION
+
+    if needs_upgrade or cutoff_future or corrupt_macro:
+        return True
+    if state_target and state_target < now_ist.date().isoformat():
+        return True
+    if state_source != source_date.isoformat() or state_target != target_date.isoformat():
+        if now_ist.time() >= _MARKET_CLOSE_IST or (state_source and now_ist.date() > date.fromisoformat(str(state_source))):
+            return True
+    return False
+
+
+def get_latest_next_day_picks(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    Retrieve the latest published Next-Day Picks report non-blockingly.
+    Never blocks GET for 25-65s unless explicit `force_refresh=True` is requested;
+    when absent or stale, triggers background refresh and returns immediately.
+    """
     now_ist = datetime.now(_IST)
-    source_date, target_date, _, _ = resolve_next_trading_session(now_ist)
+    if force_refresh:
+        return generate_next_day_picks(ref_dt=now_ist, force_refresh=True)
+
+    state = get_runtime_state(STATE_KEY_LATEST)
+    source_date, target_date, target_label, special_notes = resolve_next_trading_session(now_ist)
 
     if isinstance(state, dict) and state.get("report_id"):
-        state_source = state.get("source_session_date")
-        state_target = state.get("target_session_date")
-        cutoff_str = str(state.get("information_cutoff_ist") or "")
-        macro_txt = str(state.get("macro_context_summary") or "")
-        cutoff_future = bool(cutoff_str and cutoff_str > now_ist.strftime("%Y-%m-%d %H:%M:%S IST"))
-        corrupt_macro = "35,050" in macro_txt or "40,590" in macro_txt or "+3" in macro_txt or "+5" in macro_txt
-        needs_upgrade = state.get("model_version") != "NextDay-Confluence-v2.3"
-
-        if not cutoff_future and not corrupt_macro and not needs_upgrade:
-            if state_source == source_date.isoformat() and state_target == target_date.isoformat():
-                return state
-
-        # Expired, corrupted, future-cutoff, or pre-v2.2 report -> regenerate cleanly
-        if needs_upgrade or cutoff_future or corrupt_macro or (state_target and state_target < now_ist.date().isoformat()):
-            logger.info("Regenerating Next-Day Picks report (version=%s, cutoff_future=%s, target=%s)...", state.get("model_version"), cutoff_future, state_target)
-            return generate_next_day_picks(ref_dt=now_ist, force_refresh=True)
-
-        if state_source and state_source != source_date.isoformat():
-            if now_ist.time() >= _MARKET_CLOSE_IST or now_ist.date() > date.fromisoformat(state_source):
-                logger.info("New EOD session available (%s vs cached %s). Regenerating Next-Day Picks...", source_date, state_source)
-                return generate_next_day_picks(ref_dt=now_ist, force_refresh=True)
-
+        stale = _is_report_stale(state, source_date, target_date, now_ist)
+        if stale:
+            _trigger_background_refresh(now_ist)
+            out = dict(state)
+            out["stale"] = True
+            out["refreshing"] = True
+            return out
         return state
 
-    return generate_next_day_picks(ref_dt=now_ist)
+    _trigger_background_refresh(now_ist)
+    return {
+        "report_id": f"ndp-{source_date.strftime('%Y%m%d')}-warming",
+        "source_session_date": source_date.isoformat(),
+        "target_session_date": target_date.isoformat(),
+        "target_session_label": target_label,
+        "special_session_notes": special_notes,
+        "target_session": {
+            "date": target_label,
+            "hours": "09:15 - 15:30 IST",
+            "iso_date": target_date.isoformat(),
+        },
+        "universe_screened": 0,
+        "screened_count": 0,
+        "qualified_count": 0,
+        "generated_at": now_ist.isoformat(),
+        "generated_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "data_source": "NSE_EXCHANGE_EOD",
+        "is_synthetic": False,
+        "model_version": _MODEL_VERSION,
+        "status": "WARMING_UP",
+        "status_reason": "Next-Day Picks scan queued in background; retry shortly.",
+        "picks_count": 0,
+        "picks": [],
+        "stale": True,
+        "refreshing": True,
+    }
 
 
 def get_next_day_picks_history() -> List[Dict[str, Any]]:

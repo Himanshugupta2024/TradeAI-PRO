@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -69,11 +70,55 @@ class NextDayResolveRequest(BaseModel):
     report_id: str
     actual_candles: Dict[str, Dict[str, float]]
 
+_EDGE_TOP_REFRESH_LOCK = threading.Lock()
+_EDGE_TOP_REFRESH_THREAD: Optional[threading.Thread] = None
+
+
+def _trigger_edge_top_bg_refresh(asset_class: str) -> None:
+    """Warm EdgeScore cache in a single coalesced background thread on timeout."""
+    global _EDGE_TOP_REFRESH_THREAD
+    with _EDGE_TOP_REFRESH_LOCK:
+        if _EDGE_TOP_REFRESH_THREAD is not None and _EDGE_TOP_REFRESH_THREAD.is_alive():
+            return
+
+        def _worker():
+            try:
+                from agents.macro.edge_score_engine import EdgeScoreEngine
+                EdgeScoreEngine().get_top_setups(asset_class, -100.0, 40)
+            except Exception as exc:
+                logger.debug("Background EdgeScore warm-up skipped: %s", exc)
+
+        t = threading.Thread(target=_worker, name="edge-top-setups-warm", daemon=True)
+        _EDGE_TOP_REFRESH_THREAD = t
+        t.start()
+
+
+def _set_no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+
+
 @router.get("/api/research/next-day-picks")
-async def get_next_day_picks_route():
-    """Return latest published Next Trading Day Picks research report."""
-    from agents.market_intelligence.next_day_picks import get_latest_next_day_picks
-    return await asyncio.to_thread(get_latest_next_day_picks)
+async def get_next_day_picks_route(
+    response: Response,
+    force_refresh: bool = Query(False, description="Force synchronous refresh"),
+):
+    """Return latest published Next Trading Day Picks research report (non-blocking by default)."""
+    from agents.market_intelligence.next_day_picks import (
+        generate_next_day_picks,
+        get_latest_next_day_picks,
+    )
+    if force_refresh:
+        report = await asyncio.to_thread(generate_next_day_picks, force_refresh=True)
+    else:
+        report = await asyncio.to_thread(get_latest_next_day_picks)
+    if (
+        not isinstance(report, dict)
+        or report.get("stale")
+        or report.get("status") == "WARMING_UP"
+        or not report.get("report_id")
+    ):
+        _set_no_store(response)
+    return report
 
 @router.post("/api/research/next-day-picks/generate")
 async def generate_next_day_picks_route(
@@ -99,10 +144,12 @@ async def get_next_day_picks_history_route():
     return {"ok": True, "count": len(history), "history": history}
 
 @router.get("/api/research/next-day-picks/latest")
-async def get_latest_next_day_picks_alias_route():
+async def get_latest_next_day_picks_alias_route(
+    response: Response,
+    force_refresh: bool = Query(False, description="Force synchronous refresh"),
+):
     """Alias for /api/research/next-day-picks to ensure /latest probes succeed."""
-    from agents.market_intelligence.next_day_picks import get_latest_next_day_picks
-    return await asyncio.to_thread(get_latest_next_day_picks)
+    return await get_next_day_picks_route(response=response, force_refresh=force_refresh)
 
 @router.get("/api/research/next-day-picks/{report_id}")
 async def get_next_day_pick_by_id_route(report_id: str):
@@ -258,6 +305,135 @@ async def get_edge_score(
 
         return {"error": str(e), "symbol": symbol, "edge_score": None}
 
+def _normalize_quote_key(sym: str) -> str:
+    return str(sym or "").strip().upper().replace(".NS", "")
+
+
+def _build_edge_quote_lookup() -> dict[str, dict[str, Optional[float]]]:
+    """
+    Build symbol -> {ltp, change_pct, volume} lookup from svc._market_data,
+    falling back to svc._persisted_signals_snapshot, latest_signals:v1,
+    and latest_market_snapshot when LIGHTWEIGHT_API_MODE leaves _market_data empty.
+    """
+    lookup: dict[str, dict[str, Optional[float]]] = {}
+
+    def _merge(sym_key: str, ltp: Any, chg: Any, vol: Any) -> None:
+        clean = _normalize_quote_key(sym_key)
+        if not clean:
+            return
+        cur = lookup.setdefault(clean, {"ltp": None, "change_pct": None, "volume": None})
+        if cur["ltp"] is None and ltp is not None:
+            try:
+                val = float(ltp)
+                if val > 0:
+                    cur["ltp"] = round(val, 4 if val < 10 else 2)
+            except (TypeError, ValueError):
+                pass
+        if cur["change_pct"] is None and chg is not None:
+            try:
+                cur["change_pct"] = round(float(chg), 2)
+            except (TypeError, ValueError):
+                pass
+        if cur["volume"] is None and vol is not None:
+            try:
+                v_f = float(vol)
+                if v_f >= 0:
+                    cur["volume"] = v_f
+            except (TypeError, ValueError):
+                pass
+
+    mdata = getattr(svc, "_market_data", None) or {}
+    if isinstance(mdata, dict):
+        for sym_k, df_sym in mdata.items():
+            if isinstance(df_sym, pd.DataFrame) and not df_sym.empty and "close" in df_sym.columns:
+                try:
+                    c_last = float(df_sym["close"].iloc[-1])
+                    chg = None
+                    if len(df_sym) >= 2 and float(df_sym["close"].iloc[-2]) > 0:
+                        c_prev = float(df_sym["close"].iloc[-2])
+                        chg = ((c_last - c_prev) / c_prev) * 100.0
+                    vol = float(df_sym["volume"].iloc[-1]) if "volume" in df_sym.columns else None
+                    _merge(sym_k, c_last, chg, vol)
+                except Exception:
+                    continue
+
+    snap_list = getattr(svc, "_persisted_signals_snapshot", None) or []
+    if isinstance(snap_list, list):
+        for sig in snap_list:
+            if isinstance(sig, dict) and sig.get("symbol"):
+                _merge(
+                    sig["symbol"],
+                    sig.get("ltp") if sig.get("ltp") is not None else (sig.get("close") if sig.get("close") is not None else sig.get("price")),
+                    sig.get("change_pct") if sig.get("change_pct") is not None else sig.get("pct_change"),
+                    sig.get("volume"),
+                )
+
+    if not mdata:
+        try:
+            from db.runtime_state import get_runtime_state
+            sig_state = get_runtime_state("latest_signals:v1")
+            if isinstance(sig_state, dict) and isinstance(sig_state.get("signals"), list):
+                for sig in sig_state["signals"]:
+                    if isinstance(sig, dict) and sig.get("symbol"):
+                        _merge(
+                            sig["symbol"],
+                            sig.get("ltp") if sig.get("ltp") is not None else (sig.get("close") if sig.get("close") is not None else sig.get("price")),
+                            sig.get("change_pct") if sig.get("change_pct") is not None else sig.get("pct_change"),
+                            sig.get("volume"),
+                        )
+            mkt_snap = get_runtime_state("latest_market_snapshot")
+            if isinstance(mkt_snap, dict) and isinstance(mkt_snap.get("prices"), dict):
+                for sym_k, p_info in mkt_snap["prices"].items():
+                    if isinstance(p_info, dict):
+                        _merge(
+                            sym_k,
+                            p_info.get("close") if p_info.get("close") is not None else p_info.get("ltp"),
+                            p_info.get("change_pct"),
+                            p_info.get("volume"),
+                        )
+        except Exception:
+            pass
+
+    return lookup
+
+
+def _build_top_setup_row(
+    symbol: str,
+    cached: Any,
+    score: float,
+    quote_lookup: dict[str, dict[str, Optional[float]]],
+    now_utc: datetime,
+    default_asset_class: str = "nse",
+) -> dict[str, Any]:
+    cache_age_seconds = None
+    if cached is not None and getattr(cached, "timestamp", None) is not None:
+        cache_age_seconds = max(0, int((now_utc - cached.timestamp).total_seconds()))
+
+    clean_sym = _normalize_quote_key(symbol)
+    q = quote_lookup.get(clean_sym) or quote_lookup.get(symbol) or {}
+
+    return {
+        "symbol": symbol,
+        "asset_class": (getattr(cached, "asset_class", None) or default_asset_class) if cached is not None else default_asset_class,
+        "edge_score": score,
+        "ltp": q.get("ltp"),
+        "change_pct": q.get("change_pct"),
+        "volume": q.get("volume"),
+        "factor_coverage_pct": getattr(cached, "factor_coverage_pct", 100.0) if cached is not None else 100.0,
+        "confidence": getattr(cached, "confidence", 1.0) if cached is not None else 1.0,
+        "rationale": (getattr(cached, "rationale", "") or "Cached Quant Score") if cached is not None else "",
+        "factors": getattr(cached, "factors", {}) if cached is not None else {},
+        "macro": getattr(cached, "macro_score", None) if cached is not None else None,
+        "cot": getattr(cached, "cot_score", None) if cached is not None else None,
+        "sentiment": getattr(cached, "sentiment_score", None) if cached is not None else None,
+        "risk": getattr(cached, "risk_score", None) if cached is not None else None,
+        "momentum": getattr(cached, "momentum_score", None) if cached is not None else None,
+        "seasonal": getattr(cached, "seasonal_bonus", None) if cached is not None else None,
+        "carry": getattr(cached, "carry_bonus", None) if cached is not None else None,
+        "cache_age_seconds": cache_age_seconds,
+    }
+
+
 @router.get("/api/edge/top-setups")
 async def get_edge_top_setups(
     response: Response,
@@ -272,15 +448,18 @@ async def get_edge_top_setups(
 ):
     """
     Get top-ranked symbols by EdgeScore.
-    Returns symbols with the highest EdgeScore for the specified asset class.
-    Useful for identifying the best macro setups across the market.
+    Allows read-only crypto setups when is_crypto_research_allowed() is True;
+    forex stays disabled while NSE Focus Mode (crypto_forex_enabled=false) is active.
     """
     try:
         from agents.macro.edge_score_engine import EdgeScoreEngine
-        from agents.execution.market_control import is_crypto_forex_enabled
+        from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
 
+        ac_lower = asset_class.lower()
         crypto_forex_on = is_crypto_forex_enabled()
-        if not crypto_forex_on and asset_class.lower() in ("crypto", "forex"):
+        crypto_research_on = is_crypto_research_allowed()
+
+        if ac_lower == "forex" and not crypto_forex_on:
             return {
                 "asset_class": asset_class,
                 "min_score": min_score,
@@ -288,7 +467,18 @@ async def get_edge_top_setups(
                 "setups": [],
                 "force_refresh": force_refresh,
                 "status": "DISABLED_BY_MARKET_CONTROL",
-                "message": f"{asset_class.upper()} is disabled while NSE Focus Mode is active.",
+                "message": "FOREX is disabled while NSE Focus Mode is active.",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        if ac_lower == "crypto" and not crypto_forex_on and not crypto_research_on:
+            return {
+                "asset_class": asset_class,
+                "min_score": min_score,
+                "count": 0,
+                "setups": [],
+                "force_refresh": force_refresh,
+                "status": "DISABLED_BY_MARKET_CONTROL",
+                "message": "CRYPTO is disabled while NSE Focus Mode is active.",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
 
@@ -299,86 +489,67 @@ async def get_edge_top_setups(
                 else EdgeScoreEngine()
             )
             ranked = engine.get_top_setups(asset_class, min_score, limit)
-            rows = []
+            cached_map = engine._load_all_cached()
+            quote_lookup = _build_edge_quote_lookup()
             now_utc = datetime.now(timezone.utc)
-            mdata = getattr(svc, "_market_data", {})
-            for symbol, score in ranked:
-                cached = engine._load_cache(symbol)
-                cache_age_seconds = None
-                if cached:
-                    cache_age_seconds = max(
-                        0, int((now_utc - cached.timestamp).total_seconds())
-                    )
-
-                # Live price, change %, volume enrichment
-                ltp = None
-                change_pct = None
-                vol = None
-                clean_sym = symbol.replace(".NS", "").strip().upper()
-                df_sym = mdata.get(symbol)
-                if df_sym is None:
-                    df_sym = mdata.get(clean_sym)
-                if isinstance(df_sym, pd.DataFrame) and not df_sym.empty and "close" in df_sym.columns:
-                    try:
-                        ltp = round(float(df_sym["close"].iloc[-1]), 2)
-                        if len(df_sym) >= 2 and float(df_sym["close"].iloc[-2]) > 0:
-                            change_pct = round(
-                                ((float(df_sym["close"].iloc[-1]) - float(df_sym["close"].iloc[-2]))
-                                 / float(df_sym["close"].iloc[-2])) * 100, 2
-                            )
-                        if "volume" in df_sym.columns:
-                            vol = float(df_sym["volume"].iloc[-1])
-                    except Exception:
-                        pass
-
-                rows.append(
-                    {
-                        "symbol": symbol,
-                        "asset_class": getattr(cached, "asset_class", "nse"),
-                        "edge_score": score,
-                        "ltp": ltp,
-                        "change_pct": change_pct,
-                        "volume": vol,
-                        "factor_coverage_pct": getattr(cached, "factor_coverage_pct", 100.0),
-                        "confidence": getattr(cached, "confidence", 1.0),
-                        "rationale": getattr(cached, "rationale", ""),
-                        "factors": getattr(cached, "factors", {}),
-                        "macro": getattr(cached, "macro_score", None),
-                        "cot": getattr(cached, "cot_score", None),
-                        "sentiment": getattr(cached, "sentiment_score", None),
-                        "risk": getattr(cached, "risk_score", None),
-                        "momentum": getattr(cached, "momentum_score", None),
-                        "seasonal": getattr(cached, "seasonal_bonus", None),
-                        "carry": getattr(cached, "carry_bonus", None),
-                        "cache_age_seconds": cache_age_seconds,
-                    }
+            default_ac = ac_lower if ac_lower != "all" else "nse"
+            return [
+                _build_top_setup_row(
+                    symbol=symbol,
+                    cached=cached_map.get(symbol) or engine._load_cache(symbol),
+                    score=score,
+                    quote_lookup=quote_lookup,
+                    now_utc=now_utc,
+                    default_asset_class=default_ac,
                 )
-            return rows
+                for symbol, score in ranked
+            ]
 
         setups = []
+        timed_out = False
         try:
             setups = await asyncio.wait_for(asyncio.to_thread(_compute_top), timeout=5.0)
         except asyncio.TimeoutError:
-            logger.warning("Top setups calculation timed out (5s) — loading fast cached setups without recalculation")
+            timed_out = True
+            logger.warning("Top setups calculation timed out (5s) — serving filtered cached setups")
+            _trigger_edge_top_bg_refresh(asset_class)
             try:
-                engine = EdgeScoreEngine()
-                fallback_syms = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "ITC", "BHARTIARTL", "SUNPHARMA"]
-                for sym in fallback_syms:
-                    cached = engine._load_cache(sym)
-                    if cached:
-                        setups.append({
-                            "symbol": sym,
-                            "asset_class": getattr(cached, "asset_class", "nse") or "nse",
-                            "edge_score": cached.edge_score,
-                            "confidence": cached.confidence,
-                            "factor_coverage_pct": getattr(cached, "factor_coverage_pct", 100.0),
-                            "rationale": cached.rationale or "Cached NSE Quant Score",
-                        })
+                def _load_timeout_fallback():
+                    engine = EdgeScoreEngine()
+                    cached_map = engine._load_all_cached(force_reload=True)
+                    universe_items = engine._resolve_universe_items(asset_class)
+                    quote_lookup = _build_edge_quote_lookup()
+                    now_utc = datetime.now(timezone.utc)
+                    candidates = []
+                    for sym, expected_ac in universe_items:
+                        cached = cached_map.get(sym)
+                        if not cached:
+                            continue
+                        row_ac = (getattr(cached, "asset_class", None) or expected_ac).lower()
+                        if ac_lower != "all" and row_ac != ac_lower:
+                            continue
+                        if float(cached.edge_score) < float(min_score):
+                            continue
+                        candidates.append((sym, cached, float(cached.edge_score), expected_ac))
+                    candidates.sort(key=lambda item: item[2], reverse=True)
+                    return [
+                        _build_top_setup_row(
+                            symbol=sym,
+                            cached=cached,
+                            score=score,
+                            quote_lookup=quote_lookup,
+                            now_utc=now_utc,
+                            default_asset_class=expected_ac,
+                        )
+                        for sym, cached, score, expected_ac in candidates[:limit]
+                    ]
+
+                setups = await asyncio.to_thread(_load_timeout_fallback)
             except Exception:
                 setups = []
 
-        if not setups:
-            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        if not setups or timed_out:
+            _set_no_store(response)
 
         return {
             "asset_class": asset_class,
@@ -386,6 +557,7 @@ async def get_edge_top_setups(
             "count": len(setups),
             "setups": setups,
             "force_refresh": force_refresh,
+            "timed_out": timed_out,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as e:
@@ -476,10 +648,14 @@ async def get_edge_macro_heatmap(
             except Exception:
                 pass
 
+            _nse_equities = [
+                s for s in (NSE_SYMBOLS or [])
+                if s not in ("NIFTY 50", "BANKNIFTY", "SENSEX", "NIFTY", "FINNIFTY", "NIFTY BANK")
+            ]
             asset_samples = {
                 "forex": FOREX_SYMBOLS[0] if FOREX_SYMBOLS else "EUR/USD",
                 "crypto": CRYPTO_SYMBOLS[0] if CRYPTO_SYMBOLS else "BTC/USDT",
-                "nse": NSE_SYMBOLS[0] if NSE_SYMBOLS else "RELIANCE",
+                "nse": "RELIANCE" if "RELIANCE" in _nse_equities else (_nse_equities[0] if _nse_equities else "RELIANCE"),
                 "index": "NIFTY",
             }
 

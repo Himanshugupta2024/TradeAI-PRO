@@ -139,3 +139,93 @@ def test_edge_score_engine_drops_nan_closes_and_never_emits_nan_rationale(monkey
     score, spread = engine._get_relative_strength_score("RELIANCE")
     assert score is None
     assert spread is None
+
+
+def test_edge_top_setups_timeout_fallback_filters_sorts_slices_and_hydrates(monkeypatch):
+    """5s TimeoutError fallback filters by asset_class & min_score, sorts desc, slices limit, and hydrates LTP."""
+    import asyncio
+    from agents.macro.edge_score_engine import EdgeScoreBreakdown, EdgeScoreEngine
+    import api.routers.research as research_router
+
+    now = datetime.now(timezone.utc)
+    cached_map = {
+        "RELIANCE": EdgeScoreBreakdown(10.0, 0.0, 5.0, 8.0, 12.0, 0.0, 0.0, -16.9, now, True, "nse", 100.0, 0.95, {"momentum": {"value": -16.9}}, "Lagging"),
+        "TCS": EdgeScoreBreakdown(10.0, 0.0, 5.0, 8.0, 12.0, 0.0, 0.0, 22.4, now, True, "nse", 100.0, 0.95, {"momentum": {"value": 22.4}}, "Bullish"),
+        "HDFCBANK": EdgeScoreBreakdown(10.0, 0.0, 5.0, 8.0, 12.0, 0.0, 0.0, 35.1, now, True, "nse", 100.0, 0.95, {"momentum": {"value": 35.1}}, "Strong"),
+        "INFY": EdgeScoreBreakdown(10.0, 0.0, 5.0, 8.0, 12.0, 0.0, 0.0, 14.0, now, True, "nse", 100.0, 0.95, {"momentum": {"value": 14.0}}, "Moderate"),
+        "NIFTY 50": EdgeScoreBreakdown(10.0, 0.0, 5.0, 8.0, 12.0, 0.0, 0.0, 28.5, now, True, "index", 100.0, 0.95, {"momentum": {"value": 28.5}}, "Index"),
+    }
+
+    monkeypatch.setattr(svc, "_market_data", {})
+    monkeypatch.setattr(
+        svc,
+        "_persisted_signals_snapshot",
+        [
+            {"symbol": "HDFCBANK", "ltp": 1750.25, "change_pct": 1.45, "volume": 4200000},
+            {"symbol": "TCS", "ltp": 4120.5, "change_pct": 0.85, "volume": 2100000},
+        ],
+    )
+    monkeypatch.setattr(EdgeScoreEngine, "_load_all_cached", lambda self, force_reload=False: dict(cached_map))
+    monkeypatch.setattr(research_router, "_trigger_edge_top_bg_refresh", lambda ac: None)
+
+    async def _raise_timeout(coro, timeout=None):
+        if hasattr(coro, "close"):
+            coro.close()
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(research_router.asyncio, "wait_for", _raise_timeout)
+
+    from server import app
+    client = TestClient(app)
+
+    # 1. asset_class=nse, min_score=10, limit=2 -> excludes RELIANCE (-16.9) & NIFTY 50 (index), returns HDFCBANK then TCS
+    resp = client.get("/api/edge/top-setups?asset_class=nse&min_score=10&limit=2")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 2
+    assert [r["symbol"] for r in body["setups"]] == ["HDFCBANK", "TCS"]
+    assert body["setups"][0]["ltp"] == 1750.25
+    assert body["setups"][0]["change_pct"] == 1.45
+    assert body["setups"][0]["volume"] == 4200000.0
+    assert body["setups"][0]["momentum"] == 12.0
+    assert "factors" in body["setups"][0]
+
+    # 2. asset_class=index -> returns only NIFTY 50, never NSE equities
+    resp_idx = client.get("/api/edge/top-setups?asset_class=index&min_score=0&limit=10")
+    assert resp_idx.status_code == 200
+    assert [r["symbol"] for r in resp_idx.json()["setups"]] == ["NIFTY 50"]
+
+
+def test_edge_top_setups_crypto_read_only_vs_forex_gate_and_all_universe(monkeypatch):
+    """Crypto read-only allowed when is_crypto_research_allowed(), forex stays disabled, and 'all' expands to 20 NSE+index."""
+    from datetime import datetime, timezone
+    from agents.macro.edge_score_engine import EdgeScoreBreakdown, EdgeScoreEngine
+
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_forex_enabled", lambda: False)
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_research_allowed", lambda: True)
+
+    # Verify 'all' under NSE Focus Mode resolves all 18 nse_top + 2 index symbols (20 total)
+    engine = EdgeScoreEngine()
+    all_items = engine._resolve_universe_items("all")
+    assert len(all_items) == 20
+    assert ("NIFTY 50", "index") in all_items
+    assert ("BANKNIFTY", "index") in all_items
+
+    now = datetime.now(timezone.utc)
+    fake_btc = EdgeScoreBreakdown(10.0, 0.0, 15.0, 10.0, 30.0, 0.0, 0.0, 25.0, now, True, "crypto", 100.0, 0.95, {}, "BTC bullish")
+    monkeypatch.setattr(EdgeScoreEngine, "get_top_setups", lambda self, ac, ms=-100.0, lim=10: [("BTC/USDT", 25.0)] if ac == "crypto" else [])
+    monkeypatch.setattr(EdgeScoreEngine, "_load_all_cached", lambda self, force_reload=False: {"BTC/USDT": fake_btc})
+    monkeypatch.setattr(EdgeScoreEngine, "_load_cache", lambda self, sym: fake_btc if sym == "BTC/USDT" else None)
+
+    from server import app
+    client = TestClient(app)
+
+    res_crypto = client.get("/api/edge/top-setups?asset_class=crypto&min_score=0")
+    assert res_crypto.status_code == 200
+    assert res_crypto.json()["count"] == 1
+    assert res_crypto.json()["setups"][0]["symbol"] == "BTC/USDT"
+
+    res_forex = client.get("/api/edge/top-setups?asset_class=forex&min_score=0")
+    assert res_forex.status_code == 200
+    assert res_forex.json()["status"] == "DISABLED_BY_MARKET_CONTROL"
+    assert res_forex.json()["count"] == 0

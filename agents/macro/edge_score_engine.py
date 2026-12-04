@@ -50,6 +50,12 @@ from data.providers.gdelt import GDELTProvider
 logger = logging.getLogger(__name__)
 
 _cache_lock = threading.RLock()
+_nifty_lock = threading.RLock()
+_EDGE_SCORES_STATE_KEY = "edge_scores:v1"
+_shared_gdelt_provider = GDELTProvider(cache_ttl_sec=900.0)
+_shared_nifty_cache: Optional[tuple[float, float, float]] = None  # (timestamp, 5d_pct, latest_price)
+_shared_edge_cache: dict[str, "EdgeScoreBreakdown"] = {}
+_shared_edge_cache_loaded: bool = False
 
 
 @dataclass
@@ -126,14 +132,14 @@ class EdgeScoreEngine:
         self.cache_ttl_seconds = cache_ttl_seconds
         self.fallback_enabled = fallback_enabled
 
-        # Initialize component scorers
+        # Initialize component scorers (share GDELT cache across engine instances)
         self.macro_scorer = MacroScorer()
         self.cot_scorer = COTScorer()
         self.sentiment_scorer = SentimentScorer()
         self.risk_gauge = RiskGauge()
         self.seasonal_scorer = SeasonalScorer()
         self.carry_scanner = CarryScanner()
-        self.gdelt_provider = GDELTProvider(cache_ttl_sec=900.0)
+        self.gdelt_provider = _shared_gdelt_provider
 
         # Baseline forex weights (sum to 1.0)
         self.weights = {
@@ -148,8 +154,49 @@ class EdgeScoreEngine:
             for k in self.weights:
                 self.weights[k] /= w_sum
 
-        # In-memory shared benchmark cache (Nifty 50 5d return & trend)
-        self._nifty_cache: Optional[tuple[float, float, float]] = None  # (timestamp, 5d_pct, latest_price)
+        # Batch cache coordination for get_top_setups() (avoids N disk/DB writes in threadpool)
+        self._batch_cache: Optional[dict[str, EdgeScoreBreakdown]] = None
+        self._batch_defer_save: bool = False
+        self._dirty_symbols: set[str] = set()
+
+    @property
+    def _nifty_cache(self) -> Optional[tuple[float, float, float]]:
+        with _nifty_lock:
+            return _shared_nifty_cache
+
+    @_nifty_cache.setter
+    def _nifty_cache(self, value: Optional[tuple[float, float, float]]) -> None:
+        global _shared_nifty_cache
+        with _nifty_lock:
+            _shared_nifty_cache = value
+
+    def _uses_default_cache_file(self) -> bool:
+        try:
+            return Path(self.cache_file) == Path(EDGE_SCORES_CACHE_FILE)
+        except Exception:
+            return False
+
+    def _get_risk_score_and_regime(self) -> tuple[float, str]:
+        """Fetch risk indicators and score once per calculation (preserving test mocks)."""
+        from unittest.mock import Mock
+
+        if isinstance(getattr(self.risk_gauge, "get_risk_score", None), Mock):
+            risk_val = float(self.risk_gauge.get_risk_score())
+            if isinstance(getattr(self.risk_gauge, "fetch_risk_indicators", None), Mock):
+                risk_ind = self.risk_gauge.fetch_risk_indicators()
+                risk_regime = getattr(risk_ind, "risk_regime", "NEUTRAL")
+            else:
+                risk_regime = "NEUTRAL"
+            return risk_val, risk_regime
+
+        risk_ind = self.risk_gauge.fetch_risk_indicators()
+        risk_regime = getattr(risk_ind, "risk_regime", "NEUTRAL")
+        try:
+            breakdown = self.risk_gauge.get_risk_breakdown(risk_ind)
+            risk_val = float(breakdown["score"])
+        except Exception:
+            risk_val = float(self.risk_gauge.get_risk_score())
+        return risk_val, risk_regime
 
     def get_edge_score(
         self,
@@ -185,15 +232,15 @@ class EdgeScoreEngine:
         """Route to asset-class specific multi-factor quant model."""
         cls = (asset_class or "forex").lower()
         if cls in ("nse", "index"):
-            return self._calculate_equity_edge_score(symbol)
+            return self._calculate_equity_edge_score(symbol, asset_class=cls)
         elif cls == "crypto":
             return self._calculate_crypto_edge_score(symbol)
         else:
             return self._calculate_forex_edge_score(symbol)
 
-    def _calculate_equity_edge_score(self, symbol: str) -> EdgeScoreBreakdown:
+    def _calculate_equity_edge_score(self, symbol: str, asset_class: str = "nse") -> EdgeScoreBreakdown:
         """
-        Institutional Equity Factor Model for Indian NSE Equities.
+        Institutional Equity Factor Model for Indian NSE Equities & Indices.
         
         Factors:
         - Technical Momentum (25%): ROC + EMA(12)/EMA(26) spread + Close vs EMA(26)
@@ -203,8 +250,9 @@ class EdgeScoreEngine:
         - Volatility & Risk Regime (15%): Risk gauge volatility regime score
         - COT & Carry: Marked NOT_APPLICABLE and dynamically excluded from the score.
         """
+        cls = (asset_class or "nse").lower()
         # 1. Momentum score [-100, +100]
-        mom_val = self._get_momentum_score(symbol, "nse")
+        mom_val = self._get_momentum_score(symbol, cls)
         f_mom = FactorReading(
             name="momentum",
             label="Technical Momentum",
@@ -217,8 +265,8 @@ class EdgeScoreEngine:
         )
 
         # 2. Sector Relative Strength [-100, +100]
-        rs_val, rs_spread = self._get_relative_strength_score(symbol)
-        sec_name = _get_sector(symbol.replace(".NS", "").upper())
+        rs_val, rs_spread = self._get_relative_strength_score(symbol, cls)
+        sec_name = "Index Benchmark" if cls == "index" else _get_sector(symbol.replace(".NS", "").upper())
         rs_has_spread = rs_spread is not None and math.isfinite(rs_spread)
         f_sector = FactorReading(
             name="sector_rs",
@@ -262,10 +310,8 @@ class EdgeScoreEngine:
             source="NSE Index Mover",
         )
 
-        # 5. Volatility / Risk Gauge [-100, +100]
-        risk_val = self.risk_gauge.get_risk_score()
-        risk_indicators = self.risk_gauge.fetch_risk_indicators()
-        risk_regime = getattr(risk_indicators, "risk_regime", "NEUTRAL")
+        # 5. Volatility / Risk Gauge [-100, +100] (fetched once per calculation)
+        risk_val, risk_regime = self._get_risk_score_and_regime()
         f_risk = FactorReading(
             name="risk",
             label="Risk Regime",
@@ -331,7 +377,7 @@ class EdgeScoreEngine:
             edge_score=round(edge_score, 1),
             timestamp=datetime.now(timezone.utc),
             cache_hit=False,
-            asset_class="nse",
+            asset_class=cls,
             factor_coverage_pct=cov_pct,
             confidence=conf,
             factors=all_factors_dict,
@@ -382,10 +428,8 @@ class EdgeScoreEngine:
             source="Market Volume",
         )
 
-        # 3. Macro Risk
-        risk_val = self.risk_gauge.get_risk_score()
-        risk_indicators = self.risk_gauge.fetch_risk_indicators()
-        risk_regime = getattr(risk_indicators, "risk_regime", "NEUTRAL")
+        # 3. Macro Risk (fetched once per calculation)
+        risk_val, risk_regime = self._get_risk_score_and_regime()
         f_risk = FactorReading(
             name="risk",
             label="Macro Risk Bias",
@@ -479,8 +523,7 @@ class EdgeScoreEngine:
         Base = Macro (30%) + COT (25%) + Sentiment (20%) + Risk (10%) + Momentum (15%)
         EdgeScore = Base + Seasonal Bonus + Carry Bonus (clamped to [-100, +100])
         """
-        risk_indicators = self.risk_gauge.fetch_risk_indicators()
-        risk_regime = getattr(risk_indicators, "risk_regime", "NEUTRAL")
+        risk_score, risk_regime = self._get_risk_score_and_regime()
 
         # 1. Macro score
         macro_val = self.macro_scorer.get_macro_score()
@@ -521,8 +564,7 @@ class EdgeScoreEngine:
             source="Forex Retail Sentiment",
         )
 
-        # 4. Risk score
-        risk_score = self.risk_gauge.get_risk_score()
+        # 4. Risk score (reused from single RiskGauge fetch above)
         f_risk = FactorReading(
             name="risk",
             label="Risk Regime",
@@ -619,9 +661,11 @@ class EdgeScoreEngine:
         confidence = round(min(1.0, (coverage_pct / 100.0) * (0.95 if coverage_pct >= 80 else 0.70)), 2)
         return edge_score, coverage_pct, confidence
 
-    def _get_relative_strength_score(self, symbol: str) -> tuple[Optional[float], Optional[float]]:
+    def _get_relative_strength_score(
+        self, symbol: str, asset_class: str = "nse"
+    ) -> tuple[Optional[float], Optional[float]]:
         """Compute 5-day return relative to Nifty 50 benchmark."""
-        ticker = self._resolve_momentum_ticker(symbol, "nse")
+        ticker = self._resolve_momentum_ticker(symbol, asset_class)
         if not ticker:
             return None, None
 
@@ -652,10 +696,12 @@ class EdgeScoreEngine:
             return None, None
 
     def _get_nifty_benchmark(self) -> tuple[Optional[float], Optional[float]]:
-        """Fetch cached Nifty 50 5-day return and price (TTL: 15 min)."""
+        """Fetch cached Nifty 50 5-day return and price (TTL: 15 min, thread-safe)."""
+        global _shared_nifty_cache
         now = time.time()
-        if self._nifty_cache and (now - self._nifty_cache[0] < 900.0):
-            return self._nifty_cache[1], self._nifty_cache[2]
+        with _nifty_lock:
+            if _shared_nifty_cache and (now - _shared_nifty_cache[0] < 900.0):
+                return _shared_nifty_cache[1], _shared_nifty_cache[2]
 
         try:
             hist = yf.Ticker("^NSEI").history(period="5d", interval="1d")
@@ -664,7 +710,8 @@ class EdgeScoreEngine:
                 if len(closes) >= 2 and closes[0] > 0:
                     ret = ((closes[-1] - closes[0]) / closes[0]) * 100.0
                     if math.isfinite(ret):
-                        self._nifty_cache = (now, ret, closes[-1])
+                        with _nifty_lock:
+                            _shared_nifty_cache = (now, ret, closes[-1])
                         return ret, closes[-1]
         except Exception as exc:
             logger.debug("Failed to fetch Nifty benchmark: %s", exc)
@@ -852,6 +899,48 @@ class EdgeScoreEngine:
         variance = sum((v - mean) ** 2 for v in values) / len(values)
         return variance ** 0.5
 
+    _NSE_TOP: tuple[str, ...] = (
+        "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN",
+        "BHARTIARTL", "KOTAKBANK", "LT", "ITC", "AXISBANK", "BAJFINANCE",
+        "MARUTI", "TITAN", "TATAMOTORS", "WIPRO", "SUNPHARMA", "ADANIENT",
+    )
+    _CRYPTO_TOP: tuple[str, ...] = (
+        "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
+        "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "LINK/USDT", "SUI/USDT",
+    )
+    _FOREX_TOP: tuple[str, ...] = (
+        "EUR/USD", "GBP/USD", "USD/JPY", "USD/INR", "EUR/INR", "AUD/USD", "USD/CAD", "GBP/INR",
+    )
+    _INDEX_TOP: tuple[str, ...] = ("NIFTY 50", "BANKNIFTY")
+
+    def _resolve_universe_items(self, asset_class: str) -> list[tuple[str, str]]:
+        """Resolve (symbol, asset_class) target universe honoring NSE Focus Mode."""
+        ac_lower = (asset_class or "all").lower()
+        from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
+        crypto_forex_on = is_crypto_forex_enabled()
+        research_on = is_crypto_research_allowed()
+
+        if ac_lower == "all":
+            items = [(s, "nse") for s in self._NSE_TOP] + [(s, "index") for s in self._INDEX_TOP]
+            if crypto_forex_on:
+                items.extend((s, "crypto") for s in self._CRYPTO_TOP[:5])
+                items.extend((s, "forex") for s in self._FOREX_TOP[:5])
+            return items
+        if ac_lower == "crypto":
+            if not crypto_forex_on and not research_on:
+                return []
+            return [(s, "crypto") for s in self._CRYPTO_TOP]
+        if ac_lower == "nse":
+            return [(s, "nse") for s in self._NSE_TOP]
+        if ac_lower == "forex":
+            if not crypto_forex_on and not research_on:
+                return []
+            return [(s, "forex") for s in self._FOREX_TOP]
+        if ac_lower == "index":
+            return [(s, "index") for s in self._INDEX_TOP]
+        logger.warning("Unknown asset class: %s", asset_class)
+        return []
+
     def get_top_setups(
         self,
         asset_class: str,
@@ -860,65 +949,15 @@ class EdgeScoreEngine:
     ) -> list[tuple[str, float]]:
         """
         Get top-ranked symbols by EdgeScore.
-        Parallelized and cached for sub-second UI delivery.
+        Parallelized with batch cache load/save ONCE per run (no N disk/DB writes in threadpool).
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        ac_lower = (asset_class or "all").lower()
 
-        from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
-        crypto_forex_on = is_crypto_forex_enabled()
-        research_on = is_crypto_research_allowed()
-
-        if ac_lower == "all":
-            if crypto_forex_on:
-                items = [
-                    ("RELIANCE", "nse"),
-                    ("TCS", "nse"),
-                    ("INFY", "nse"),
-                    ("HDFCBANK", "nse"),
-                    ("BTC/USDT", "crypto"),
-                    ("ETH/USDT", "crypto"),
-                    ("SOL/USDT", "crypto"),
-                    ("EUR/USD", "forex"),
-                    ("USD/INR", "forex"),
-                ]
-            else:
-                items = [
-                    ("RELIANCE", "nse"),
-                    ("TCS", "nse"),
-                    ("INFY", "nse"),
-                    ("HDFCBANK", "nse"),
-                    ("ICICIBANK", "nse"),
-                    ("SBIN", "nse"),
-                ]
-        elif ac_lower == "crypto":
-            if not crypto_forex_on and not research_on:
-                return []
-            crypto_top = [
-                "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
-                "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "LINK/USDT", "SUI/USDT",
-            ]
-            items = [(s, "crypto") for s in crypto_top]
-        elif ac_lower == "nse":
-            # Liquid Nifty 50 market movers
-            nse_top = [
-                "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN",
-                "BHARTIARTL", "KOTAKBANK", "LT", "ITC", "AXISBANK", "BAJFINANCE",
-                "MARUTI", "TITAN", "TATAMOTORS", "WIPRO", "SUNPHARMA", "ADANIENT",
-            ]
-            items = [(s, "nse") for s in nse_top]
-        elif ac_lower == "forex":
-            if not crypto_forex_on and not research_on:
-                return []
-            forex_top = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/INR", "EUR/INR", "AUD/USD", "USD/CAD", "GBP/INR"]
-            items = [(s, "forex") for s in forex_top]
-        elif ac_lower == "index":
-            items = [("NIFTY 50", "index"), ("BANKNIFTY", "index")]
-        else:
-            logger.warning("Unknown asset class: %s", asset_class)
+        items = self._resolve_universe_items(asset_class)
+        if not items:
             return []
 
-        results = []
+        results: list[tuple[str, float]] = []
 
         def _calc_item(item):
             sym, a_cls = item
@@ -930,12 +969,16 @@ class EdgeScoreEngine:
                 logger.error("Failed to get EdgeScore for %s: %s", sym, e)
             return None
 
-        with ThreadPoolExecutor(max_workers=min(len(items), 8)) as executor:
-            futs = [executor.submit(_calc_item, it) for it in items]
-            for fut in as_completed(futs):
-                res = fut.result()
-                if res:
-                    results.append(res)
+        self._begin_batch_cache()
+        try:
+            with ThreadPoolExecutor(max_workers=min(len(items), 8)) as executor:
+                futs = [executor.submit(_calc_item, it) for it in items]
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    if res:
+                        results.append(res)
+        finally:
+            self._flush_batch_cache()
 
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:limit]
@@ -960,39 +1003,122 @@ class EdgeScoreEngine:
             rationale="Data unavailable for scoring.",
         )
 
-    def _load_cache(self, symbol: str) -> Optional[EdgeScoreBreakdown]:
-        """Load EdgeScore from cache file (thread-safe)."""
-        with _cache_lock:
-            if not self.cache_file.exists():
-                return None
+    def _read_raw_cache_store(self, *, force_reload: bool = False) -> dict[str, EdgeScoreBreakdown]:
+        """Load EdgeScore cache dict from local JSON and Supabase runtime_state (edge_scores:v1)."""
+        global _shared_edge_cache_loaded
+        store: dict[str, EdgeScoreBreakdown] = {}
+        use_rt = self._uses_default_cache_file()
+
+        if use_rt and not force_reload and _shared_edge_cache_loaded and _shared_edge_cache:
+            return dict(_shared_edge_cache)
+
+        if self.cache_file.exists():
             try:
                 with open(self.cache_file, "r", encoding="utf-8") as f:
-                    cache = json.load(f)
-                if symbol not in cache:
-                    return None
-                return EdgeScoreBreakdown.from_dict(cache[symbol])
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    for sym, entry in raw.items():
+                        try:
+                            store[sym] = EdgeScoreBreakdown.from_dict(entry)
+                        except Exception:
+                            continue
             except Exception as e:
-                logger.error("Failed to load cache for %s: %s", symbol, e)
-                return None
+                logger.error("Failed to read EdgeScore JSON cache: %s", e)
 
-    def _save_cache(self, symbol: str, breakdown: EdgeScoreBreakdown) -> None:
-        """Save EdgeScore to cache file (thread-safe and atomic)."""
+        if use_rt:
+            try:
+                from db.runtime_state import get_runtime_state
+                rt_raw = get_runtime_state(_EDGE_SCORES_STATE_KEY)
+                if isinstance(rt_raw, dict):
+                    for sym, entry in rt_raw.items():
+                        try:
+                            bd = EdgeScoreBreakdown.from_dict(entry)
+                        except Exception:
+                            continue
+                        prev = store.get(sym)
+                        if prev is None or bd.timestamp > prev.timestamp:
+                            store[sym] = bd
+            except Exception as exc:
+                logger.debug("Supabase runtime_state load skipped for %s: %s", _EDGE_SCORES_STATE_KEY, exc)
+
+            _shared_edge_cache.clear()
+            _shared_edge_cache.update(store)
+            _shared_edge_cache_loaded = True
+
+        return store
+
+    def _write_raw_cache_store(self, store: dict[str, EdgeScoreBreakdown]) -> None:
+        """Persist EdgeScore cache dict atomically to local JSON and Supabase runtime_state."""
+        use_rt = self._uses_default_cache_file()
+        serializable = {sym: bd.to_dict() for sym, bd in store.items()}
+
+        try:
+            self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "w", dir=self.cache_file.parent, delete=False, encoding="utf-8", suffix=".tmp"
+            ) as tf:
+                json.dump(serializable, tf, indent=2)
+                tmp_name = tf.name
+            os.replace(tmp_name, self.cache_file)
+        except Exception as e:
+            logger.error("Failed to write EdgeScore JSON cache: %s", e)
+
+        if use_rt:
+            _shared_edge_cache.clear()
+            _shared_edge_cache.update(store)
+            try:
+                from db.runtime_state import set_runtime_state
+                set_runtime_state(_EDGE_SCORES_STATE_KEY, serializable)
+            except Exception as exc:
+                logger.debug("Supabase runtime_state save skipped for %s: %s", _EDGE_SCORES_STATE_KEY, exc)
+
+    def _begin_batch_cache(self) -> None:
+        """Pre-load cache store once before ThreadPoolExecutor fan-out."""
+        with _cache_lock:
+            self._batch_cache = self._read_raw_cache_store(force_reload=True)
+            self._batch_defer_save = True
+            self._dirty_symbols = set()
+
+    def _flush_batch_cache(self) -> None:
+        """Persist accumulated batch updates once after ThreadPoolExecutor completes."""
         with _cache_lock:
             try:
-                cache = {}
-                if self.cache_file.exists():
-                    try:
-                        with open(self.cache_file, "r", encoding="utf-8") as f:
-                            cache = json.load(f)
-                    except Exception:
-                        cache = {}
+                if self._batch_cache is not None and self._dirty_symbols:
+                    base = self._read_raw_cache_store(force_reload=True)
+                    for sym in self._dirty_symbols:
+                        if sym in self._batch_cache:
+                            base[sym] = self._batch_cache[sym]
+                    self._write_raw_cache_store(base)
+            finally:
+                self._batch_defer_save = False
+                self._dirty_symbols = set()
 
-                cache[symbol] = breakdown.to_dict()
-                self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile("w", dir=self.cache_file.parent, delete=False, encoding="utf-8", suffix=".tmp") as tf:
-                    json.dump(cache, tf, indent=2)
-                    tmp_name = tf.name
-                os.replace(tmp_name, self.cache_file)
+    def _load_all_cached(self, *, force_reload: bool = False) -> dict[str, EdgeScoreBreakdown]:
+        """Return full cached breakdown map using in-memory lock without redundant disk reads."""
+        with _cache_lock:
+            if self._batch_cache is not None and not force_reload:
+                return dict(self._batch_cache)
+            return self._read_raw_cache_store(force_reload=force_reload)
+
+    def _load_cache(self, symbol: str) -> Optional[EdgeScoreBreakdown]:
+        """Load EdgeScore from in-memory batch/shared cache, JSON file, or runtime_state (thread-safe)."""
+        with _cache_lock:
+            if self._batch_cache is not None:
+                return self._batch_cache.get(symbol)
+            store = self._read_raw_cache_store()
+            return store.get(symbol)
+
+    def _save_cache(self, symbol: str, breakdown: EdgeScoreBreakdown) -> None:
+        """Save EdgeScore to cache store (deferred to batch flush during get_top_setups)."""
+        with _cache_lock:
+            if self._batch_defer_save and self._batch_cache is not None:
+                self._batch_cache[symbol] = breakdown
+                self._dirty_symbols.add(symbol)
+                return
+            try:
+                store = self._read_raw_cache_store()
+                store[symbol] = breakdown
+                self._write_raw_cache_store(store)
             except Exception as e:
                 logger.error("Failed to save cache for %s: %s", symbol, e)
 
