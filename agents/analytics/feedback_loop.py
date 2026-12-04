@@ -522,31 +522,32 @@ class TradeOutcomeLogger:
                 if dup_id is not None:
                     return dup_id
 
+                prob_source_db = prob_source[:64] if prob_source else None
                 outcome = TradeOutcome(
-                    trade_id=resolved_trade_id,
-                    symbol=symbol,
-                    direction=direction,
-                    signal_type=signal_type,
-                    regime=regime,
+                    trade_id=(resolved_trade_id[:128] if resolved_trade_id else None),
+                    symbol=(symbol or "")[:30],
+                    direction=(direction or "")[:10],
+                    signal_type=(signal_type or "COMBINED")[:30],
+                    regime=(regime or "UNKNOWN")[:30],
                     rsi_at_entry=rsi_at_entry,
                     volume_above_avg=int(volume_above_avg),
                     entry_price=entry_price,
                     exit_price=exit_price,
                     pnl_pct=pnl_pct,
-                    result=result,
-                    closed_at=closed_at,
+                    result=(result or "")[:10],
+                    closed_at=(closed_at or "")[:64],
                     confidence=confidence,
-                    exit_reason=exit_reason,
-                    asset_class=asset_class,
-                    environment=environment,
-                    entry_time=entry_time,
-                    exit_time=exit_time,
+                    exit_reason=(exit_reason or "")[:30],
+                    asset_class=(asset_class[:20] if asset_class else None),
+                    environment=(environment or "PAPER_FORWARD")[:30],
+                    entry_time=(entry_time[:64] if entry_time else None),
+                    exit_time=(exit_time[:64] if exit_time else None),
                     stop_loss=stop_loss,
                     target=target,
                     pnl=pnl,
                     quantity=quantity,
                     p_calibrated=prob,
-                    p_source=prob_source,
+                    p_source=prob_source_db,
                 )
                 session.add(outcome)
                 session.commit()

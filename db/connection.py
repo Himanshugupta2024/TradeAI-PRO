@@ -141,9 +141,21 @@ def _migrate_schema():
                 "trade_outcomes_pg",
                 [
                     ("p_calibrated", "FLOAT"),
-                    ("p_source", "VARCHAR(32)"),
+                    ("p_source", "VARCHAR(64)"),
                 ],
             )
+            if engine.dialect.name == "postgresql":
+                try:
+                    conn.execute(
+                        text("ALTER TABLE trade_outcomes_pg ALTER COLUMN p_source TYPE VARCHAR(64)")
+                    )
+                    conn.commit()
+                except Exception as exc:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    logger.debug("Postgres column widen skipped for trade_outcomes_pg.p_source: %s", exc)
     except Exception as exc:
         logger.debug("Schema migration check skipped: %s", exc)
 

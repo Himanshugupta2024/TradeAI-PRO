@@ -567,3 +567,51 @@ def test_eod_next_day_picks_resolver_invokes_resolve_report_outcomes(monkeypatch
     assert len(resolved_calls) == 1
     assert resolved_calls[0][0] == rep_id
     assert resolved_calls[0][1]["RELIANCE"]["high"] == 2590.0
+
+
+def test_trade_outcome_logger_handles_long_p_source(monkeypatch, tmp_path):
+    """Regression: calibrated_trade_win_probability_inactive (41 chars) must not fail VARCHAR(32) on PG."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from db.models import Base, TradeOutcome
+    from agents.analytics import feedback_loop
+
+    db_file = tmp_path / "pg_width_test.db"
+    eng = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    monkeypatch.setattr(feedback_loop, "_get_pg_session", lambda: TestSession())
+    monkeypatch.setattr(feedback_loop, "_record_ingest_health", lambda *a, **kw: None)
+
+    assert TradeOutcome.p_source.type.length >= 64
+
+    tl = feedback_loop.TradeOutcomeLogger()
+    row_id = tl.log_closed_trade(
+        trade_id="pt-51-20261204T142915-5b6974c4c0",
+        symbol="ADANIENT",
+        direction="LONG",
+        signal_type="COMBINED",
+        regime="TRENDING",
+        rsi_at_entry=54.9,
+        volume_above_avg=False,
+        entry_price=2621.3,
+        exit_price=2618.3,
+        pnl_pct=-0.114,
+        confidence=64.9,
+        exit_reason="CLOSED_EOD_SQUAREOFF",
+        entry_time="2026-12-04T14:29:15.000548+05:30",
+        exit_time="2026-12-04T15:32:04.284609+05:30",
+        stop_loss=2617.36,
+        target=2656.1,
+        pnl=-28.51,
+        quantity=9.5,
+        p_calibrated=None,
+        p_source="calibrated_trade_win_probability_inactive",
+    )
+    assert row_id is not None
+
+    with TestSession() as s:
+        row = s.query(TradeOutcome).filter_by(id=row_id).one()
+        assert row.p_source == "calibrated_trade_win_probability_inactive"
+

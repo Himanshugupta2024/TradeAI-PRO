@@ -581,7 +581,7 @@ class TradeOutcome(Base):
     # state when no fitted calibrator was loaded. `confidence` is a separate
     # 0-100 heuristic score and must never be read as a probability.
     p_calibrated = Column(Float, nullable=True)
-    p_source = Column(String(32), nullable=True)
+    p_source = Column(String(64), nullable=True)
 
     __table_args__ = (
         Index("idx_trade_outcomes_pg_signal_type", "signal_type"),
