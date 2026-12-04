@@ -125,13 +125,11 @@ def test_partial_profit_persisted_even_if_trade_remains_open(clean_engine):
 
 
 def test_min_rr_enforced_after_regime_scaling(clean_engine):
-    """Bug 4: Regime scaling must not push trade RR below minimum required."""
-    # Suppose entry=100, sl=95 (risk=5), raw tp=110 (reward=10, raw rr=2.0).
-    # If regime="RANGING" scales target by 0.7:
-    # adjusted reward = 7, adjusted RR = 1.4.
-    # If required_rr = 1.5, trade must be rejected.
+    """Regime scaling floors adjusted_tp at min_rr for valid setups, and rejects invalid/zero-mult ones."""
+    # Suppose entry=100, sl=95 (risk=5), raw tp=110 (reward=10, raw rr=2.0 >= 1.5).
+    # With 0.7x regime scaling, adjusted_tp must be floored to preserve >= 1.5 R:R (tp >= 107.5).
     with patch.object(clean_engine, "_target_multiplier_for_regime", return_value=0.7):
-        rejected_trade = clean_engine.execute(
+        floored_trade = clean_engine.execute(
             symbol="SBIN",
             direction="LONG",
             entry=100.0,
@@ -140,7 +138,35 @@ def test_min_rr_enforced_after_regime_scaling(clean_engine):
             min_rr=1.5,
             regime="RANGING",
         )
-        assert rejected_trade is None
+        assert floored_trade is not None
+        assert floored_trade.target >= 107.5
+        assert (floored_trade.target - floored_trade.entry_price) / (floored_trade.entry_price - floored_trade.stop_loss) >= 1.5
+
+    # Pre-scale RR below minimum must still be rejected.
+    low_rr_trade = clean_engine.execute(
+        symbol="INFY",
+        direction="LONG",
+        entry=100.0,
+        sl=95.0,
+        tp=106.0,
+        min_rr=1.5,
+        regime="TRENDING",
+    )
+    assert low_rr_trade is None
+    assert "below minimum" in clean_engine.last_rejection_reason
+
+    # Zero/non-positive regime multiplier must still be rejected.
+    with patch.object(clean_engine, "_target_multiplier_for_regime", return_value=0.0):
+        zero_mult_trade = clean_engine.execute(
+            symbol="TCS",
+            direction="LONG",
+            entry=100.0,
+            sl=95.0,
+            tp=110.0,
+            min_rr=1.5,
+            regime="RANGING",
+        )
+        assert zero_mult_trade is None
         assert "below minimum" in clean_engine.last_rejection_reason
 
 

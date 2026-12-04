@@ -258,6 +258,7 @@ class AutonomousExecutionDaemon:
         ai_confidence: float = 0.0,
         pnl_pct: Optional[float] = None,
         trade_id: Optional[int] = None,
+        skip_reasons: Optional[dict[str, int]] = None,
     ) -> dict[str, Any]:
         """Record an autonomous action in the decision feed."""
         now_ist = _now_ist()
@@ -275,6 +276,8 @@ class AutonomousExecutionDaemon:
             "reason": reason,
             "asset_class": "CRYPTO" if "/" in symbol else "EQUITY",
         }
+        if skip_reasons:
+            entry["skip_reasons"] = dict(skip_reasons)
         with self._feed_sync_lock:
             persisted: list[dict[str, Any]] = []
             try:
@@ -506,9 +509,53 @@ class AutonomousExecutionDaemon:
 
             qs_score = float(sig.get("quant_score", sig.get("quality_score", sig.get("qs_score", sig.get("score", 0.0)))))
             ai_conf = float(sig.get("confidence", sig.get("ai_confidence", 0.0)))
+            strategy_name = str(sig.get("strategy", sig.get("signal_type", "AUTONOMOUS")))
 
-            # Regime-conditional thresholds
+            # Consult closed-loop learning policy adjustments (graceful fallback if unavailable)
+            policy_adj: dict[str, Any] = {}
+            try:
+                from agents.analytics.feedback_loop import get_learning_policy_adjustments
+
+                policy_adj = get_learning_policy_adjustments(strategy_name, cand_regime) or {}
+            except (ImportError, Exception):
+                policy_adj = {}
+
+            if isinstance(policy_adj, dict) and policy_adj.get("suppress"):
+                pol_reason = str(policy_adj.get("reason") or "LEARNING_POLICY_SUPPRESSED")
+                self._record_gate_block(symbol, norm_dir, entry, sl, tp, "GATE_LEARNING_SUPPRESSED", cand_regime)
+                self.record_decision(
+                    action="SKIPPED",
+                    symbol=symbol,
+                    direction=norm_dir,
+                    price=entry,
+                    reason=pol_reason,
+                    qs_score=qs_score,
+                    ai_confidence=ai_conf,
+                )
+                continue
+
+            # Regime-conditional thresholds (+ optional learning policy penalty)
             eff_min_qs, eff_min_conf = self._get_regime_thresholds(cand_regime)
+            try:
+                pol_penalty = float((policy_adj or {}).get("penalty") or 0.0)
+            except (TypeError, ValueError):
+                pol_penalty = 0.0
+            if pol_penalty > 0.0:
+                eff_min_qs += pol_penalty
+
+            try:
+                pol_tp_scale = (policy_adj or {}).get("tp_scale")
+                tp_scale_f = float(pol_tp_scale) if pol_tp_scale is not None else 1.0
+            except (TypeError, ValueError):
+                tp_scale_f = 1.0
+            if 0.0 < tp_scale_f < 1.0:
+                risk_dist = abs(entry - sl)
+                pre_rr = (abs(tp - entry) / risk_dist) if risk_dist > 0 else 0.0
+                scaled_tp = entry + (tp - entry) * tp_scale_f
+                if risk_dist > 0 and pre_rr >= 1.5 and (abs(scaled_tp - entry) / risk_dist) < 1.5:
+                    scaled_tp = (entry + 1.5 * risk_dist) if norm_dir == "LONG" else (entry - 1.5 * risk_dist)
+                if (norm_dir == "LONG" and scaled_tp > entry) or (norm_dir == "SHORT" and scaled_tp < entry):
+                    tp = scaled_tp
 
             # Threshold validation
             if qs_score < eff_min_qs:
@@ -518,8 +565,13 @@ class AutonomousExecutionDaemon:
                 self._record_gate_block(symbol, norm_dir, entry, sl, tp, "GATE_LOW_AI_CONF", cand_regime)
                 continue
 
-            # Cooldown check
-            if engine._cooldowns.get(norm_sym, 0) > 0:
+            # Cooldown check (respects wall-clock expiry when supported)
+            on_cd = (
+                engine.is_symbol_on_cooldown(symbol)
+                if hasattr(engine, "is_symbol_on_cooldown")
+                else (engine._cooldowns.get(norm_sym, 0) > 0)
+            )
+            if on_cd:
                 self._record_gate_block(symbol, norm_dir, entry, sl, tp, "GATE_COOLDOWN", cand_regime)
                 continue
 
@@ -540,7 +592,7 @@ class AutonomousExecutionDaemon:
                 "historical_atr": float(
                     sig.get("atr_avg", price_info.get("atr_avg", 0.0)) or 0.0
                 ),
-                "strategy": sig.get("strategy", sig.get("signal_type", "AUTONOMOUS")),
+                "strategy": strategy_name,
                 "regime": cand_regime,
                 "rsi": sig.get("rsi_at_entry", sig.get("rsi", 50.0)),
                 "volume_above_avg": bool(sig.get("volume_above_avg", False)),

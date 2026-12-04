@@ -74,3 +74,25 @@ def test_resolve_shadow_trades_and_expectancy(clean_tracker):
     assert gates["GATE_COOLDOWN"]["saved_losses"] == 0
     assert gates["GATE_COOLDOWN"]["missed_wins"] == 1
     assert gates["GATE_COOLDOWN"]["net_saved_r"] == -2.0  # Missed a 2R win!
+
+
+def test_gate_ablation_persists_to_runtime_state_across_ephemeral_disk(tmp_path, monkeypatch):
+    from db.runtime_state import set_runtime_state
+
+    mem_store = {}
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: mem_store.get(k, default))
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: mem_store.__setitem__(k, v))
+
+    state_key = "gate_ablation:test_v1"
+    f1 = str(tmp_path / "disk1" / "shadow.json")
+    t1 = GateAblationTracker(storage_file=f1, state_key=state_key)
+    t1.record_blocked_candidate("SBIN", "LONG", 500.0, 480.0, 540.0, "GATE_COOLDOWN", "RANGING")
+    assert state_key in mem_store and len(mem_store[state_key]) == 1
+
+    # New instance pointing to missing ephemeral JSON file hydrates from runtime_state
+    f2 = str(tmp_path / "disk2_missing" / "shadow.json")
+    t2 = GateAblationTracker(storage_file=f2, state_key=state_key)
+    t2._ensure_loaded()
+    assert len(t2.shadow_trades) == 1
+    assert t2.shadow_trades[0].symbol == "SBIN"
+    set_runtime_state  # keep import clean

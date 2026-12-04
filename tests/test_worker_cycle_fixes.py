@@ -399,3 +399,305 @@ def test_autonomous_cycle_preserves_signals_snapshot_when_empty():
     assert anchor in src
     block = src.split(anchor, 1)[1][:450]
     assert "if persisted_sigs:" in block
+
+
+def test_cooldown_wall_clock_and_prior_day_expiry_plus_ingest_error_logging(tmp_path, monkeypatch, caplog):
+    import logging
+    from datetime import timedelta
+    from agents.execution.paper_trading import PaperTradingEngine
+
+    rs_store = {}
+    monkeypatch.setattr("agents.execution.paper_trading.get_runtime_state", lambda k, default=None: rs_store.get(k, default))
+    monkeypatch.setattr("agents.execution.paper_trading.set_runtime_state", lambda k, v: rs_store.__setitem__(k, v))
+
+    # 1. Prior-day legacy cooldown without cooldown_until must auto-expire on load
+    state_key = "test_cd_expiry_v1"
+    rs_store[state_key] = {
+        "capital": 100_000.0,
+        "initial_capital": 100_000.0,
+        "last_trade_date": "2020-01-01",
+        "cooldowns": {"TECHM": 1, "TATASTEEL": 1},
+        "trades": [],
+    }
+    eng = PaperTradingEngine(initial_capital=100_000.0, log_file=str(tmp_path / "cd.json"), state_key=state_key)
+    assert eng._cooldowns == {}
+    assert eng._cooldowns_expired_on_load is True
+
+    # 2. Elapsed wall-clock cooldown_until expires automatically inside execute() without tick_cooldowns()
+    past_iso = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+    eng._cooldowns["TECHM"] = 1
+    eng._cooldown_until["TECHM"] = past_iso
+    t = eng.execute(symbol="TECHM", direction="LONG", entry=1000.0, sl=980.0, tp=1040.0, min_rr=1.5)
+    assert t is not None
+    assert "TECHM" not in eng._cooldowns
+
+    # 3. _close_trade logs WARNING and persists learning_ingest_health:v1 on outcome logger failure
+    class _BrokenLogger:
+        def log_closed_trade(self, **_kwargs):
+            raise RuntimeError("pg insert timeout")
+
+    monkeypatch.setattr("agents.execution.paper_trading._get_outcome_logger", lambda: _BrokenLogger())
+    with caplog.at_level(logging.WARNING):
+        eng.close_manual(t.id, exit_price=1020.0)
+    assert "Feedback logger failed" in caplog.text
+    assert eng._last_outcome_ingest_error == "pg insert timeout"
+    assert rs_store["learning_ingest_health:v1"]["status"] == "ERROR"
+    assert rs_store["learning_ingest_health:v1"]["last_error"] == "pg insert timeout"
+    assert "TECHM" in eng._cooldowns and "TECHM" in eng._cooldown_until
+
+
+def test_cycle_scheduler_defaults_to_dynamic_and_respects_env(monkeypatch):
+    from api.cycle_scheduler import evaluate_tick
+
+    monkeypatch.delenv("AUTONOMOUS_DEFAULT_UNIVERSE", raising=False)
+    d_default = evaluate_tick(
+        now=datetime(2026, 11, 9, 4, 0, tzinfo=timezone.utc),
+        market_open=True,
+        token_present=True,
+    )
+    assert d_default["action"] == "dispatch"
+    assert d_default["universe"] == "dynamic"
+
+    monkeypatch.setenv("AUTONOMOUS_DEFAULT_UNIVERSE", "tier1")
+    d_override = evaluate_tick(
+        now=datetime(2026, 11, 9, 4, 0, tzinfo=timezone.utc),
+        market_open=True,
+        token_present=True,
+    )
+    assert d_override["universe"] == "tier1"
+
+
+def test_autonomous_daemon_applies_learning_policy_adjustments(tmp_path, monkeypatch):
+    import sys
+    import types
+    from agents.execution.autonomous_daemon import AutonomousExecutionDaemon
+    from agents.execution.paper_trading import PaperTradingEngine
+
+    daemon = AutonomousExecutionDaemon(max_positions=5, min_qs_score=50.0, min_ai_confidence=40.0)
+    daemon.enabled = True
+    daemon.decision_log = []
+
+    engine = PaperTradingEngine(
+        initial_capital=100_000.0,
+        log_file=str(tmp_path / "daemon_pol.json"),
+        state_key="test_daemon_pol",
+    )
+    engine.trades = []
+    engine.open_trades = []
+    monkeypatch.setattr("agents.execution.runtime_controls.is_trading_halted", lambda: (False, ""))
+    monkeypatch.setattr(engine, "_has_correlated_open_position", lambda _s: False)
+
+    def _fake_policy(strategy, regime):
+        if strategy == "BAD_STRAT":
+            return {"suppress": True, "reason": "NEGATIVE_EV"}
+        return {"suppress": False, "penalty": 10.0, "tp_scale": 0.8, "reason": "TIGHTEN_TP"}
+
+    fake_mod = types.ModuleType("agents.analytics.feedback_loop")
+    fake_mod.get_learning_policy_adjustments = _fake_policy
+    monkeypatch.setitem(sys.modules, "agents.analytics.feedback_loop", fake_mod)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    res = daemon.evaluate_signals(
+        signals=[
+            {
+                "symbol": "INFY",
+                "signal": "LONG",
+                "strategy": "BAD_STRAT",
+                "entry": 1000.0,
+                "stop_loss": 950.0,
+                "target": 1100.0,
+                "quant_score": 85.0,
+                "confidence": 80.0,
+                "regime": "TRENDING",
+                "timestamp": now_iso,
+            },
+            {
+                "symbol": "TCS",
+                "signal": "LONG",
+                "strategy": "RSI_BOUNCE",
+                "entry": 1000.0,
+                "stop_loss": 950.0,
+                "target": 1200.0,
+                "quant_score": 55.0,  # fails 50 + 10 penalty
+                "confidence": 80.0,
+                "regime": "TRENDING",
+                "timestamp": now_iso,
+            },
+            {
+                "symbol": "HDFCBANK",
+                "signal": "LONG",
+                "strategy": "RSI_BOUNCE",
+                "entry": 1000.0,
+                "stop_loss": 950.0,
+                "target": 1200.0,
+                "quant_score": 75.0,  # passes 50 + 10 penalty
+                "confidence": 80.0,
+                "regime": "TRENDING",
+                "timestamp": now_iso,
+            },
+        ],
+        current_prices={
+            "INFY": {"close": 1000.0, "atr": 15.0, "timestamp": now_iso},
+            "TCS": {"close": 1000.0, "atr": 15.0, "timestamp": now_iso},
+            "HDFCBANK": {"close": 1000.0, "atr": 15.0, "timestamp": now_iso},
+        },
+        engine=engine,
+    )
+    assert len(res) == 1
+    assert res[0].symbol == "HDFCBANK"
+    assert res[0].original_target == 1160.0  # 0.8x tp_scale applied to 1200 before TRENDING 1.5x regime scale
+    assert res[0].target == 1240.0
+
+
+def test_autonomous_cycle_stage_b_fallback_1h_htf_cooldown_tick_and_skip_summary(monkeypatch):
+    from scripts import autonomous_cycle
+    from agents.feature_engine.regime_detector import MarketRegime
+    import agents.execution.market_control as mc
+    import agents.execution.session_guard as sg
+    import agents.selector.reselector as reselector
+    import agents.selector.outcome_tracker as outcome_tracker
+    import db.intraday_store as intraday_store
+
+    monkeypatch.setattr(autonomous_cycle, "init_db", lambda: None)
+    monkeypatch.setattr(autonomous_cycle, "is_nse_market_open", lambda dt=None: (True, "SESSION_ACTIVE"))
+    monkeypatch.setattr(sg, "is_nse_market_open", lambda dt=None: (True, "SESSION_ACTIVE"))
+    monkeypatch.setattr(mc, "is_crypto_forex_enabled", lambda: False)
+    monkeypatch.setattr(autonomous_cycle, "evaluate_data_freshness", lambda df, sym: ("LIVE", 60.0))
+    monkeypatch.setattr(autonomous_cycle, "detect_regime", lambda df: MarketRegime.TRENDING)
+    monkeypatch.setattr(intraday_store, "save_scan", lambda *args, **kwargs: None)
+    monkeypatch.setattr(outcome_tracker, "record_daily_selections", lambda *args, **kwargs: None)
+    monkeypatch.setattr(autonomous_cycle, "is_signal_already_executed", lambda _sid: False)
+
+    recorded_decisions = []
+    monkeypatch.setattr(
+        autonomous_cycle,
+        "record_autonomous_decision_to_db",
+        lambda **kwargs: recorded_decisions.append(kwargs) or kwargs,
+    )
+
+    class _StubLockMgr:
+        def __init__(self, *a, **k): pass
+        def acquire(self, *a, **k): return True
+        def heartbeat(self, *a, **k): return True
+        def release(self, *a, **k): return True
+
+    monkeypatch.setattr(autonomous_cycle, "DistributedLockManager", _StubLockMgr)
+
+    class _StubDaemon:
+        enabled = True
+        max_positions = 8
+        def manage_open_trades(self, *a, **k): return []
+        def record_decision(self, *a, **k): return {}
+        def check_daily_eod_review(self): return None
+        def _get_regime_thresholds(self, _regime): return 50.0, 40.0
+
+    executed_calls = []
+
+    class _StubEngine:
+        capital = 100_000.0
+        open_trades = []
+        last_rejection_reason = ""
+        _cooldowns = {"OLD_SYM": 1}
+        _cooldown_until = {}
+        _cooldowns_expired_on_load = False
+        ticked = 0
+        saved = 0
+
+        def tick_cooldowns(self):
+            self.ticked += 1
+            self._cooldowns.clear()
+            return True
+
+        def _save(self):
+            self.saved += 1
+
+        def execute(self, **kwargs):
+            executed_calls.append(kwargs)
+            return MagicMock(id=99, quantity=5.0)
+
+    stub_engine = _StubEngine()
+    monkeypatch.setattr(autonomous_cycle, "get_autonomous_daemon", lambda: _StubDaemon())
+    monkeypatch.setattr(autonomous_cycle, "PaperTradingEngine", lambda: stub_engine)
+    persisted = {}
+    monkeypatch.setattr(autonomous_cycle, "set_runtime_state", lambda k, v: persisted.__setitem__(k, v))
+
+    class _StubSelector:
+        async def select_daily_opportunities(self, **kwargs):
+            return {
+                "status": "ACTIVE",
+                "phase": "ACTIVE_INTRADAY",
+                "stage_a_count": 2,
+                "stage_b_count": 2,
+                "top_selections": [
+                    {
+                        "symbol": "COFORGE",
+                        "direction": "LONG",
+                        "strategy_name": "ORB",
+                        "entry_ref": 1500.0,
+                        "stop_loss": 1450.0,
+                        "target": 1600.0,
+                        "risk_reward": 2.0,
+                        "opportunity_score": 78.0,
+                        "eligible_for_live_entry": True,
+                        "indicators_snapshot": {"atr": 20.0, "rsi_14": 60.0},
+                    },
+                    {
+                        "symbol": "DIVISLAB",
+                        "direction": "LONG",
+                        "strategy_name": "VWAP",
+                        "entry_ref": 5000.0,
+                        "stop_loss": 4900.0,
+                        "target": 5200.0,
+                        "risk_reward": 2.0,
+                        "opportunity_score": 74.0,
+                        "eligible_for_live_entry": True,
+                        "indicators_snapshot": {"atr": 50.0, "rsi_14": 58.0},
+                    },
+                ],
+            }
+
+    monkeypatch.setattr(reselector, "DynamicStockSelector", _StubSelector)
+
+    fetched_intervals = []
+
+    def _fake_fetch_ohlcv(sym, period="5d", interval="5m"):
+        fetched_intervals.append((sym, period, interval))
+        if interval == "5m":
+            return _make_ohlcv(60, trend="UP", freq="5min")
+        if interval == "1h":
+            return _make_ohlcv(60, trend="UP", freq="1h")
+        return _make_ohlcv(60, trend="UP", freq="1D")
+
+    monkeypatch.setattr(autonomous_cycle, "fetch_ohlcv", _fake_fetch_ohlcv)
+
+    def _fake_generate_signals(df, symbol="", regime=None, **kwargs):
+        out = df.copy()
+        out["signal"] = "HOLD"
+        out["signal_type"] = "HOLD"
+        out["quality_score"] = 0.0
+        out["confidence"] = 0.0
+        out["skip_reason"] = ""
+        if symbol == "DIVISLAB":
+            # Direct 5m signal with explicit RSI_BOUNCE strategy must preserve signal_type
+            out.iloc[-1, out.columns.get_loc("signal")] = "LONG"
+            out.iloc[-1, out.columns.get_loc("signal_type")] = "RSI_BOUNCE"
+            out.iloc[-1, out.columns.get_loc("quality_score")] = 80.0
+            out.iloc[-1, out.columns.get_loc("confidence")] = 75.0
+            out["stop_loss"] = 120.0
+            out["target"] = 135.0
+        return out
+
+    monkeypatch.setattr(autonomous_cycle, "generate_signals", _fake_generate_signals)
+
+    summary = asyncio.run(
+        autonomous_cycle.run_single_autonomous_cycle(universe_arg="dynamic", force_scan=True, dry_run=False)
+    )
+
+    assert stub_engine.ticked == 1
+    assert stub_engine.saved >= 1
+    assert ("COFORGE", "30d", "1h") in fetched_intervals
+    assert ("COFORGE", "60d", "1d") in fetched_intervals
+    assert summary["trades_executed"] == 2
+    by_exec = {c["symbol"]: c for c in executed_calls}
+    assert by_exec["COFORGE"]["signal_type"] == "ORB"
+    assert by_exec["DIVISLAB"]["signal_type"] == "RSI_BOUNCE"

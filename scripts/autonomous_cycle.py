@@ -254,6 +254,97 @@ def _extract_candle_dt(df: pd.DataFrame, is_crypto: bool) -> Optional[datetime]:
         return None
 
 
+def _extract_stage_b_fallback_map(dynamic_selection_result: Optional[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Index Stage B/C top selections eligible for live entry as HOLD fallback candidates."""
+    out: dict[str, dict[str, Any]] = {}
+    if not isinstance(dynamic_selection_result, dict):
+        return out
+    for item in dynamic_selection_result.get("top_selections") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("eligible_for_live_entry") is not True:
+            continue
+        sym = str(item.get("symbol") or "").strip().upper()
+        direction = str(item.get("direction") or "").strip().upper()
+        if not sym or direction not in ("LONG", "SHORT"):
+            continue
+        try:
+            entry = float(item.get("entry") or item.get("entry_ref") or item.get("ltp") or 0.0)
+            sl = float(item.get("stop_loss") or 0.0)
+            tp = float(item.get("target") or 0.0)
+            reported_rr = float(item.get("risk_reward") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(entry) and math.isfinite(sl) and math.isfinite(tp)):
+            continue
+        if entry <= 0 or sl <= 0 or tp <= 0:
+            continue
+        if direction == "LONG" and not (sl < entry < tp):
+            continue
+        if direction == "SHORT" and not (tp < entry < sl):
+            continue
+        risk = abs(entry - sl)
+        computed_rr = abs(tp - entry) / risk if risk > 0 else 0.0
+        if computed_rr < 1.5 or (reported_rr > 0 and reported_rr < 1.5):
+            continue
+        out[sym] = item
+    return out
+
+
+def _resolve_strategy_name(sig_last: Any, fallback: str = "AUTONOMOUS_V1") -> str:
+    """Preserve real signal_type label when present, falling back cleanly."""
+    raw = sig_last.get("signal_type") if hasattr(sig_last, "get") else None
+    if raw is None:
+        return fallback
+    if isinstance(raw, float) and math.isnan(raw):
+        return fallback
+    name = str(raw).strip()
+    if not name or name.upper() in ("NONE", "NAN", "NULL", "HOLD"):
+        return fallback
+    return name
+
+
+def _normalize_skip_bucket(reason: str) -> str:
+    """Collapse variable skip messages into stable per-cycle counter keys."""
+    r = str(reason or "").strip()
+    if not r:
+        return "UNKNOWN"
+    u = r.upper()
+    if "COOLDOWN" in u:
+        return "COOLDOWN"
+    if "BELOW_MIN_QS" in u:
+        return "BELOW_MIN_QS"
+    if "BELOW_MIN_CONF" in u:
+        return "BELOW_MIN_CONF"
+    if "BELOW_MIN_1.5" in u or "GEOMETRY_RR" in u:
+        return "RR_BELOW_MIN"
+    if "INVALID_GEOMETRY" in u:
+        return "INVALID_GEOMETRY"
+    if "LEARNING_SUPPRESSED" in u:
+        return "LEARNING_SUPPRESSED"
+    if "STAND_DOWN" in u:
+        return "POSTURE_STAND_DOWN"
+    if "MAX_POSITIONS" in u:
+        return "MAX_POSITIONS"
+    if "DUPLICATE" in u:
+        return "DUPLICATE_SIGNAL"
+    if "VOLUME" in u:
+        return "VOLUME_GATE"
+    if "EMA200" in u:
+        return "EMA200_FILTER"
+    if "MTF" in u:
+        return "MTF_MISMATCH"
+    if "CONFLUENCE" in u:
+        return "CONFLUENCE_LOW"
+    token = u.split()[0].rstrip(":,;—-")
+    return token[:48] or "UNKNOWN"
+
+
+def _bump_skip(skip_reasons: dict[str, int], reason: str) -> None:
+    key = _normalize_skip_bucket(reason)
+    skip_reasons[key] = int(skip_reasons.get(key, 0)) + 1
+
+
 def _record_skipped_candidate(
     cand: dict[str, Any],
     *,
@@ -381,8 +472,10 @@ async def run_single_autonomous_cycle(
         "trades_executed": 0,
         "trades_closed": 0,
         "decisions_recorded": 0,
+        "skip_reasons": {},
         "errors": [],
     }
+    skip_reasons: dict[str, int] = summary["skip_reasons"]
 
     try:
         # 3. Market Session Awareness & Dynamic 3-Stage Selection
@@ -398,11 +491,30 @@ async def run_single_autonomous_cycle(
 
         daemon = get_autonomous_daemon()
         engine_inst = PaperTradingEngine()
+        if hasattr(engine_inst, "tick_cooldowns"):
+            prev_cd = dict(getattr(engine_inst, "_cooldowns", {}) or {})
+            prev_until = dict(getattr(engine_inst, "_cooldown_until", {}) or {})
+            ticked = bool(engine_inst.tick_cooldowns())
+            expired_on_load = bool(getattr(engine_inst, "_cooldowns_expired_on_load", False))
+            cd_changed = (
+                ticked
+                or expired_on_load
+                or (getattr(engine_inst, "_cooldowns", {}) or {}) != prev_cd
+                or (getattr(engine_inst, "_cooldown_until", {}) or {}) != prev_until
+            )
+            if cd_changed and not dry_run and hasattr(engine_inst, "_save"):
+                try:
+                    engine_inst._save()
+                    if hasattr(engine_inst, "_cooldowns_expired_on_load"):
+                        engine_inst._cooldowns_expired_on_load = False
+                except Exception as cd_save_err:
+                    logger.debug("[Cooldown] Failed to persist updated cooldowns: %s", cd_save_err)
         from agents.execution.market_control import is_crypto_forex_enabled
         crypto_enabled = is_crypto_forex_enabled()
 
         dynamic_selection_result: Optional[dict[str, Any]] = None
         stage_b_ohlcv: dict[str, dict[str, Any]] = {"5m": {}, "1d": {}}
+        stage_b_top_map: dict[str, dict[str, Any]] = {}
         is_dynamic_mode = universe_arg.strip().lower() == "dynamic"
 
         if is_premarket_window:
@@ -439,6 +551,7 @@ async def run_single_autonomous_cycle(
             }
             if dynamic_selection_result.get("top_selections"):
                 await asyncio.to_thread(record_daily_selections, dynamic_selection_result, run_id=run_id)
+            stage_b_top_map = _extract_stage_b_fallback_map(dynamic_selection_result)
             raw_symbols = [
                 str(item["symbol"]).upper()
                 for item in (dynamic_selection_result.get("top_selections") or [])
@@ -667,31 +780,39 @@ async def run_single_autonomous_cycle(
                         }
 
                     htf_df = None
+                    daily_df = None
                     try:
                         if is_crypto:
                             htf_df = await asyncio.to_thread(fetch_historical, sym, "1h", 30)
+                            daily_df = htf_df
                         else:
-                            htf_df = stage_b_ohlcv.get("1d", {}).get(sym)
+                            daily_df = stage_b_ohlcv.get("1d", {}).get(sym)
+                            if daily_df is None or (hasattr(daily_df, "empty") and daily_df.empty):
+                                daily_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "60d", "1d")
+                            htf_df = stage_b_ohlcv.get("1h", {}).get(sym)
                             if htf_df is None or (hasattr(htf_df, "empty") and htf_df.empty):
-                                htf_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "60d", "1d")
+                                htf_df = await asyncio.to_thread(_fetch_nse_df_any, sym, "30d", "1h")
+                            if htf_df is None or (hasattr(htf_df, "empty") and htf_df.empty) or len(htf_df) < 20:
+                                htf_df = daily_df
                     except Exception:
-                        htf_df = None
+                        htf_df = daily_df
 
                     prev_close_val = None
                     try:
-                        if htf_df is not None and not htf_df.empty and "close" in htf_df.columns:
+                        ref_df = daily_df if daily_df is not None else htf_df
+                        if ref_df is not None and not ref_df.empty and "close" in ref_df.columns:
                             if is_crypto:
-                                if len(htf_df) >= 25:
-                                    prev_close_val = float(htf_df["close"].iloc[-25])
-                                elif len(htf_df) >= 2:
-                                    prev_close_val = float(htf_df["close"].iloc[-2])
-                            elif "timestamp" in htf_df.columns:
-                                htf_dates = pd.to_datetime(htf_df["timestamp"]).dt.date
-                                prior_rows = htf_df[htf_dates < now_ist.date()]
+                                if len(ref_df) >= 25:
+                                    prev_close_val = float(ref_df["close"].iloc[-25])
+                                elif len(ref_df) >= 2:
+                                    prev_close_val = float(ref_df["close"].iloc[-2])
+                            elif "timestamp" in ref_df.columns:
+                                ref_dates = pd.to_datetime(ref_df["timestamp"]).dt.date
+                                prior_rows = ref_df[ref_dates < now_ist.date()]
                                 if not prior_rows.empty:
                                     prev_close_val = float(prior_rows["close"].iloc[-1])
-                            elif len(htf_df) >= 2:
-                                prev_close_val = float(htf_df["close"].iloc[-2])
+                            elif len(ref_df) >= 2:
+                                prev_close_val = float(ref_df["close"].iloc[-2])
                     except Exception:
                         prev_close_val = None
 
@@ -736,6 +857,7 @@ async def run_single_autonomous_cycle(
                 freshness = res["freshness"]
                 age_sec = res["age_sec"]
                 if freshness == "STALE":
+                    _bump_skip(skip_reasons, "STALE_DATA")
                     logger.warning("[Freshness] Symbol %s data is STALE (age: %.1fm). Skipping entry.", sym, age_sec / 60.0)
                     record_autonomous_decision_to_db(
                         signal_id=f"stale-{sym}-{today_str}-{int(time.time())}",
@@ -748,6 +870,7 @@ async def run_single_autonomous_cycle(
                     )
                     summary["decisions_recorded"] += 1
                 elif freshness == "IMPOSSIBLE_SESSION_TIME":
+                    _bump_skip(skip_reasons, "IMPOSSIBLE_SESSION_TIME")
                     logger.warning("[Freshness] Symbol %s has IMPOSSIBLE_SESSION_TIME. Skipping entry.", sym)
                     record_autonomous_decision_to_db(
                         signal_id=f"reject-impossible-{sym}-{today_str}-{int(time.time())}",
@@ -760,6 +883,7 @@ async def run_single_autonomous_cycle(
                     )
                     summary["decisions_recorded"] += 1
                 else:
+                    _bump_skip(skip_reasons, "PRIOR_EOD_BAR")
                     logger.debug("[Freshness] Symbol %s returned prior EOD bar during intraday. Skipping entry.", sym)
                 continue
 
@@ -855,7 +979,7 @@ async def run_single_autonomous_cycle(
                         if raw_tp is not None and pd.notna(raw_tp) and math.isfinite(float(raw_tp))
                         else 0.0
                     )
-                    strategy_name = str(sig_last.get("signal_type", "AUTONOMOUS_V1"))
+                    strategy_name = _resolve_strategy_name(sig_last, fallback="AUTONOMOUS_V1")
 
                     risk = abs(entry_pr - sl_pr)
                     reward = abs(tp_pr - entry_pr)
@@ -929,6 +1053,7 @@ async def run_single_autonomous_cycle(
                         or sig_last.get("signal_conflict")
                         or "SKIP — Filtered by quality or safety gates"
                     ).strip()
+                    _bump_skip(skip_reasons, skip_reason)
                     quant_score = float(
                         sig_last.get("quality_score", sig_last.get("quant_score", 0.0)) or 0.0
                     )
@@ -973,47 +1098,125 @@ async def run_single_autonomous_cycle(
                     if prev_close_val and prev_close_val > 0 and all_scanned_signals[-1].get("prev_close") is None:
                         all_scanned_signals[-1]["prev_close"] = round(float(prev_close_val), 2)
                 else:
-                    raw_qs = sig_last.get("quality_score")
-                    if raw_qs is None or pd.isna(raw_qs):
-                        raw_qs = sig_last.get("quant_score", 0.0)
-                    raw_conf = sig_last.get("confidence", sig_last.get("ai_confidence", 0.0))
-                    try:
-                        hold_qs = round(float(raw_qs or 0.0), 1)
-                    except (TypeError, ValueError):
-                        hold_qs = 0.0
-                    try:
-                        hold_conf = round(float(raw_conf or 0.0), 1)
-                    except (TypeError, ValueError):
-                        hold_conf = 0.0
-                    all_scanned_signals.append({
-                        "symbol": sym,
-                        "signal": "HOLD",
-                        "direction": "HOLD",
-                        "signal_status": "NO_SIGNAL",
-                        "actionable": False,
-                        "quant_score": hold_qs,
-                        "quality_score": hold_qs,
-                        "confidence": hold_conf,
-                        "ai_confidence": hold_conf,
-                        "entry": close_price,
-                        "close": close_price,
-                        "stop_loss": None,
-                        "target": None,
-                        "risk_reward": 1.0,
-                        "atr": round(atr_val, 2),
-                        "rsi": round(rsi_val, 1),
-                        "regime": regime.value,
-                        "trend": str(sig_last.get("htf_trend", "NEUTRAL")),
-                        "strategy": "HOLD",
-                        "candle_time": c_time,
-                        "timestamp": c_time,
-                        "source_candle_time": c_time,
-                        "data_status": freshness,
-                        "days_to_next_event": ev_days,
-                        "event_risk_active": bool(sig_last.get("event_risk_active", False)),
-                        "context_score": float(sig_last.get("context_score", 0.0) or 0.0),
-                        "context_warning": ctx_warn,
-                    })
+                    sb = stage_b_top_map.get(sym.strip().upper())
+                    sb_added = False
+                    if sb is not None:
+                        sb_dir = str(sb["direction"]).upper()
+                        sb_entry = float(sb.get("entry") or sb.get("entry_ref") or close_price)
+                        sb_sl = float(sb["stop_loss"])
+                        sb_tp = float(sb["target"])
+                        sb_risk = abs(sb_entry - sb_sl)
+                        sb_rr = (abs(sb_tp - sb_entry) / sb_risk) if sb_risk > 0 else float(sb.get("risk_reward") or 0.0)
+                        sb_qs = float(sb.get("quant_score") or sb.get("quality_score") or sb.get("opportunity_score") or 0.0)
+                        explicit_conf = sb.get("confidence")
+                        if explicit_conf is None:
+                            explicit_conf = sb.get("ai_confidence")
+                        if explicit_conf is not None:
+                            sb_conf = float(explicit_conf)
+                        else:
+                            raw_ai = sig_last.get("ai_confidence")
+                            if raw_ai is not None and pd.notna(raw_ai) and float(raw_ai) > 0:
+                                sb_conf = max(0.0, min(100.0, 100.0 - float(raw_ai))) if sb_dir == "SHORT" else float(raw_ai)
+                            else:
+                                raw_c = sig_last.get("confidence")
+                                if raw_c is not None and pd.notna(raw_c) and float(raw_c) > 0:
+                                    sb_conf = float(raw_c)
+                                else:
+                                    sb_conf = float(sb.get("opportunity_score") or 0.0)
+                        sb_strat = str(sb.get("strategy_name") or sb.get("strategy") or "STAGE_B_SELECTOR").strip() or "STAGE_B_SELECTOR"
+                        sb_snap = sb.get("indicators_snapshot") or {}
+                        sb_atr = float(sb_snap.get("atr") or atr_val or 0.0)
+                        sb_rsi = float(sb_snap.get("rsi_14") or rsi_val or 50.0)
+                        sb_geom_ok = (
+                            (sb_dir == "LONG" and sb_sl < sb_entry < sb_tp)
+                            or (sb_dir == "SHORT" and sb_tp < sb_entry < sb_sl)
+                        )
+                        if sb_geom_ok and sb_rr >= 1.5:
+                            if not ctx_warn:
+                                try:
+                                    from api.service import _get_news_spike_warning
+                                    ctx_warn = _get_news_spike_warning(sym, cache_only=True)
+                                except Exception:
+                                    ctx_warn = None
+                            sb_sig_dict = {
+                                "symbol": sym,
+                                "signal": sb_dir,
+                                "direction": sb_dir,
+                                "signal_status": "ACTIVE",
+                                "actionable": True,
+                                "fallback_source": "STAGE_B_SELECTOR",
+                                "quant_score": sb_qs,
+                                "quality_score": sb_qs,
+                                "confidence": sb_conf,
+                                "entry": sb_entry,
+                                "close": close_price,
+                                "stop_loss": sb_sl,
+                                "target": sb_tp,
+                                "risk_reward": sb_rr,
+                                "atr": sb_atr,
+                                "rsi": sb_rsi,
+                                "regime": regime.value,
+                                "trend": str(sig_last.get("htf_trend", "NEUTRAL")),
+                                "strategy": sb_strat,
+                                "candle_time": c_time,
+                                "timestamp": c_time,
+                                "data_status": freshness,
+                                "days_to_next_event": ev_days,
+                                "event_risk_active": bool(sig_last.get("event_risk_active", False)),
+                                "context_score": float(sig_last.get("context_score", 0.0) or 0.0),
+                                "context_warning": ctx_warn,
+                                "news_sentiment_24hr": float(sig_last.get("news_sentiment_24hr", 0.0) or 0.0),
+                                "news_sentiment_7d": float(sig_last.get("news_sentiment_7d", 0.0) or 0.0),
+                                "p_calibrated": sig_last.get("p_calibrated"),
+                                "p_source": sig_last.get("p_source"),
+                                "calibration_active": sig_last.get("calibration_active"),
+                            }
+                            candidate_signals.append(sb_sig_dict)
+                            all_scanned_signals.append(sb_sig_dict)
+                            summary["signals_generated"] += 1
+                            sb_added = True
+                    if not sb_added:
+                        raw_qs = sig_last.get("quality_score")
+                        if raw_qs is None or pd.isna(raw_qs):
+                            raw_qs = sig_last.get("quant_score", 0.0)
+                        raw_conf = sig_last.get("confidence", sig_last.get("ai_confidence", 0.0))
+                        try:
+                            hold_qs = round(float(raw_qs or 0.0), 1)
+                        except (TypeError, ValueError):
+                            hold_qs = 0.0
+                        try:
+                            hold_conf = round(float(raw_conf or 0.0), 1)
+                        except (TypeError, ValueError):
+                            hold_conf = 0.0
+                        all_scanned_signals.append({
+                            "symbol": sym,
+                            "signal": "HOLD",
+                            "direction": "HOLD",
+                            "signal_status": "NO_SIGNAL",
+                            "actionable": False,
+                            "quant_score": hold_qs,
+                            "quality_score": hold_qs,
+                            "confidence": hold_conf,
+                            "ai_confidence": hold_conf,
+                            "entry": close_price,
+                            "close": close_price,
+                            "stop_loss": None,
+                            "target": None,
+                            "risk_reward": 1.0,
+                            "atr": round(atr_val, 2),
+                            "rsi": round(rsi_val, 1),
+                            "regime": regime.value,
+                            "trend": str(sig_last.get("htf_trend", "NEUTRAL")),
+                            "strategy": "HOLD",
+                            "candle_time": c_time,
+                            "timestamp": c_time,
+                            "source_candle_time": c_time,
+                            "data_status": freshness,
+                            "days_to_next_event": ev_days,
+                            "event_risk_active": bool(sig_last.get("event_risk_active", False)),
+                            "context_score": float(sig_last.get("context_score", 0.0) or 0.0),
+                            "context_warning": ctx_warn,
+                        })
                 if all_scanned_signals and all_scanned_signals[-1].get("symbol") == sym:
                     if change_pct_val is not None and all_scanned_signals[-1].get("change_pct") is None:
                         all_scanned_signals[-1]["change_pct"] = change_pct_val
@@ -1166,6 +1369,7 @@ async def run_single_autonomous_cycle(
             if not daemon.enabled:
                 logger.info("⏸️ [Autonomous] Daemon disabled — recording SKIPPED ledger entries for %d candidates.", len(candidate_signals))
                 for cand in candidate_signals:
+                    _bump_skip(skip_reasons, "AUTONOMOUS_DAEMON_DISABLED")
                     _record_skipped_candidate(
                         cand,
                         sig_prefix="disabled",
@@ -1181,6 +1385,7 @@ async def run_single_autonomous_cycle(
                 logger.warning("🛑 [Risk] Posture is STAND_DOWN (%s). Blocking all new entries.", vetoes)
                 stand_reason = f"POSTURE_STAND_DOWN_VETOES({','.join(vetoes) or 'RISK_OFF'})"
                 for cand in candidate_signals:
+                    _bump_skip(skip_reasons, stand_reason)
                     _record_skipped_candidate(
                         cand,
                         sig_prefix="veto",
@@ -1196,6 +1401,7 @@ async def run_single_autonomous_cycle(
                 logger.info("[Risk] Max positions reached (%d/%d). Recording SKIPPED decisions.", open_count, daemon.max_positions)
                 cap_reason = f"MAX_POSITIONS_REACHED ({open_count}/{daemon.max_positions})"
                 for cand in candidate_signals:
+                    _bump_skip(skip_reasons, cap_reason)
                     _record_skipped_candidate(
                         cand,
                         sig_prefix="maxpos",
@@ -1223,6 +1429,7 @@ async def run_single_autonomous_cycle(
                     # Check Idempotency: Already executed in this session?
                     if is_signal_already_executed(sig_id):
                         logger.info("🔁 [Idempotency] SKIP_DUPLICATE_SIGNAL: %s already executed.", sig_id)
+                        _bump_skip(skip_reasons, "DUPLICATE_SIGNAL")
                         _record_skipped_candidate(
                             cand,
                             sig_prefix="dup",
@@ -1238,8 +1445,57 @@ async def run_single_autonomous_cycle(
                         continue
 
                     eff_min_qs, eff_min_conf = daemon._get_regime_thresholds(cand["regime"])
+
+                    # Consult closed-loop learning policy adjustments (graceful fallback if unavailable)
+                    policy_adj: dict[str, Any] = {}
+                    try:
+                        from agents.analytics.feedback_loop import get_learning_policy_adjustments
+
+                        policy_adj = get_learning_policy_adjustments(strat, cand["regime"]) or {}
+                    except (ImportError, Exception):
+                        policy_adj = {}
+
+                    if isinstance(policy_adj, dict) and policy_adj.get("suppress"):
+                        learn_reason = f"LEARNING_SUPPRESSED ({policy_adj.get('reason') or 'NEGATIVE_EV'})"
+                        _bump_skip(skip_reasons, learn_reason)
+                        _record_skipped_candidate(
+                            cand,
+                            sig_prefix="learn",
+                            run_id=run_id,
+                            today_str=today_str,
+                            reason=learn_reason,
+                            posture=posture,
+                            daemon=daemon,
+                            engine_inst=engine_inst,
+                            summary=summary,
+                        )
+                        continue
+
+                    try:
+                        pol_penalty = float((policy_adj or {}).get("penalty") or 0.0)
+                    except (TypeError, ValueError):
+                        pol_penalty = 0.0
+                    if pol_penalty > 0.0:
+                        eff_min_qs += pol_penalty
+
+                    try:
+                        pol_tp_scale = (policy_adj or {}).get("tp_scale")
+                        tp_scale_f = float(pol_tp_scale) if pol_tp_scale is not None else 1.0
+                    except (TypeError, ValueError):
+                        tp_scale_f = 1.0
+                    if 0.0 < tp_scale_f < 1.0:
+                        risk_d = abs(cand["entry"] - cand["stop_loss"])
+                        scaled_tp = cand["entry"] + (cand["target"] - cand["entry"]) * tp_scale_f
+                        if risk_d > 0 and cand["risk_reward"] >= 1.5 and (abs(scaled_tp - cand["entry"]) / risk_d) < 1.5:
+                            scaled_tp = (cand["entry"] + 1.5 * risk_d) if direction == "LONG" else (cand["entry"] - 1.5 * risk_d)
+                        if (direction == "LONG" and scaled_tp > cand["entry"]) or (direction == "SHORT" and scaled_tp < cand["entry"]):
+                            cand["target"] = scaled_tp
+                            if risk_d > 0:
+                                cand["risk_reward"] = abs(cand["target"] - cand["entry"]) / risk_d
+
                     if cand["quant_score"] < eff_min_qs:
                         qs_reason = f"BELOW_MIN_QS ({cand['quant_score']:.1f} < {eff_min_qs:.1f})"
+                        _bump_skip(skip_reasons, qs_reason)
                         logger.info(
                             "[Risk] SKIPPED %s %s: %s (conf=%.1f%%, R:R=%.2f, regime=%s)",
                             direction,
@@ -1264,6 +1520,7 @@ async def run_single_autonomous_cycle(
 
                     if cand["confidence"] < eff_min_conf:
                         conf_reason = f"BELOW_MIN_CONF ({cand['confidence']:.1f} < {eff_min_conf:.1f})"
+                        _bump_skip(skip_reasons, conf_reason)
                         logger.info(
                             "[Risk] SKIPPED %s %s: %s (QS=%.1f, R:R=%.2f, regime=%s)",
                             direction,
@@ -1289,6 +1546,7 @@ async def run_single_autonomous_cycle(
                     # Minimum R:R check (>= 1.5)
                     if cand["risk_reward"] < 1.5:
                         rr_reason = f"RR_{cand['risk_reward']:.2f}_BELOW_MIN_1.5"
+                        _bump_skip(skip_reasons, rr_reason)
                         logger.info(
                             "[Risk] SKIPPED %s %s: %s (QS=%.1f, conf=%.1f%%, regime=%s)",
                             direction,
@@ -1315,6 +1573,7 @@ async def run_single_autonomous_cycle(
                     if (direction == "LONG" and not (cand["stop_loss"] < cand["entry"] < cand["target"])) or \
                        (direction == "SHORT" and not (cand["target"] < cand["entry"] < cand["stop_loss"])):
                         geom_reason = f"INVALID_GEOMETRY (SL {cand['stop_loss']} Entry {cand['entry']} TP {cand['target']})"
+                        _bump_skip(skip_reasons, geom_reason)
                         logger.warning(
                             "[Risk] SKIPPED %s %s: %s (QS=%.1f, conf=%.1f%%)",
                             direction,
@@ -1373,6 +1632,7 @@ async def run_single_autonomous_cycle(
                     slot_reason = (
                         f"MAX_POSITIONS_SLOT_RANKED (open {open_count}/{daemon.max_positions}, selected top {remaining_slots})"
                     )
+                    _bump_skip(skip_reasons, slot_reason)
                     logger.info("[Risk] SKIPPED %s %s: %s", cand["direction"], cand["symbol"], slot_reason)
                     _record_skipped_candidate(
                         cand,
@@ -1456,6 +1716,7 @@ async def run_single_autonomous_cycle(
                             )
                         else:
                             rejection_reason = engine_inst.last_rejection_reason or "RISK_RULES_BLOCKED_ENTRY"
+                            _bump_skip(skip_reasons, rejection_reason)
                             computed_qty = getattr(engine_inst, "_last_attempted_qty", 0)
                             _record_skipped_candidate(
                                 cand,
@@ -1481,7 +1742,16 @@ async def run_single_autonomous_cycle(
 
         # 9. If no trades executed and no signals matched, record NO_TRADE summary
         if summary["trades_executed"] == 0 and summary["decisions_recorded"] == 0:
-            no_trade_msg = f"Scan complete ({summary['symbols_scanned']} symbols scanned, {summary['signals_generated']} raw signals, 0 qualified entries)"
+            skip_part = ""
+            if skip_reasons:
+                top_skips = ", ".join(
+                    f"{k}:{v}" for k, v in sorted(skip_reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+                )
+                skip_part = f" | skips: {top_skips}"
+            no_trade_msg = (
+                f"Scan complete ({summary['symbols_scanned']} symbols scanned, "
+                f"{summary['signals_generated']} raw signals, 0 qualified entries{skip_part})"
+            )
             record_autonomous_decision_to_db(
                 signal_id=f"nt-{today_str}-{int(time.time())}",
                 run_id=run_id,
@@ -1489,15 +1759,43 @@ async def run_single_autonomous_cycle(
                 action="NO_TRADE",
                 direction="NEUTRAL",
                 reason=no_trade_msg,
+                meta={"skip_reasons": dict(skip_reasons)} if skip_reasons else None,
             )
-            daemon.record_decision(
-                action="NO_TRADE",
-                symbol="CYCLE",
-                direction="NEUTRAL",
-                price=0.0,
-                reason=no_trade_msg,
-            )
+            try:
+                daemon.record_decision(
+                    action="NO_TRADE",
+                    symbol="CYCLE",
+                    direction="NEUTRAL",
+                    price=0.0,
+                    reason=no_trade_msg,
+                    skip_reasons=dict(skip_reasons) if skip_reasons else None,
+                )
+            except TypeError:
+                daemon.record_decision(
+                    action="NO_TRADE",
+                    symbol="CYCLE",
+                    direction="NEUTRAL",
+                    price=0.0,
+                    reason=no_trade_msg,
+                )
             summary["decisions_recorded"] += 1
+        elif skip_reasons and not dry_run:
+            # Ensure per-cycle skip_reasons summary is always visible in autonomous_feed:v1
+            try:
+                top_skips = ", ".join(
+                    f"{k}:{v}" for k, v in sorted(skip_reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+                )
+                record_autonomous_decision_to_db(
+                    signal_id=f"skips-{today_str}-{int(time.time())}",
+                    run_id=run_id,
+                    symbol="CYCLE",
+                    action="CYCLE_SUMMARY",
+                    direction="NEUTRAL",
+                    reason=f"Cycle skip summary ({summary['symbols_scanned']} scanned): {top_skips}",
+                    meta={"skip_reasons": dict(skip_reasons)},
+                )
+            except Exception as _sr_err:
+                logger.debug("Cycle skip summary persist skipped: %s", _sr_err)
 
         # 10. Persist Market Snapshots & IntradayScan to database
         elapsed = time.perf_counter() - t0
@@ -1665,6 +1963,7 @@ async def run_single_autonomous_cycle(
             "trades_closed": summary["trades_closed"],
             "open_positions": summary["open_positions"],
             "duration_sec": summary["duration_sec"],
+            "skip_reasons": dict(skip_reasons),
             "errors_count": len(summary["errors"]),
         }
         await asyncio.to_thread(set_runtime_state, "autonomous_worker:latest_status", status_payload)

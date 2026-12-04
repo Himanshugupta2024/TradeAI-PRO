@@ -336,8 +336,11 @@ class PaperTradingEngine:
         trailing_file = f"trailing_sl_state_{self.account_id}.json" if self.account_id != "default" else TRAILING_STATE_FILE
         self.trailing_manager = TrailingStopManager(state_file=trailing_file)
 
-        # Cooldown tracker: symbol → candles remaining
+        # Cooldown tracker: symbol → candles remaining; wall-clock expiry in _cooldown_until (UTC ISO)
         self._cooldowns: dict[str, int] = {}
+        self._cooldown_until: dict[str, str] = {}
+        self._cooldowns_expired_on_load: bool = False
+        self._last_outcome_ingest_error: str | None = None
 
         # Rolling ATR observations per symbol, used as a fallback historical ATR
         # when a caller passes current ATR but no explicit historical average.
@@ -401,12 +404,20 @@ class PaperTradingEngine:
 
         # Daily reset: clear consecutive losses at start of new day (IST)
         today = _today_ist()
+        prev_trade_date = self._last_trade_date
         if self._last_trade_date and self._last_trade_date != today:
             if self._consecutive_losses > 0:
                 log.info("New trading day — resetting consecutive loss counter (%d → 0)",
                          self._consecutive_losses)
                 self._consecutive_losses = 0
         self._last_trade_date = today
+
+        # Expire any elapsed or prior-day symbol cooldowns even if tick_cooldowns() wasn't called
+        if self._prune_expired_cooldowns(prev_trade_date=prev_trade_date):
+            try:
+                self._save()
+            except Exception as cd_save_err:
+                log.debug("Cooldown expiry save skipped: %s", cd_save_err)
 
         # Risk check: operator kill switch (authoritative, checked first)
         try:
@@ -526,14 +537,16 @@ class PaperTradingEngine:
                 log.warning("BLOCKED: %s", self.last_rejection_reason)
                 return None
 
-        # Risk check: cooldown timer (normalized key check)
+        # Risk check: cooldown timer (normalized key check; already pruned above)
         norm_sym = self._normalize_symbol(symbol)
         if norm_sym in self._cooldowns and self._cooldowns[norm_sym] > 0:
+            until_hint = self._cooldown_until.get(norm_sym)
+            hint_suffix = f", until {until_hint}" if until_hint else ""
             self.last_rejection_reason = (
-                f"{symbol} on cooldown ({self._cooldowns[norm_sym]} candles remaining)"
+                f"{symbol} on cooldown ({self._cooldowns[norm_sym]} candles remaining{hint_suffix})"
             )
-            log.warning("BLOCKED: %s on cooldown (%d candles remaining)",
-                        symbol, self._cooldowns[norm_sym])
+            log.warning("BLOCKED: %s on cooldown (%d candles remaining%s)",
+                        symbol, self._cooldowns[norm_sym], hint_suffix)
             return None
 
         # Macro Sector Risk Gate Check (Crude / Yield / Global headwinds)
@@ -610,7 +623,14 @@ class PaperTradingEngine:
             return None
 
         # Regime-aware target scaling for better exit fit across market states.
-        target_multiplier = self._target_multiplier_for_regime(regime=regime, direction=direction)
+        target_multiplier = float(self._target_multiplier_for_regime(regime=regime, direction=direction))
+        if target_multiplier <= 0.0:
+            self.last_rejection_reason = (
+                f"Adjusted RR 0.00 below minimum {required_rr:.2f} after regime scaling"
+            )
+            log.warning("BLOCKED: %s", self.last_rejection_reason)
+            return None
+
         adjusted_tp = self._scale_target(entry=entry, target=tp, direction=direction, multiplier=target_multiplier)
         adjusted_tp = normalize_price_to_tick(symbol, adjusted_tp, "CEIL" if direction == "LONG" else "FLOOR")
 
@@ -627,12 +647,25 @@ class PaperTradingEngine:
             adjusted_reward = entry - adjusted_tp
 
         adjusted_rr = adjusted_reward / risk
-        if adjusted_rr < required_rr:
-            self.last_rejection_reason = (
-                f"Adjusted RR {adjusted_rr:.2f} below minimum {required_rr:.2f} after regime scaling"
-            )
-            log.warning("BLOCKED: %s", self.last_rejection_reason)
-            return None
+        if adjusted_rr + 1e-9 < required_rr:
+            # Pre-scale rr already passed >= required_rr; floor adjusted_tp so regime
+            # scaling (e.g. 0.7x) preserves >= required_rr instead of self-rejecting.
+            min_tp_raw = (entry + required_rr * risk) if direction == "LONG" else (entry - required_rr * risk)
+            floored_tp = normalize_price_to_tick(symbol, min_tp_raw, "CEIL" if direction == "LONG" else "FLOOR")
+            geom_ok_floor, geom_msg_floor = validate_trade_geometry(direction, entry, sl, floored_tp)
+            if not geom_ok_floor:
+                self.last_rejection_reason = f"SKIP_INVALID_GEOMETRY: {geom_msg_floor}"
+                log.warning("BLOCKED: %s", self.last_rejection_reason)
+                return None
+            adjusted_tp = floored_tp
+            adjusted_reward = (adjusted_tp - entry) if direction == "LONG" else (entry - adjusted_tp)
+            adjusted_rr = adjusted_reward / risk
+            if adjusted_rr + 1e-9 < required_rr:
+                self.last_rejection_reason = (
+                    f"Adjusted RR {adjusted_rr:.2f} below minimum {required_rr:.2f} after regime scaling"
+                )
+                log.warning("BLOCKED: %s", self.last_rejection_reason)
+                return None
 
         partial_target = self._partial_target(entry=entry, target=adjusted_tp, direction=direction)
 
@@ -1140,12 +1173,146 @@ class PaperTradingEngine:
         return closed
 
     @_with_state_lock
-    def tick_cooldowns(self):
-        """Decrement all cooldown timers by 1. Call once per candle."""
+    def _normalize_cooldowns(
+        self,
+        raw_cooldowns: Any,
+        raw_until: Any = None,
+        *,
+        last_trade_date: str | None = None,
+        trades: list[PaperTrade] | None = None,
+        now_utc: datetime | None = None,
+    ) -> tuple[dict[str, int], dict[str, str], bool]:
+        """Normalize symbol cooldowns and expire elapsed or prior-day entries."""
+        now_dt = now_utc or datetime.now(timezone.utc)
+        today_ist = now_dt.astimezone(_IST).date().isoformat()
+        cooldown_mins_per_candle = max(1, int(getattr(settings, "COOLDOWN_CANDLE_MINUTES", 20) or 20))
+
+        latest_exit_by_sym: dict[str, datetime] = {}
+        for tr in trades or []:
+            if str(getattr(tr, "status", "OPEN")).upper() == "OPEN":
+                continue
+            ex_ts = _parse_ist_ts(getattr(tr, "exit_time", None))
+            if ex_ts is None:
+                continue
+            nsym = self._normalize_symbol(getattr(tr, "symbol", ""))
+            if not nsym:
+                continue
+            prev = latest_exit_by_sym.get(nsym)
+            if prev is None or ex_ts > prev:
+                latest_exit_by_sym[nsym] = ex_ts
+
+        until_by_sym: dict[str, str] = {}
+        if isinstance(raw_until, dict):
+            for uk, uv in raw_until.items():
+                nuk = self._normalize_symbol(str(uk))
+                if nuk and uv:
+                    until_by_sym[nuk] = str(uv)
+
+        out_cd: dict[str, int] = {}
+        out_until: dict[str, str] = {}
+        expired_any = False
+
+        if not isinstance(raw_cooldowns, dict):
+            return out_cd, out_until, bool(until_by_sym)
+
+        for k, v in raw_cooldowns.items():
+            norm_k = self._normalize_symbol(str(k))
+            if not norm_k:
+                expired_any = True
+                continue
+            if isinstance(v, dict):
+                try:
+                    candles = int(v.get("candles") or 0)
+                except (TypeError, ValueError):
+                    candles = 0
+                until_str = v.get("until") or v.get("cooldown_until") or until_by_sym.get(norm_k)
+            else:
+                try:
+                    candles = int(v or 0)
+                except (TypeError, ValueError):
+                    candles = 0
+                until_str = until_by_sym.get(norm_k)
+
+            if candles <= 0:
+                expired_any = True
+                continue
+
+            if until_str:
+                until_dt = _parse_ist_ts(until_str)
+                if until_dt is None or now_dt >= until_dt.astimezone(timezone.utc):
+                    expired_any = True
+                    continue
+                out_cd[norm_k] = candles
+                out_until[norm_k] = until_dt.astimezone(timezone.utc).isoformat()
+            else:
+                # Legacy integer-only cooldown without wall-clock until timestamp
+                if last_trade_date and str(last_trade_date)[:10] < today_ist:
+                    expired_any = True
+                    continue
+                exit_dt = latest_exit_by_sym.get(norm_k)
+                if exit_dt is not None:
+                    exit_utc = exit_dt.astimezone(timezone.utc)
+                    exit_ist_date = exit_dt.astimezone(_IST).date().isoformat()
+                    ttl = timedelta(minutes=max(1, candles) * cooldown_mins_per_candle)
+                    if exit_ist_date < today_ist or now_dt >= (exit_utc + ttl):
+                        expired_any = True
+                        continue
+                    out_cd[norm_k] = candles
+                    out_until[norm_k] = (exit_utc + ttl).isoformat()
+                else:
+                    # Preserve same-day in-memory integer cooldown set directly by tests
+                    out_cd[norm_k] = candles
+
+        if len(until_by_sym) > len(out_until):
+            expired_any = True
+
+        return out_cd, out_until, expired_any
+
+    @_with_state_lock
+    def _prune_expired_cooldowns(
+        self,
+        *,
+        prev_trade_date: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        """Remove elapsed/prior-day cooldowns from memory. Returns True if state changed."""
+        if not self._cooldowns and not self._cooldown_until:
+            return False
+        norm_cd, norm_until, expired = self._normalize_cooldowns(
+            self._cooldowns,
+            self._cooldown_until,
+            last_trade_date=prev_trade_date or self._last_trade_date,
+            trades=self.trades,
+            now_utc=now_utc,
+        )
+        changed = expired or (norm_cd != self._cooldowns) or (norm_until != self._cooldown_until)
+        if changed:
+            self._cooldowns = norm_cd
+            self._cooldown_until = norm_until
+        return changed
+
+    @_with_state_lock
+    def is_symbol_on_cooldown(self, symbol: str) -> bool:
+        """Return True if symbol still has an active non-expired cooldown."""
+        if self._prune_expired_cooldowns():
+            try:
+                self._save()
+            except Exception:
+                pass
+        norm_sym = self._normalize_symbol(symbol)
+        return int(self._cooldowns.get(norm_sym, 0) or 0) > 0
+
+    @_with_state_lock
+    def tick_cooldowns(self) -> bool:
+        """Expire elapsed wall-clock cooldowns and decrement remaining candle timers by 1."""
+        changed = self._prune_expired_cooldowns()
         for symbol in list(self._cooldowns):
             self._cooldowns[symbol] -= 1
+            changed = True
             if self._cooldowns[symbol] <= 0:
                 del self._cooldowns[symbol]
+                self._cooldown_until.pop(symbol, None)
+        return changed
 
     @_with_state_lock
     def close_manual(self, trade_id: int, exit_price: float) -> PaperTrade | None:
@@ -1305,6 +1472,8 @@ class PaperTradingEngine:
         self._circuit_breaker_reason = ""
         self._consecutive_losses = 0
         self._cooldowns.clear()
+        self._cooldown_until.clear()
+        self._cooldowns_expired_on_load = False
         self._save()
         return self.get_stats()
 
@@ -1968,8 +2137,16 @@ class PaperTradingEngine:
         # Remove from trailing manager
         self.trailing_manager.remove(trade.id)
 
-        # Start cooldown for this symbol (key normalized)
-        self._cooldowns[self._normalize_symbol(trade.symbol)] = settings.COOLDOWN_CANDLES
+        # Start cooldown for this symbol (key normalized + wall-clock expiry)
+        norm_cd_sym = self._normalize_symbol(trade.symbol)
+        cooldown_candles = max(0, int(getattr(settings, "COOLDOWN_CANDLES", 1) or 0))
+        if cooldown_candles > 0:
+            cooldown_mins = max(1, cooldown_candles * int(getattr(settings, "COOLDOWN_CANDLE_MINUTES", 20) or 20))
+            self._cooldowns[norm_cd_sym] = cooldown_candles
+            self._cooldown_until[norm_cd_sym] = (datetime.now(timezone.utc) + timedelta(minutes=cooldown_mins)).isoformat()
+        else:
+            self._cooldowns.pop(norm_cd_sym, None)
+            self._cooldown_until.pop(norm_cd_sym, None)
 
         # Track daily PnL (keyed by IST date)
         today = _today_ist()
@@ -2010,7 +2187,7 @@ class PaperTradingEngine:
                 entry_price=trade.entry_price,
                 account_id=self.account_id,
             )
-            logger.log_closed_trade(
+            outcome_id = logger.log_closed_trade(
                 trade_id=canonical_trade_id,
                 symbol=trade.symbol,
                 direction=trade.direction,
@@ -2036,8 +2213,56 @@ class PaperTradingEngine:
                 mfe_r=getattr(trade, "mfe_r", 0.0),
                 mae_r=getattr(trade, "mae_r", 0.0),
             )
+            sym_u = str(trade.symbol or "").upper()
+            is_quarantined_test = sym_u.startswith(("TEST", "MOCK", "DEMO", "SIM_"))
+            if outcome_id is None and not is_quarantined_test and not isinstance(logger, _NoopLogger):
+                err_msg = f"log_closed_trade returned None for trade #{trade.id} ({trade.symbol})"
+                self._last_outcome_ingest_error = err_msg
+                log.warning("Feedback logger failed: %s", err_msg)
+                try:
+                    set_runtime_state(
+                        "learning_ingest_health:v1",
+                        {
+                            "status": "ERROR",
+                            "last_error": err_msg,
+                            "last_error_at": _now_ist_isoformat(),
+                            "trade_id": trade.id,
+                            "symbol": trade.symbol,
+                        },
+                    )
+                except Exception:
+                    pass
+            elif outcome_id is not None:
+                self._last_outcome_ingest_error = None
+                try:
+                    set_runtime_state(
+                        "learning_ingest_health:v1",
+                        {
+                            "status": "OK",
+                            "last_error": None,
+                            "last_success_at": _now_ist_isoformat(),
+                            "last_trade_id": trade.id,
+                            "symbol": trade.symbol,
+                        },
+                    )
+                except Exception:
+                    pass
         except Exception as _fb_err:
-            log.debug("Feedback logger skipped: %s", _fb_err)
+            self._last_outcome_ingest_error = str(_fb_err)
+            log.warning("Feedback logger failed for trade #%d (%s): %s", trade.id, trade.symbol, _fb_err)
+            try:
+                set_runtime_state(
+                    "learning_ingest_health:v1",
+                    {
+                        "status": "ERROR",
+                        "last_error": self._last_outcome_ingest_error,
+                        "last_error_at": _now_ist_isoformat(),
+                        "trade_id": trade.id,
+                        "symbol": trade.symbol,
+                    },
+                )
+            except Exception:
+                pass
 
     @_with_state_lock
     def _save(self):
@@ -2049,6 +2274,7 @@ class PaperTradingEngine:
             "last_trade_date": self._last_trade_date,
             "daily_pnl": self._daily_pnl,
             "cooldowns": self._cooldowns,
+            "cooldown_until": self._cooldown_until,
             "equity_history": self.equity_history[-500:],  # Keep last 500 points
             "trades": [asdict(t) for t in self.trades],
             "circuit_breaker_active": self._circuit_breaker_active,
@@ -2075,7 +2301,10 @@ class PaperTradingEngine:
         self._last_trade_date = data.get("last_trade_date", _today_ist())
         self._daily_pnl = data.get("daily_pnl", {})
         raw_cooldowns = data.get("cooldowns", {})
-        self._cooldowns = {self._normalize_symbol(k): int(v) for k, v in raw_cooldowns.items()}
+        raw_cooldown_until = data.get("cooldown_until", {})
+        self._cooldowns = {}
+        self._cooldown_until = {}
+        self._cooldowns_expired_on_load = False
         self._circuit_breaker_active = bool(data.get("circuit_breaker_active", False))
         self._circuit_breaker_reason = str(data.get("circuit_breaker_reason", ""))
         self.equity_history = data.get("equity_history", [])
@@ -2156,6 +2385,16 @@ class PaperTradingEngine:
                 self.open_trades.append(trade)
 
         self._trade_counter = max((t.id for t in self.trades), default=0)
+
+        norm_cd, norm_until, cd_expired = self._normalize_cooldowns(
+            raw_cooldowns,
+            raw_cooldown_until,
+            last_trade_date=self._last_trade_date,
+            trades=self.trades,
+        )
+        self._cooldowns = norm_cd
+        self._cooldown_until = norm_until
+        self._cooldowns_expired_on_load = cd_expired
 
         # Restore trailing SL tracking for any reloaded open trades
         for trade in self.open_trades:
@@ -2275,6 +2514,9 @@ class PaperTradingEngine:
         cooldowns_sig = tuple(
             sorted((self._normalize_symbol(str(k)), int(v or 0)) for k, v in (self._cooldowns or {}).items())
         )
+        cooldown_until_sig = tuple(
+            sorted((self._normalize_symbol(str(k)), str(v or "")) for k, v in (self._cooldown_until or {}).items())
+        )
         return (
             len(self.trades),
             trade_counter,
@@ -2285,6 +2527,7 @@ class PaperTradingEngine:
             str(self._circuit_breaker_reason or ""),
             daily_pnl_sig,
             cooldowns_sig,
+            cooldown_until_sig,
             trade_sigs,
         )
 
@@ -2323,6 +2566,12 @@ class PaperTradingEngine:
             init_cap = data.get("initial_capital", self.initial_capital)
             raw_daily = data.get("daily_pnl") or {}
             raw_cooldowns = data.get("cooldowns") or {}
+            raw_cooldown_until = data.get("cooldown_until") or {}
+            norm_cd, norm_until, _ = self._normalize_cooldowns(
+                raw_cooldowns,
+                raw_cooldown_until,
+                last_trade_date=data.get("last_trade_date"),
+            )
             return (
                 len(trades_raw),
                 max_id,
@@ -2332,7 +2581,8 @@ class PaperTradingEngine:
                 bool(data.get("circuit_breaker_active", False)),
                 str(data.get("circuit_breaker_reason") or ""),
                 tuple(sorted((str(k), round(float(v or 0.0), 4)) for k, v in raw_daily.items())),
-                tuple(sorted((self._normalize_symbol(str(k)), int(v or 0)) for k, v in raw_cooldowns.items())),
+                tuple(sorted(norm_cd.items())),
+                tuple(sorted(norm_until.items())),
                 tuple(trade_sigs),
             )
         except (TypeError, ValueError):
@@ -2346,6 +2596,7 @@ class PaperTradingEngine:
             "last_trade_date": self._last_trade_date,
             "daily_pnl": dict(self._daily_pnl),
             "cooldowns": dict(self._cooldowns),
+            "cooldown_until": dict(self._cooldown_until),
             "circuit_breaker_active": self._circuit_breaker_active,
             "circuit_breaker_reason": self._circuit_breaker_reason,
             "equity_history": list(self.equity_history),
@@ -2362,6 +2613,7 @@ class PaperTradingEngine:
         self._last_trade_date = snap["last_trade_date"]
         self._daily_pnl = snap["daily_pnl"]
         self._cooldowns = snap["cooldowns"]
+        self._cooldown_until = snap["cooldown_until"]
         self._circuit_breaker_active = snap["circuit_breaker_active"]
         self._circuit_breaker_reason = snap["circuit_breaker_reason"]
         self.equity_history = snap["equity_history"]

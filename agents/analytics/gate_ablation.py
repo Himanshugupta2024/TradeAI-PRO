@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 _SHADOW_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "data", "shadow_blocked_trades.json")
+STATE_KEY = "gate_ablation:v1"
 
 
 @dataclass
@@ -51,8 +52,14 @@ class GateAblationTracker:
     Tracks and resolves counterfactual outcomes of trades rejected by risk gates.
     """
 
-    def __init__(self, storage_file: str = _SHADOW_FILE):
+    def __init__(self, storage_file: str = _SHADOW_FILE, state_key: Optional[str] = None):
         self.storage_file = os.path.abspath(storage_file)
+        if state_key is not None:
+            self.state_key = str(state_key)
+        elif self.storage_file == os.path.abspath(_SHADOW_FILE):
+            self.state_key = STATE_KEY
+        else:
+            self.state_key = f"gate_ablation:{self.storage_file}"
         self.shadow_trades: List[ShadowBlockedTrade] = []
         self._loaded = False
 
@@ -62,23 +69,48 @@ class GateAblationTracker:
         self._load()
         self._loaded = True
 
+    def _hydrate_raw(self, raw: Any) -> bool:
+        items = raw.get("shadow_trades") if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            return False
+        self.shadow_trades = [ShadowBlockedTrade(**item) for item in items if isinstance(item, dict)]
+        return True
+
     def _load(self) -> None:
+        # Primary: DB runtime_state (survives ephemeral Render disk restarts)
+        try:
+            from db.runtime_state import get_runtime_state
+
+            raw_db = get_runtime_state(self.state_key)
+            if self._hydrate_raw(raw_db):
+                log.info("[GateAblation] Loaded %d shadow blocked trades from runtime_state (%s)", len(self.shadow_trades), self.state_key)
+                return
+        except Exception as exc:
+            log.debug("[GateAblation] runtime_state load skipped for %s: %s", self.state_key, exc)
+
+        # Fallback: local JSON file
         if os.path.exists(self.storage_file):
             try:
                 with open(self.storage_file, "r", encoding="utf-8") as f:
                     raw = json.load(f)
-                self.shadow_trades = [ShadowBlockedTrade(**item) for item in raw]
-                log.info("[GateAblation] Loaded %d shadow blocked trades", len(self.shadow_trades))
+                if self._hydrate_raw(raw):
+                    log.info("[GateAblation] Loaded %d shadow blocked trades from %s", len(self.shadow_trades), self.storage_file)
+                    return
             except Exception as exc:
                 log.warning("[GateAblation] Failed to load shadow file %s: %s", self.storage_file, exc)
-                self.shadow_trades = []
-        else:
-            self.shadow_trades = []
+        self.shadow_trades = []
 
     def _save(self) -> None:
-        os.makedirs(os.path.dirname(self.storage_file), exist_ok=True)
-        data = [asdict(t) for t in self.shadow_trades]
+        data = [asdict(t) for t in self.shadow_trades[-1000:]]
         try:
+            from db.runtime_state import set_runtime_state
+
+            set_runtime_state(self.state_key, data)
+        except Exception as exc:
+            log.warning("[GateAblation] runtime_state save failed for %s: %s", self.state_key, exc)
+
+        try:
+            os.makedirs(os.path.dirname(self.storage_file), exist_ok=True)
             atomic_write_json(self.storage_file, data)
         except Exception as exc:
             log.warning("[GateAblation] Atomic save failed: %s", exc)

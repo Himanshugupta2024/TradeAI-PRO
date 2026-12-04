@@ -120,7 +120,8 @@ def evaluate_tick(
                 "next_dispatch_in_sec": int(interval_sec - max(age_sec, 0)),
             }
 
-    return {"action": "dispatch", "reason": "market_open_interval_elapsed", "universe": "tier1"}
+    default_universe = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip() or "dynamic"
+    return {"action": "dispatch", "reason": "market_open_interval_elapsed", "universe": default_universe}
 
 
 LOCAL_CYCLE_REFUSED_MESSAGE = (
@@ -148,8 +149,10 @@ def local_cycle_allowed(env: Optional[dict] = None) -> tuple[bool, str]:
     return True, ""
 
 
-async def dispatch_cycle(*, universe: str = "tier1") -> dict:
+async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
     """POST a workflow_dispatch to the autonomous cycle workflow."""
+    if not universe:
+        universe = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip() or "dynamic"
     token = _github_token()
     repo = _github_repo()
     if not token:
@@ -240,7 +243,8 @@ async def run_scheduler_loop() -> None:
             )
 
             if decision["action"] == "dispatch":
-                universe = str(decision.get("universe") or "tier1")
+                default_u = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip() or "dynamic"
+                universe = str(decision.get("universe") or default_u)
                 if not market_open and crypto_forex_on:
                     # Wake Box B cleanly just before an off-hours multi-asset scan without pinning it 24/7
                     ml_url = os.getenv("ML_SIDECAR_URL", "").strip().rstrip("/")
