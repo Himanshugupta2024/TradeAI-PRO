@@ -83,7 +83,8 @@ class TradeJournal:
 
     def _load(self) -> None:
         path = os.path.abspath(_JOURNAL_FILE)
-        loaded = False
+        loaded_from_disk = False
+        loaded_from_snapshot = False
         from dataclasses import fields as _dc_fields
         _valid_so_fields = {f.name for f in _dc_fields(SignalOutcome)}
         if os.path.exists(path):
@@ -92,11 +93,11 @@ class TradeJournal:
                     raw = json.load(f)
                 self._records = [SignalOutcome(**{k: v for k, v in r.items() if k in _valid_so_fields}) for r in raw]
                 logger.info("Trade journal loaded: %d records from %s", len(self._records), path)
-                loaded = True
+                loaded_from_disk = True
             except Exception as exc:
                 logger.warning("Could not load trade journal from disk: %s", exc)
 
-        if not loaded:
+        if not loaded_from_disk:
             # Fallback to durable runtime_state snapshot
             try:
                 from db.runtime_state import get_runtime_state
@@ -104,12 +105,21 @@ class TradeJournal:
                 if raw_snap and isinstance(raw_snap, list):
                     self._records = [SignalOutcome(**{k: v for k, v in r.items() if k in _valid_so_fields}) for r in raw_snap]
                     logger.info("Trade journal loaded: %d records from runtime_state snapshot", len(self._records))
-                    loaded = True
+                    loaded_from_snapshot = True
             except Exception as exc:
                 logger.debug("Trade journal runtime_state load skipped: %s", exc)
 
-        if not loaded:
+        if not loaded_from_disk and not loaded_from_snapshot:
             self._records = []
+
+        # On ephemeral disks (e.g. Render free tier where trade_journal.json is absent),
+        # hydrate from Postgres TradeOutcome and paper_trading_state:v1 so adaptive
+        # thresholds, MFE/MAE diagnostics, and edge scoring work immediately.
+        if not loaded_from_disk:
+            added_pg = self._hydrate_from_trade_outcomes(save_snapshot=False)
+            added_pt = self._hydrate_from_paper_trades(save_snapshot=False)
+            if (added_pg + added_pt) > 0:
+                self._save()
 
     def _save(self) -> None:
         data = [asdict(r) for r in self._records]
@@ -125,21 +135,133 @@ class TradeJournal:
         except Exception as exc:
             logger.debug("Could not save trade journal to runtime_state: %s", exc)
 
-    def _hydrate_from_paper_trades(self) -> None:
-        """Hydrate journal records from persistent paper trade state and DB outcomes."""
+    @staticmethod
+    def _compute_realized_r(
+        *,
+        direction: str,
+        entry_price: float,
+        exit_price: float,
+        stop_loss: Optional[float],
+        outcome: int,
+    ) -> float:
+        if entry_price > 0 and exit_price > 0 and stop_loss is not None and stop_loss > 0:
+            risk = abs(float(entry_price) - float(stop_loss))
+            if risk > 1e-9:
+                is_short = str(direction or "").upper() in ("SHORT", "SELL")
+                diff = (float(entry_price) - float(exit_price)) if is_short else (float(exit_price) - float(entry_price))
+                return round(max(-5.0, min(10.0, diff / risk)), 3)
+        return 1.5 if outcome == 1 else (-1.0 if outcome == -1 else 0.0)
+
+    def _hydrate_from_trade_outcomes(self, *, save_snapshot: bool = True) -> int:
+        """Hydrate journal records from Postgres TradeOutcome table."""
+        added = 0
         try:
+            from datetime import timezone, timedelta
+            from db.connection import SessionLocal
+            from db.models import TradeOutcome
+
+            ist = timezone(timedelta(hours=5, minutes=30))
+            with SessionLocal() as session:
+                rows = (
+                    session.query(TradeOutcome)
+                    .filter(
+                        TradeOutcome.environment == "PAPER_FORWARD",
+                        ~TradeOutcome.symbol.like("TEST%"),
+                        ~TradeOutcome.symbol.like("MOCK%"),
+                        ~TradeOutcome.symbol.like("DEMO%"),
+                        ~TradeOutcome.symbol.like("SIM_%"),
+                    )
+                    .order_by(TradeOutcome.id.asc())
+                    .all()
+                )
+
+            existing_keys = {(str(r.symbol).upper(), str(r.timestamp)) for r in self._records}
+            for r in rows:
+                ts_str = str(getattr(r, "entry_time", None) or getattr(r, "closed_at", None) or "")
+                sym = str(getattr(r, "symbol", "") or "")
+                if not sym or not ts_str:
+                    continue
+                key = (sym.upper(), ts_str)
+                if key in existing_keys:
+                    continue
+
+                pnl_pct = float(getattr(r, "pnl_pct", 0.0) or 0.0)
+                res_str = str(getattr(r, "result", "") or "").upper()
+                outcome = 1 if (res_str == "WIN" or pnl_pct > 0) else (-1 if (res_str == "LOSS" or pnl_pct < 0) else 0)
+
+                hour_ist = 10
+                try:
+                    dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    dt_ist = dt.astimezone(ist) if dt.tzinfo else dt
+                    hour_ist = dt_ist.hour
+                except Exception:
+                    pass
+
+                conf = float(getattr(r, "confidence", None) or 60.0)
+                q_grade = "A" if conf >= 75 else ("B" if conf >= 55 else "C")
+                exit_reason = str(getattr(r, "exit_reason", "") or "")
+                false_reason = ""
+                if outcome < 0:
+                    false_reason = "POOR_SR_POSITION" if ("SL" in exit_reason or "STOP" in exit_reason) else "NO_FOLLOW_THROUGH"
+
+                realized_r = self._compute_realized_r(
+                    direction=str(getattr(r, "direction", "LONG") or "LONG"),
+                    entry_price=float(getattr(r, "entry_price", 0.0) or 0.0),
+                    exit_price=float(getattr(r, "exit_price", 0.0) or 0.0),
+                    stop_loss=getattr(r, "stop_loss", None),
+                    outcome=outcome,
+                )
+
+                rec = SignalOutcome(
+                    symbol=sym,
+                    timestamp=ts_str,
+                    signal=str(getattr(r, "direction", "LONG") or "LONG").upper(),
+                    quality_score=int(conf),
+                    quality_grade=q_grade,
+                    regime=str(getattr(r, "regime", None) or "RANGING").upper(),
+                    hour_ist=hour_ist,
+                    confidence=conf,
+                    data_quality=100.0,
+                    outcome=outcome,
+                    false_reason=false_reason,
+                    mfe_r=float(getattr(r, "mfe_r", None) or 0.0),
+                    mae_r=float(getattr(r, "mae_r", None) or 0.0),
+                    realized_r=realized_r,
+                )
+                self._records.append(rec)
+                existing_keys.add(key)
+                added += 1
+
+            if added > 0 and save_snapshot:
+                self._save()
+            if added > 0:
+                logger.info("Hydrated %d TradeOutcome rows into TradeJournal", added)
+        except Exception as exc:
+            logger.debug("Failed hydrating journal from TradeOutcome: %s", exc)
+        return added
+
+    def _hydrate_from_paper_trades(self, *, save_snapshot: bool = True) -> int:
+        """Hydrate journal records from persistent paper trade state."""
+        added = 0
+        try:
+            from datetime import timezone, timedelta
             from db.runtime_state import get_runtime_state
+            ist = timezone(timedelta(hours=5, minutes=30))
             data = get_runtime_state("paper_trading_state:v1")
             if not data or not isinstance(data, dict):
-                return
+                return 0
             trades = data.get("trades", [])
-            existing_keys = {(r.symbol, r.timestamp) for r in self._records}
-            added = 0
+            existing_keys = {(str(r.symbol).upper(), str(r.timestamp)) for r in self._records}
 
             for t in trades:
-                entry_dt_str = t.get("entry_time", "")
-                sym = t.get("symbol", "")
-                key = (sym, entry_dt_str)
+                status_str = str(t.get("status") or "").upper()
+                if status_str == "OPEN":
+                    continue
+                entry_dt_str = str(t.get("entry_time") or t.get("exit_time") or "")
+                sym = str(t.get("symbol") or "")
+                if not sym:
+                    continue
+                key = (sym.upper(), entry_dt_str)
                 if key in existing_keys:
                     continue
 
@@ -148,42 +270,55 @@ class TradeJournal:
                 hour_ist = 10
                 if entry_dt_str:
                     try:
-                        hour_ist = datetime.fromisoformat(entry_dt_str).hour
+                        dt = datetime.fromisoformat(entry_dt_str.replace("Z", "+00:00"))
+                        dt_ist = dt.astimezone(ist) if dt.tzinfo else dt
+                        hour_ist = dt_ist.hour
                     except Exception:
                         pass
 
                 conf = float(t.get("confidence") or 60.0)
                 q_grade = "A" if conf >= 75 else ("B" if conf >= 55 else "C")
-                exit_reason = str(t.get("status") or "")
                 false_reason = ""
                 if outcome < 0:
-                    if "SL" in exit_reason or "STOP" in exit_reason:
+                    if "SL" in status_str or "STOP" in status_str:
                         false_reason = "POOR_SR_POSITION"
                     else:
                         false_reason = "NO_FOLLOW_THROUGH"
 
+                realized_r = self._compute_realized_r(
+                    direction=str(t.get("direction", "LONG") or "LONG"),
+                    entry_price=float(t.get("entry_price") or 0.0),
+                    exit_price=float(t.get("exit_price") or 0.0),
+                    stop_loss=t.get("stop_loss"),
+                    outcome=outcome,
+                )
+
                 rec = SignalOutcome(
                     symbol=sym,
                     timestamp=entry_dt_str or datetime.now().isoformat(),
-                    signal=t.get("direction", "LONG"),
+                    signal=str(t.get("direction", "LONG") or "LONG").upper(),
                     quality_score=int(conf),
                     quality_grade=q_grade,
-                    regime=t.get("regime") or "TREND",
+                    regime=str(t.get("regime") or "RANGING").upper(),
                     hour_ist=hour_ist,
                     confidence=conf,
                     data_quality=100.0,
                     outcome=outcome,
                     false_reason=false_reason,
+                    mfe_r=float(t.get("mfe_r") or 0.0),
+                    mae_r=float(t.get("mae_r") or 0.0),
+                    realized_r=realized_r,
                 )
                 self._records.append(rec)
                 existing_keys.add(key)
                 added += 1
 
-            if added > 0:
+            if added > 0 and save_snapshot:
                 self._save()
                 logger.info("Hydrated %d closed paper trades into TradeJournal", added)
         except Exception as exc:
             logger.debug("Failed hydrating journal from paper trades: %s", exc)
+        return added
 
     # ── Recording ─────────────────────────────────────────────────────────────
 

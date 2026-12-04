@@ -88,25 +88,9 @@ def _align_benchmark_close(df: pd.DataFrame, nifty_df: Optional[pd.DataFrame]) -
     return pd.to_numeric(nifty_df["close"], errors="coerce").dropna().reset_index(drop=True)
 
 
-def _record_and_resolve_outcomes(
-    symbol: str,
-    df: pd.DataFrame,
-    direction: str,
-    prob_up: float,
-    prob_down: float,
-    prob_sideways: float,
-    horizon_bars: int,
-    atr14: float,
-    is_vetoed: bool,
-) -> Dict[str, Any]:
-    """
-    Persist active predictions and resolve matured ones ONLY after `horizon_bars`
-    subsequent candle bars arrive after the prediction's bar timestamp.
-    """
-    empty_stats = {"sample_count": 0, "brier_score": None, "directional_accuracy": None}
+def _extract_bar_keys_and_closes(df: pd.DataFrame) -> Optional[Tuple[List[str], List[float]]]:
     if df is None or df.empty or "close" not in df.columns:
-        return empty_stats
-
+        return None
     try:
         if "timestamp" in df.columns:
             ts_series = pd.to_datetime(df["timestamp"])
@@ -118,10 +102,118 @@ def _record_and_resolve_outcomes(
             ts_series = ts_series.dt.tz_localize(None)
         bar_keys = [t.isoformat() if hasattr(t, "isoformat") else str(t) for t in ts_series]
         closes = [float(x) for x in df["close"].values]
-        latest_key = bar_keys[-1]
-        latest_close = closes[-1]
+        return bar_keys, closes
     except Exception:
+        return None
+
+
+def _resolve_symbol_records_with_df(
+    sym_records: List[Dict[str, Any]],
+    bar_keys: List[str],
+    closes: List[float],
+) -> Tuple[bool, List[Dict[str, Any]]]:
+    """Resolve matured PENDING prediction records against bar_keys/closes."""
+    changed = False
+    newly_resolved: List[Dict[str, Any]] = []
+    for rec in sym_records:
+        if rec.get("status") == "RESOLVED":
+            continue
+        pred_bar = rec.get("bar_key", "")
+        req_h = max(1, int(rec.get("horizon_bars") or 5))
+        later_indices = [idx for idx, bk in enumerate(bar_keys) if bk > pred_bar]
+        if len(later_indices) < req_h:
+            continue
+        exit_idx = later_indices[req_h - 1]
+        entry_c = float(rec.get("entry_close") or 0.0)
+        exit_c = float(closes[exit_idx])
+        if entry_c <= 0:
+            continue
+        ret = (exit_c - entry_c) / entry_c
+        entry_atr = float(rec.get("atr14") or (entry_c * 0.015))
+        thr = max(0.005, (entry_atr / entry_c))
+        actual_cls = 1 if ret >= thr else (-1 if ret <= -thr else 0)
+        p_u = float(rec.get("prob_up", 33.3)) / 100.0
+        p_d = float(rec.get("prob_down", 33.3)) / 100.0
+        p_s = float(rec.get("prob_sideways", 33.4)) / 100.0
+        p_sum = max(p_u + p_d + p_s, 1e-6)
+        p_u, p_d, p_s = p_u / p_sum, p_d / p_sum, p_s / p_sum
+        y_u = 1.0 if actual_cls == 1 else 0.0
+        y_d = 1.0 if actual_cls == -1 else 0.0
+        y_s = 1.0 if actual_cls == 0 else 0.0
+        brier_err = (p_u - y_u) ** 2 + (p_d - y_d) ** 2 + (p_s - y_s) ** 2
+        pred_dir = rec.get("direction", "SIDEWAYS")
+        if pred_dir == "UP":
+            hit = 1 if ret > 0 else 0
+        elif pred_dir == "DOWN":
+            hit = 1 if ret < 0 else 0
+        else:
+            hit = 1 if actual_cls == 0 else 0
+        rec["status"] = "RESOLVED"
+        rec["actual_return"] = round(float(ret), 6)
+        rec["actual_direction"] = "UP" if ret > 0 else ("DOWN" if ret < 0 else "NEUTRAL")
+        rec["brier_error"] = round(float(brier_err), 6)
+        rec["hit"] = int(hit)
+        rec["resolved_at"] = datetime.now(timezone.utc).isoformat()
+        changed = True
+        newly_resolved.append(rec)
+    return changed, newly_resolved
+
+
+def _feed_resolved_record_to_ensemble(symbol: str, rec: Dict[str, Any]) -> int:
+    """Push resolved prediction outcomes into ensemble._tracker + model_performance."""
+    if rec.get("status") != "RESOLVED" or rec.get("ensemble_recorded"):
+        return 0
+    actual_dir = str(rec.get("actual_direction") or "").upper().strip()
+    if actual_dir not in ("UP", "DOWN"):
+        ret = rec.get("actual_return")
+        if ret is not None:
+            actual_dir = "UP" if float(ret) > 0 else ("DOWN" if float(ret) < 0 else "NEUTRAL")
+    if actual_dir not in ("UP", "DOWN"):
+        rec["ensemble_recorded"] = True
+        return 0
+
+    model_dirs = rec.get("model_directions")
+    updates = 0
+    try:
+        from agents.ai_engine.ensemble import record_prediction_outcome
+        if isinstance(model_dirs, dict) and model_dirs:
+            for m_name, m_dir in model_dirs.items():
+                if record_prediction_outcome(str(m_name), str(m_dir), actual_dir, symbol=symbol):
+                    updates += 1
+        else:
+            pred_dir = str(rec.get("direction") or "").upper().strip()
+            if pred_dir in ("UP", "DOWN"):
+                if record_prediction_outcome("statistical", pred_dir, actual_dir, symbol=symbol):
+                    updates += 1
+        rec["ensemble_recorded"] = True
+    except Exception as exc:
+        logger.debug("[PredictionEngine] Ensemble feedback skipped for %s: %s", symbol, exc)
+    return updates
+
+
+def _record_and_resolve_outcomes(
+    symbol: str,
+    df: pd.DataFrame,
+    direction: str,
+    prob_up: float,
+    prob_down: float,
+    prob_sideways: float,
+    horizon_bars: int,
+    atr14: float,
+    is_vetoed: bool,
+    model_votes: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Persist active predictions and resolve matured ones ONLY after `horizon_bars`
+    subsequent candle bars arrive after the prediction's bar timestamp.
+    """
+    empty_stats = {"sample_count": 0, "brier_score": None, "directional_accuracy": None}
+    extracted = _extract_bar_keys_and_closes(df)
+    if extracted is None:
         return empty_stats
+    bar_keys, closes = extracted
+    latest_key = bar_keys[-1]
+    latest_close = closes[-1]
 
     with _OUTCOMES_LOCK:
         try:
@@ -133,50 +225,22 @@ def _record_and_resolve_outcomes(
             store = {}
 
         sym_records: List[Dict[str, Any]] = list(store.get(symbol, []))
-        changed = False
-
-        # Resolve entries whose prediction bar has at least `horizon_bars` newer bars in df
-        for rec in sym_records:
-            if rec.get("status") == "RESOLVED":
-                continue
-            pred_bar = rec.get("bar_key", "")
-            req_h = max(1, int(rec.get("horizon_bars") or 5))
-            later_indices = [idx for idx, bk in enumerate(bar_keys) if bk > pred_bar]
-            if len(later_indices) >= req_h:
-                exit_idx = later_indices[req_h - 1]
-                entry_c = float(rec.get("entry_close") or 0.0)
-                exit_c = float(closes[exit_idx])
-                if entry_c > 0:
-                    ret = (exit_c - entry_c) / entry_c
-                    entry_atr = float(rec.get("atr14") or (entry_c * 0.015))
-                    thr = max(0.005, (entry_atr / entry_c))
-                    actual_cls = 1 if ret >= thr else (-1 if ret <= -thr else 0)
-                    p_u = float(rec.get("prob_up", 33.3)) / 100.0
-                    p_d = float(rec.get("prob_down", 33.3)) / 100.0
-                    p_s = float(rec.get("prob_sideways", 33.4)) / 100.0
-                    p_sum = max(p_u + p_d + p_s, 1e-6)
-                    p_u, p_d, p_s = p_u / p_sum, p_d / p_sum, p_s / p_sum
-                    y_u = 1.0 if actual_cls == 1 else 0.0
-                    y_d = 1.0 if actual_cls == -1 else 0.0
-                    y_s = 1.0 if actual_cls == 0 else 0.0
-                    brier_err = (p_u - y_u) ** 2 + (p_d - y_d) ** 2 + (p_s - y_s) ** 2
-                    pred_dir = rec.get("direction", "SIDEWAYS")
-                    if pred_dir == "UP":
-                        hit = 1 if ret > 0 else 0
-                    elif pred_dir == "DOWN":
-                        hit = 1 if ret < 0 else 0
-                    else:
-                        hit = 1 if actual_cls == 0 else 0
-                    rec["status"] = "RESOLVED"
-                    rec["brier_error"] = round(float(brier_err), 6)
-                    rec["hit"] = int(hit)
-                    rec["resolved_at"] = datetime.now(timezone.utc).isoformat()
-                    changed = True
+        changed, newly_resolved = _resolve_symbol_records_with_df(sym_records, bar_keys, closes)
+        for rec in newly_resolved:
+            if _feed_resolved_record_to_ensemble(symbol, rec) > 0:
+                changed = True
 
         # Log current bar's non-vetoed prediction as PENDING
         if (not is_vetoed) and direction in ("UP", "DOWN", "SIDEWAYS") and latest_close > 0:
             existing = next((r for r in sym_records if r.get("bar_key") == latest_key), None)
             if existing is None:
+                model_dirs: Dict[str, str] = {}
+                if isinstance(model_votes, dict):
+                    for m_name, mv in model_votes.items():
+                        if isinstance(mv, dict):
+                            m_dir = str(mv.get("direction") or "").upper().strip()
+                            if m_dir in ("UP", "DOWN", "NEUTRAL"):
+                                model_dirs[str(m_name)] = m_dir
                 sym_records.append({
                     "bar_key": latest_key,
                     "entry_close": round(latest_close, 4),
@@ -186,6 +250,7 @@ def _record_and_resolve_outcomes(
                     "prob_down": round(float(prob_down), 2),
                     "prob_sideways": round(float(prob_sideways), 2),
                     "horizon_bars": max(1, int(horizon_bars)),
+                    "model_directions": model_dirs,
                     "status": "PENDING",
                 })
                 if len(sym_records) > 120:
@@ -210,6 +275,88 @@ def _record_and_resolve_outcomes(
             "brier_score": round(float(np.mean(briers)), 4) if briers else None,
             "directional_accuracy": round((sum(hits) / len(hits)) * 100.0, 1) if hits else None,
         }
+
+
+def resolve_pending_prediction_outcomes(
+    fetch_ohlcv_fn=None,
+    max_symbols: int = 30,
+) -> Dict[str, int]:
+    """
+    EOD batch resolver for `prediction_outcomes:v1`.
+    Resolves matured PENDING predictions across persisted symbols using daily OHLCV
+    and feeds newly resolved outcomes into `ensemble.record_prediction_outcome()`.
+    """
+    summary = {"symbols_checked": 0, "resolved_count": 0, "ensemble_updates": 0}
+    with _OUTCOMES_LOCK:
+        try:
+            from db.runtime_state import get_runtime_state, set_runtime_state
+            store = get_runtime_state(_OUTCOMES_STATE_KEY)
+            if not isinstance(store, dict) or not store:
+                return summary
+        except Exception as exc:
+            logger.debug("[PredictionEngine] Could not load %s: %s", _OUTCOMES_STATE_KEY, exc)
+            return summary
+
+        if fetch_ohlcv_fn is None:
+            def fetch_ohlcv_fn(sym: str) -> Optional[pd.DataFrame]:
+                try:
+                    from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol
+                    return fetch_arbitrary_symbol(sym, "3mo", "1d")
+                except Exception:
+                    return None
+
+        changed_any = False
+        checked = 0
+        for sym, raw_recs in list(store.items()):
+            if not isinstance(raw_recs, list) or not raw_recs:
+                continue
+            has_pending = any(r.get("status") != "RESOLVED" for r in raw_recs if isinstance(r, dict))
+            has_unfed = any(
+                r.get("status") == "RESOLVED" and not r.get("ensemble_recorded")
+                for r in raw_recs
+                if isinstance(r, dict)
+            )
+            if not has_pending and not has_unfed:
+                continue
+            if checked >= max_symbols:
+                break
+            checked += 1
+
+            sym_records = [dict(r) for r in raw_recs if isinstance(r, dict)]
+            sym_changed = False
+            if has_pending:
+                try:
+                    df = fetch_ohlcv_fn(sym)
+                except Exception:
+                    df = None
+                extracted = _extract_bar_keys_and_closes(df) if df is not None else None
+                if extracted is not None:
+                    bar_keys, closes = extracted
+                    c_flag, newly_res = _resolve_symbol_records_with_df(sym_records, bar_keys, closes)
+                    if c_flag:
+                        sym_changed = True
+                        summary["resolved_count"] += len(newly_res)
+
+            for rec in sym_records:
+                if rec.get("status") == "RESOLVED" and not rec.get("ensemble_recorded"):
+                    ups = _feed_resolved_record_to_ensemble(sym, rec)
+                    if rec.get("ensemble_recorded"):
+                        sym_changed = True
+                    summary["ensemble_updates"] += ups
+
+            if sym_changed:
+                store[sym] = sym_records[-120:]
+                changed_any = True
+
+        summary["symbols_checked"] = checked
+        if changed_any:
+            try:
+                from db.runtime_state import set_runtime_state
+                set_runtime_state(_OUTCOMES_STATE_KEY, store)
+            except Exception as exc:
+                logger.warning("[PredictionEngine] Failed persisting resolved %s: %s", _OUTCOMES_STATE_KEY, exc)
+
+    return summary
 
 
 def _get_prediction_lock(symbol: str) -> asyncio.Lock:
@@ -1021,6 +1168,7 @@ async def _predict_stock_price_locked(
         horizon_bars=horizon_bars,
         atr14=atr14_val,
         is_vetoed=is_vetoed,
+        model_votes=(ml_res.get("model_votes") if isinstance(ml_res, dict) else None),
     )
     from agents.ai_engine.backtest_validator import load_validation_summary, run_walk_forward_backtest
     persisted_val = load_validation_summary(clean_sym)

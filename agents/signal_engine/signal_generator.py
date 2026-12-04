@@ -34,6 +34,54 @@ _edge_engine = None
 _tradeflow_signal_cache: dict = {"fetched_at": 0.0, "ctx": None}
 _TRADEFLOW_SIGNAL_CACHE_TTL = 300
 
+def _is_intraday_short_bars(df: pd.DataFrame) -> bool:
+    """Return True when df represents intraday bars <= 15m (e.g. 5m cycles)."""
+    try:
+        if "timestamp" in df.columns:
+            ts = pd.to_datetime(df["timestamp"], errors="coerce").dropna()
+        elif isinstance(df.index, pd.DatetimeIndex):
+            ts = df.index.to_series().dropna()
+        else:
+            return False
+        if len(ts) < 3:
+            return False
+        diffs = ts.sort_values().diff().dropna()
+        diffs = diffs[diffs > pd.Timedelta(0)]
+        if diffs.empty:
+            return False
+        return bool(diffs.median() <= pd.Timedelta(minutes=15))
+    except Exception:
+        return False
+
+
+def _pick_dominant_signal_type(component_points: list[tuple[str, pd.Series]], index: pd.Index) -> pd.Series:
+    """Select the dominant strategy label per bar (or COMBINED when balanced across >=3)."""
+    if not component_points:
+        return pd.Series("COMBINED", index=index, dtype=object)
+
+    frame = pd.DataFrame({name: ser.astype(float) for name, ser in component_points}, index=index).fillna(0.0)
+    vals = frame.to_numpy()
+    cols = list(frame.columns)
+    labels: list[str] = []
+
+    for row in vals:
+        active = [(cols[j], float(row[j])) for j in range(len(cols)) if row[j] > 0.0]
+        if not active:
+            labels.append("COMBINED")
+        elif len(active) == 1:
+            labels.append(active[0][0])
+        else:
+            active.sort(key=lambda kv: kv[1], reverse=True)
+            top_name, top_val = active[0]
+            _, second_val = active[1]
+            if len(active) >= 3 and top_val < (second_val * 1.25):
+                labels.append("COMBINED")
+            else:
+                labels.append(top_name)
+
+    return pd.Series(labels, index=index, dtype=object)
+
+
 def _get_edge_engine() -> EdgeScoreEngine:
     """Lazy-load EdgeScoreEngine singleton"""
     global _edge_engine
@@ -465,21 +513,52 @@ def generate_signals(
     _edge_seasonal = edge_breakdown.seasonal_bonus if edge_breakdown else 0.0
     _edge_carry = edge_breakdown.carry_bonus if edge_breakdown else 0.0
 
-    # ── Self-Learning Weights (Regime-Conditioned 2D Matrix) ───────
+    # ── Self-Learning Weights (Regime-Conditioned 2D Matrix) & Policy ───────
     _w = {}
+    _regime_name = regime.value if hasattr(regime, "value") else (str(regime) if regime else "UNKNOWN")
+    _policy_by_strategy: dict[str, dict] = {}
+    _base_policy: dict = {
+        "quality_threshold_delta": 0,
+        "score_multiplier": 1.0,
+        "score_penalty": 0.0,
+        "confidence_penalty": 0.0,
+        "negative_ev_proven": False,
+        "suppress": False,
+        "tp_scale": 1.0,
+        "sl_scale": 1.0,
+        "adaptive_thresholds": {},
+    }
     if not offline:
         try:
-            from agents.analytics.feedback_loop import WeightAdapter
-            _regime_name = regime.value if hasattr(regime, "value") else (str(regime) if regime else "UNKNOWN")
+            from agents.analytics.feedback_loop import WeightAdapter, get_learning_policy_adjustments
             _w = WeightAdapter().get_regime_weights(_regime_name)
+            for _strat_name in (
+                "RSI_BOUNCE",
+                "MACD_CROSS",
+                "EMA_CROSS",
+                "BREAKOUT",
+                "DIVERGENCE",
+                "VOLUME_SPIKE",
+                "COMBINED",
+            ):
+                _policy_by_strategy[_strat_name] = get_learning_policy_adjustments(_strat_name, _regime_name)
+            _base_policy = _policy_by_strategy.get("COMBINED", _base_policy)
         except Exception:
             _w = {}
-    
-    w_rsi  = _w.get("RSI_BOUNCE", 1.0)
-    w_macd = _w.get("MACD_CROSS", 1.0)
-    w_ema  = _w.get("EMA_CROSS", 1.0)
-    w_vol  = _w.get("VOLUME_SPIKE", 1.0)
-    w_div  = _w.get("DIVERGENCE", 1.0)
+            _policy_by_strategy = {}
+
+    def _eff_weight(strat_key: str) -> float:
+        base_w = float(_w.get(strat_key, 1.0))
+        mult = float(_policy_by_strategy.get(strat_key, {}).get("score_multiplier", 1.0) or 1.0)
+        return base_w * mult
+
+    w_rsi  = _eff_weight("RSI_BOUNCE")
+    w_macd = _eff_weight("MACD_CROSS")
+    w_ema  = _eff_weight("EMA_CROSS")
+    w_vol  = _eff_weight("VOLUME_SPIKE")
+    w_div  = _eff_weight("DIVERGENCE")
+    w_brk  = _eff_weight("BREAKOUT")
+    w_comb = _eff_weight("COMBINED")
 
     # ── Compute AI confidence score ─────────────────────────────────────────
     # Priority:
@@ -681,16 +760,30 @@ def generate_signals(
         mfi_buy_ok  = pd.Series(True, index=result.index)
         mfi_sell_ok = pd.Series(True, index=result.index)
 
-    # ── Volume filter: 1.5x spike bonus; 1.2x basic entry filter ─────────────
-    # Real breakouts have above-average volume. Low volume = fake signal.
-    # volume_ok  (1.2x): basic gate — filters dead-volume noise
-    # volume_spike (1.5x): strong confirmation — adds score + confidence bonus
-    volume_ok    = pd.Series(True,  index=result.index)
+    # ── Volume filter: 1.5x spike bonus; 1.2x strong confirmation ──────────
+    # Daily / 1h+ swing bars enforce > 1.2x volume gate when SIGNAL_REQUIRE_VOLUME_GATE=True.
+    # Intraday 5m/15m bars relax the hard gate down to >= 0.75x with a soft score penalty
+    # in [0.75x, 1.2x), while blocking dead/illiquid < 0.50x spikes cleanly.
+    is_intraday_short = _is_intraday_short_bars(result)
+    volume_ok = pd.Series(True, index=result.index)
+    volume_gate_ok_series = pd.Series(True, index=result.index)
+    volume_soft_penalty_mask = pd.Series(False, index=result.index)
     volume_spike = pd.Series(False, index=result.index)
     if "volume" in result.columns and result["volume"].notna().any():
         vol_avg = result["volume"].rolling(20, min_periods=5).mean()
-        volume_ok    = (result["volume"] > vol_avg * 1.2).fillna(True)
-        volume_spike = (result["volume"] > vol_avg * settings.VOLUME_SPIKE_MULTIPLIER).fillna(False)
+        vol_ratio = result["volume"] / vol_avg.replace(0, np.nan)
+        dead_floor = float(getattr(settings, "SIGNAL_VOLUME_DEAD_FLOOR_RATIO", 0.50))
+        intraday_min = float(getattr(settings, "SIGNAL_INTRADAY_VOLUME_MIN_RATIO", 0.75))
+
+        volume_dead = ((result["volume"] <= 0) | (vol_ratio < dead_floor)).fillna(False)
+        volume_ok = (result["volume"] > vol_avg * 1.2).fillna(True) & (~volume_dead)
+        volume_spike = (result["volume"] > vol_avg * settings.VOLUME_SPIKE_MULTIPLIER).fillna(False) & (~volume_dead)
+
+        if is_intraday_short:
+            volume_gate_ok_series = (~volume_dead) & (vol_ratio >= intraday_min).fillna(True)
+            volume_soft_penalty_mask = volume_gate_ok_series & (~volume_ok)
+        else:
+            volume_gate_ok_series = volume_ok.copy()
 
 
     # ── Sector / Market Correlation filter ───────────────────────────────
@@ -733,6 +826,15 @@ def generate_signals(
     # ── Deep oversold/overbought (mean-reversion bonus) ─────────────────────
     deep_oversold = rsi < 25
     deep_overbought = rsi > 75
+
+    # ── Breakout trigger (20-bar high/low breakout) ─────────────────────────
+    prev_high_20 = result["high"].rolling(20, min_periods=5).max().shift(1)
+    prev_low_20 = result["low"].rolling(20, min_periods=5).min().shift(1)
+    breakout_buy = (result["close"] > prev_high_20).fillna(False)
+    breakout_sell = (result["close"] < prev_low_20).fillna(False)
+    macd_cross_buy = (prev_macd <= 0) & (result["MACD_hist"] > 0)
+    macd_cross_sell = (prev_macd >= 0) & (result["MACD_hist"] < 0)
+    soft_vol_pen = float(getattr(settings, "SIGNAL_VOLUME_SOFT_PENALTY", 4.0))
 
     # ── Weighted BUY Signal Scoring ──────────────────────────────────────────
     # DESIGN PRINCIPLE: Only ACTIVE directional triggers (crossovers, RSI
@@ -780,9 +882,13 @@ def generate_signals(
         + ((ema_buy | ema20_buy).astype(float) * 12 * w_ema)
         # MACD momentum shift (max 8) — ACTIVE trigger (histogram improving)
         + (macd_turning_bull.astype(float) * 8 * w_macd)
+        # Breakout trigger (max 8) — ACTIVE trigger
+        + (breakout_buy.astype(float) * 8 * w_brk)
         # Volume spike confirmation (max 5 base + 15 spike bonus) — ACTIVE (above-avg volume)
         + (volume_ok.astype(float) * 5 * w_vol)
         + (volume_spike.astype(float) * settings.VOLUME_SPIKE_SCORE_BONUS * w_vol)
+        # Intraday soft volume penalty (0.75x - 1.2x)
+        + (volume_soft_penalty_mask.astype(float) * (-soft_vol_pen))
         # StochRSI crossover (max 5) — ACTIVE trigger
         + stoch_buy.astype(float) * 5
         # Hidden bullish divergence (max 8) — ACTIVE (trend continuation)
@@ -830,9 +936,13 @@ def generate_signals(
         + ((ema_sell | ema20_sell).astype(float) * 12 * w_ema)
         # MACD momentum shift (max 8) — ACTIVE trigger (histogram deteriorating)
         + (macd_turning_bear.astype(float) * 8 * w_macd)
+        # Breakout trigger (max 8) — ACTIVE trigger
+        + (breakout_sell.astype(float) * 8 * w_brk)
         # Volume spike confirmation (max 5 base + 15 spike bonus) — ACTIVE
         + (volume_ok.astype(float) * 5 * w_vol)
         + (volume_spike.astype(float) * settings.VOLUME_SPIKE_SCORE_BONUS * w_vol)
+        # Intraday soft volume penalty (0.75x - 1.2x)
+        + (volume_soft_penalty_mask.astype(float) * (-soft_vol_pen))
         # StochRSI crossover (max 5) — ACTIVE trigger
         + stoch_sell.astype(float) * 5
         # Hidden bearish divergence (max 8) — ACTIVE (trend continuation)
@@ -860,6 +970,92 @@ def generate_signals(
         # Minimum price change (0 / -3)
         + (~change_ok).astype(float) * (-3)
     )
+
+    # ── Apply COMBINED weight when >= 3 distinct triggers fire together ─────
+    if w_comb != 1.0:
+        buy_active_cnt = (
+            rsi_buy.astype(int)
+            + (ema_buy | ema20_buy).astype(int)
+            + macd_turning_bull.astype(int)
+            + breakout_buy.astype(int)
+            + hidden_bullish.astype(int)
+            + volume_spike.astype(int)
+        )
+        sell_active_cnt = (
+            rsi_sell.astype(int)
+            + (ema_sell | ema20_sell).astype(int)
+            + macd_turning_bear.astype(int)
+            + breakout_sell.astype(int)
+            + hidden_bearish.astype(int)
+            + volume_spike.astype(int)
+        )
+        comb_scale = max(0.5, min(1.5, 0.85 + 0.15 * w_comb))
+        buy_score = buy_score.where(buy_active_cnt < 3, buy_score * comb_scale)
+        sell_score = sell_score.where(sell_active_cnt < 3, sell_score * comb_scale)
+
+    # ── Dominant Strategy Attribution (signal_type) ─────────────────────────
+    want_buy_dom = buy_score >= sell_score
+    dom_rsi = pd.Series(
+        np.where(
+            want_buy_dom,
+            (rsi_buy.astype(float) * 15.0 + deep_oversold.astype(float) * 8.0) * w_rsi,
+            (rsi_sell.astype(float) * 15.0 + deep_overbought.astype(float) * 8.0) * w_rsi,
+        ),
+        index=result.index,
+    )
+    dom_ema = pd.Series(
+        np.where(
+            want_buy_dom,
+            (ema_buy | ema20_buy).astype(float) * 12.0 * w_ema,
+            (ema_sell | ema20_sell).astype(float) * 12.0 * w_ema,
+        ),
+        index=result.index,
+    )
+    dom_macd = pd.Series(
+        np.where(
+            want_buy_dom,
+            (macd_turning_bull.astype(float) * 8.0 + macd_cross_buy.astype(float) * 4.0) * w_macd,
+            (macd_turning_bear.astype(float) * 8.0 + macd_cross_sell.astype(float) * 4.0) * w_macd,
+        ),
+        index=result.index,
+    )
+    dom_brk = pd.Series(
+        np.where(
+            want_buy_dom,
+            breakout_buy.astype(float) * 8.0 * w_brk,
+            breakout_sell.astype(float) * 8.0 * w_brk,
+        ),
+        index=result.index,
+    )
+    dom_div = pd.Series(
+        np.where(
+            want_buy_dom,
+            (hidden_bullish.astype(float) * 8.0 + bullish_divergence.astype(float) * 12.0) * w_div,
+            (hidden_bearish.astype(float) * 8.0 + bearish_divergence.astype(float) * 12.0) * w_div,
+        ),
+        index=result.index,
+    )
+    dom_vol = volume_spike.astype(float) * float(settings.VOLUME_SPIKE_SCORE_BONUS) * w_vol
+
+    result["signal_type"] = _pick_dominant_signal_type(
+        [
+            ("RSI_BOUNCE", dom_rsi),
+            ("EMA_CROSS", dom_ema),
+            ("MACD_CROSS", dom_macd),
+            ("BREAKOUT", dom_brk),
+            ("DIVERGENCE", dom_div),
+            ("VOLUME_SPIKE", dom_vol),
+        ],
+        result.index,
+    )
+
+    # Apply negative-expectancy score penalty from learning policy (if proven)
+    if _policy_by_strategy:
+        strat_pen_series = result["signal_type"].map(
+            lambda st: float(_policy_by_strategy.get(str(st), {}).get("score_penalty", 0.0) or 0.0)
+        )
+        buy_score = buy_score + strat_pen_series
+        sell_score = sell_score + strat_pen_series
 
     # ── Tradeflow sentiment multiplier (optional, A/B-testable) ────────────
     tradeflow_ctx = {} if (offline or not symbol) else _get_tradeflow_signal_context()
@@ -937,8 +1133,8 @@ def generate_signals(
         ema200_long_ok = result["close"] >= result["EMA_200"]
         ema200_short_ok = result["close"] <= result["EMA_200"]
 
-    volume_gate_buy_ok = volume_ok.copy()
-    volume_gate_sell_ok = volume_ok.copy()
+    volume_gate_buy_ok = volume_gate_ok_series.copy()
+    volume_gate_sell_ok = volume_gate_ok_series.copy()
     if not getattr(settings, "SIGNAL_REQUIRE_VOLUME_GATE", True):
         volume_gate_buy_ok = pd.Series(True, index=result.index)
         volume_gate_sell_ok = pd.Series(True, index=result.index)
@@ -1123,7 +1319,32 @@ def generate_signals(
     # LONG/SHORT → quality grade A or B (score >= quality_threshold) AND hard gates passed
     # SKIP       → conditions met but grade C/D, OR hard gate failed (low confidence, VWAP)
     # HOLD       → no signal conditions met at all
-    quality_ok = result["quality_score"] >= quality_threshold
+    adaptive_map = _base_policy.get("adaptive_thresholds") or {}
+    q_delta_series = pd.Series(0, index=result.index, dtype=int)
+    if not offline:
+        long_adaptive = int(adaptive_map.get(f"{regime_key}_LONG", 0) or 0)
+        short_adaptive = int(adaptive_map.get(f"{regime_key}_SHORT", 0) or 0)
+        q_delta_series = pd.Series(
+            np.where(
+                result["_raw_signal"] == "LONG",
+                long_adaptive,
+                np.where(result["_raw_signal"] == "SHORT", short_adaptive, 0),
+            ),
+            index=result.index,
+            dtype=int,
+        )
+        if _policy_by_strategy:
+            ev_q_delta = result["signal_type"].map(
+                lambda st: (
+                    10
+                    if _policy_by_strategy.get(str(st), {}).get("suppress")
+                    else (5 if _policy_by_strategy.get(str(st), {}).get("negative_ev_proven") else 0)
+                )
+            )
+            q_delta_series = q_delta_series + ev_q_delta.astype(int)
+
+    effective_quality_threshold = (float(quality_threshold) + q_delta_series).clip(lower=40, upper=90)
+    quality_ok = result["quality_score"] >= effective_quality_threshold
     gate_passed = result["quality_hard_gate"].fillna("") == ""
 
     # High-QS SKIP tightening: strong setups should still show unless conflict is blocked.
@@ -1173,12 +1394,14 @@ def generate_signals(
     safe_sl = sl_distance.replace(0, np.nan)
     rsi_col = result.get("RSI_14", pd.Series(50.0, index=result.index))
 
-    # Dynamic momentum expansion in terms of risk
+    # Dynamic momentum expansion in terms of risk (scaled by MFE/MAE TP policy)
+    tp_scale = float(_base_policy.get("tp_scale", 1.0) or 1.0)
     rsi_factor_long = ((rsi_col - 50.0) / 25.0).clip(-0.5, 0.8)
-    implied_reward_long = (1.75 + 0.5 * rsi_factor_long) * sl_distance
+    implied_reward_long = (1.75 + 0.5 * rsi_factor_long) * sl_distance * tp_scale
 
     rsi_factor_short = ((50.0 - rsi_col) / 25.0).clip(-0.5, 0.8)
-    implied_reward_short = (1.75 + 0.5 * rsi_factor_short) * sl_distance
+    implied_reward_short = (1.75 + 0.5 * rsi_factor_short) * sl_distance * tp_scale
+    upper_rr_mult = max(1.15, 2.5 * tp_scale)
 
     # Structural derivation for LONG:
     # 1. Check for cramped overhead resistance (< 1.1x risk) -> expose low RR for geometry gating
@@ -1194,7 +1417,7 @@ def generate_signals(
         res_level,
         min_overhead.fillna(close_px + implied_reward_long).clip(
             lower=close_px + 1.1 * safe_sl,
-            upper=close_px + 2.5 * safe_sl,
+            upper=close_px + upper_rr_mult * safe_sl,
         ),
     )
 
@@ -1211,7 +1434,7 @@ def generate_signals(
         has_sup_cramped,
         sup_level,
         max_underlying.fillna(close_px - implied_reward_short).clip(
-            lower=close_px - 2.5 * safe_sl,
+            lower=close_px - upper_rr_mult * safe_sl,
             upper=close_px - 1.1 * safe_sl,
         ),
     )
@@ -1226,7 +1449,61 @@ def generate_signals(
     bad_rr = long_bad_rr | short_bad_rr
     if bad_rr.any():
         result.loc[bad_rr, "quality_hard_gate"] = "GEOMETRY_RR_BELOW_1_1"
+        result.loc[bad_rr, "skip_reason"] = "GEOMETRY_RR_BELOW_1_1"
         result.loc[bad_rr, "signal"] = "SKIP"
+
+    # Populate granular skip_reason observability for all filtered/skipped bars
+    confluence_enabled = bool(getattr(settings, "SIGNAL_CONFLUENCE_GATE_ENABLED", True))
+    ema200_enabled = bool(
+        getattr(settings, "SIGNAL_EMA200_HARD_FILTER_ENABLED", True)
+        and "EMA_200" in result.columns
+        and result["EMA_200"].notna().any()
+    )
+    mtf_enabled = bool(getattr(settings, "MTF_SIGNAL_GATE_ENABLED", True))
+
+    skip_reasons: list[str] = []
+    for pos, (idx_label, row) in enumerate(result.iterrows()):
+        sig_val = str(row.get("signal", "HOLD") or "HOLD")
+        if sig_val in ("LONG", "SHORT"):
+            skip_reasons.append("")
+            continue
+        existing_sr = str(row.get("skip_reason", "") or "").strip()
+        if existing_sr:
+            skip_reasons.append(existing_sr)
+            continue
+        q_gate = str(row.get("quality_hard_gate", "") or "").strip()
+        if sig_val == "SKIP":
+            skip_reasons.append(q_gate if q_gate else "THRESHOLD")
+            continue
+
+        # sig_val == "HOLD": determine which gate stopped the dominant side
+        is_buy_dom = bool(want_buy_dom.iloc[pos])
+        dom_score = float(buy_score.iloc[pos] if is_buy_dom else sell_score.iloc[pos])
+        dom_thr = float(signal_threshold.iloc[pos])
+        vol_ok_bar = bool(volume_gate_buy_ok.iloc[pos] if is_buy_dom else volume_gate_sell_ok.iloc[pos])
+        conf_ok_bar = bool(confluence_buy_ok.iloc[pos] if is_buy_dom else confluence_sell_ok.iloc[pos])
+        ema200_ok_bar = bool(ema200_long_ok.iloc[pos] if is_buy_dom else ema200_short_ok.iloc[pos])
+        mtf_ok_bar = bool(mtf_signal_gate_buy_ok.iloc[pos] if is_buy_dom else mtf_signal_gate_sell_ok.iloc[pos])
+
+        if dom_score < dom_thr:
+            if (not vol_ok_bar) and (dom_score + 5.0 + soft_vol_pen >= dom_thr):
+                skip_reasons.append("VOLUME_GATE")
+            else:
+                skip_reasons.append("THRESHOLD")
+        elif not vol_ok_bar:
+            skip_reasons.append("VOLUME_GATE")
+        elif confluence_enabled and not conf_ok_bar:
+            skip_reasons.append("CONFLUENCE_LOW")
+        elif ema200_enabled and not ema200_ok_bar:
+            skip_reasons.append("EMA200_FILTER")
+        elif mtf_enabled and not mtf_ok_bar:
+            skip_reasons.append("MTF_MISMATCH")
+        else:
+            skip_reasons.append("THRESHOLD")
+
+    result["skip_reason"] = skip_reasons
+    result["learning_tp_scale"] = tp_scale
+    result["learning_policy_applied"] = bool(not offline and bool(_policy_by_strategy))
 
     result["stop_loss"] = np.nan
     result["target"]    = np.nan
@@ -1351,7 +1628,13 @@ def generate_signals(
     )
     result["mtf_agreement_votes"] = vote_series
     result["mtf_vote_confidence_delta"] = mtf_adj.round(1)
-    result["confidence"] = (result["confidence"] + candle_pen + mtf_adj).clip(0, 100).round(1)
+    if _policy_by_strategy:
+        _ev_conf_pen = result["signal_type"].map(
+            lambda st: float(_policy_by_strategy.get(str(st), {}).get("confidence_penalty", 0.0) or 0.0)
+        )
+    else:
+        _ev_conf_pen = pd.Series(0.0, index=result.index)
+    result["confidence"] = (result["confidence"] + candle_pen + mtf_adj - _ev_conf_pen).clip(0, 100).round(1)
 
     # Floor: LONG/SHORT signals always show at least 25% on dashboard
     long_or_short = result["signal"].isin(["LONG", "SHORT"])

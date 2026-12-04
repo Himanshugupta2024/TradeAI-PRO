@@ -31,17 +31,23 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 from utils.atomic_io import atomic_write_json
-from typing import Optional, Any
+from typing import Optional, Any, Union
 from config.settings import PAPER_TRADING_UNLOCK_MIN_TRADES
 
 log = logging.getLogger(__name__)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 
-# ── Paths ─────────────────────────────────────────────────────────────────────
+# ── Paths & Runtime State Keys ────────────────────────────────────────────────
 _WEIGHTS_PATH = Path("config/learned_weights.json")
+INGEST_HEALTH_STATE_KEY = "learning_ingest_health:v1"
+_INSIGHTS_CACHE_LOCK = threading.Lock()
+_INSIGHTS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "data": None}
+_INSIGHTS_CACHE_TTL_SEC = 120.0
 
 # ── Feedback trigger: analyse after every N closed trades ─────────────────────
 ANALYSE_EVERY_N_TRADES = int(os.getenv("ANALYSE_EVERY_N_TRADES", str(PAPER_TRADING_UNLOCK_MIN_TRADES)))
@@ -576,12 +582,14 @@ class TradeOutcomeLogger:
                     log.debug("Duplicate outcome insert ignored for trade_id=%s", resolved_trade_id)
                 else:
                     log.error("TradeOutcomeLogger.log_closed_trade failed: %s", exc)
+                    _record_ingest_health(last_error=str(exc), symbol=symbol)
                 return None
             finally:
                 session.close()
 
         except Exception as exc:
             log.error("TradeOutcomeLogger.log_closed_trade failed: %s", exc)
+            _record_ingest_health(last_error=str(exc), symbol=symbol)
             return None
 
 
@@ -770,6 +778,14 @@ class FeedbackAnalyser:
         """
         if not target_date_ist:
             target_date_ist = datetime.now(tz=_IST).date().isoformat()
+
+        # Reconcile any missed closed paper trades into trade_outcomes_pg before analysis
+        try:
+            bf_res = backfill_missing_paper_trades()
+            if bf_res.get("genuine_forward", 0) > 0 or bf_res.get("legacy_incomplete", 0) > 0:
+                log.info("EOD review synced missing paper trades: %s", bf_res)
+        except Exception as bf_exc:
+            log.warning("EOD review delta backfill skipped: %s", bf_exc)
 
         insights = self.run(lookback=500)
         adapter = WeightAdapter()
@@ -1141,12 +1157,14 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
         exit_price = float(td.get("exit_price") or 0.0)
         entry_time = td.get("entry_time")
         exit_time = td.get("exit_time")
+        account_id = str(td.get("account_id") or "default")
         canonical_tid = build_canonical_paper_trade_id(
             trade_pk=trade_pk,
             symbol=sym,
             direction=direction,
             entry_time=entry_time,
             entry_price=entry_price,
+            account_id=account_id,
         )
         disambig_tid = _disambiguate_trade_id(
             legacy_tid,
@@ -1197,8 +1215,9 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
         else:
             stats["genuine_forward"] += 1
 
+        insert_tid = canonical_tid if (entry_time and legacy_tid in existing_by_tid) else legacy_tid
         out_id = logger.log_closed_trade(
-            trade_id=legacy_tid,
+            trade_id=insert_tid,
             symbol=sym,
             direction=direction,
             signal_type=td.get("signal_type", "COMBINED"),
@@ -1216,11 +1235,15 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
             stop_loss=td.get("stop_loss"),
             target=td.get("target"),
             pnl=td.get("total_pnl"),
-            quantity=td.get("quantity"),
+            quantity=td.get("initial_quantity") or td.get("quantity"),
             environment=env,
+            mfe_r=td.get("mfe_r"),
+            mae_r=td.get("mae_r"),
+            p_calibrated=td.get("p_calibrated"),
+            p_source=td.get("p_source"),
         )
         if out_id is not None:
-            stored_tid = disambig_tid if legacy_tid in existing_by_tid else legacy_tid
+            stored_tid = insert_tid if insert_tid not in existing_by_tid else disambig_tid
             existing_by_tid[stored_tid] = SimpleNamespace(
                 trade_id=stored_tid,
                 symbol=sym,
@@ -1233,6 +1256,204 @@ def backfill_closed_paper_trades(trades_list: list[dict[str, Any]]) -> dict[str,
             )
 
     return stats
+
+
+def _load_existing_trade_outcomes_map() -> dict[str, SimpleNamespace]:
+    existing_by_tid: dict[str, SimpleNamespace] = {}
+    from db.models import TradeOutcome
+    session = _get_pg_session()
+    try:
+        for row in (
+            session.query(
+                TradeOutcome.trade_id,
+                TradeOutcome.symbol,
+                TradeOutcome.direction,
+                TradeOutcome.entry_time,
+                TradeOutcome.exit_time,
+                TradeOutcome.entry_price,
+                TradeOutcome.exit_price,
+                TradeOutcome.closed_at,
+            )
+            .filter(TradeOutcome.trade_id.isnot(None))
+            .all()
+        ):
+            existing_by_tid[row[0]] = SimpleNamespace(
+                trade_id=row[0],
+                symbol=row[1],
+                direction=row[2],
+                entry_time=row[3],
+                exit_time=row[4],
+                entry_price=row[5],
+                exit_price=row[6],
+                closed_at=row[7],
+            )
+    finally:
+        session.close()
+    return existing_by_tid
+
+
+def _count_missing_paper_trades(trades_list: list[dict[str, Any]], existing_by_tid: Optional[dict[str, SimpleNamespace]] = None) -> int:
+    if not trades_list:
+        return 0
+    if existing_by_tid is None:
+        try:
+            existing_by_tid = _load_existing_trade_outcomes_map()
+        except Exception:
+            return 0
+
+    today_closed_at = datetime.now(tz=_IST).isoformat()
+    missing = 0
+    for td in trades_list:
+        status = str(td.get("status") or td.get("exit_reason") or "")
+        if status.upper() == "OPEN":
+            continue
+        sym = str(td.get("symbol") or "")
+        if not sym or sym.upper().startswith(("TEST", "MOCK", "DEMO", "SIM_")):
+            continue
+        trade_pk = td.get("id")
+        legacy_tid = f"pt-{trade_pk}"
+        direction = td.get("direction", "LONG")
+        entry_price = float(td.get("entry_price") or 0.0)
+        exit_price = float(td.get("exit_price") or 0.0)
+        entry_time = td.get("entry_time")
+        exit_time = td.get("exit_time")
+        account_id = str(td.get("account_id") or "default")
+        canonical_tid = build_canonical_paper_trade_id(
+            trade_pk=trade_pk,
+            symbol=sym,
+            direction=direction,
+            entry_time=entry_time,
+            entry_price=entry_price,
+            account_id=account_id,
+        )
+        disambig_tid = _disambiguate_trade_id(
+            legacy_tid,
+            symbol=sym,
+            direction=direction,
+            entry_time=entry_time,
+            exit_time=exit_time,
+            entry_price=entry_price,
+            exit_price=exit_price,
+            closed_at=today_closed_at,
+        )
+        found = False
+        for cand in (legacy_tid, canonical_tid, disambig_tid):
+            row = existing_by_tid.get(cand)
+            if row and _same_trade_identity(
+                row,
+                symbol=sym,
+                direction=direction,
+                entry_time=entry_time,
+                exit_time=exit_time,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                closed_at=today_closed_at,
+            ):
+                found = True
+                break
+        if not found:
+            missing += 1
+    return missing
+
+
+def _read_ingest_health() -> dict[str, Any]:
+    try:
+        from db.runtime_state import get_runtime_state
+        val = get_runtime_state(INGEST_HEALTH_STATE_KEY)
+        if isinstance(val, dict):
+            return dict(val)
+    except Exception:
+        pass
+    return {}
+
+
+def _record_ingest_health(
+    *,
+    last_error: Optional[str] = None,
+    missing_trades_count: Optional[int] = None,
+    symbol: Optional[str] = None,
+    last_backfill_stats: Optional[dict] = None,
+    clear_error: bool = False,
+) -> None:
+    try:
+        from db.runtime_state import set_runtime_state
+        cur = _read_ingest_health()
+        now_iso = datetime.now(tz=_IST).isoformat()
+        if last_error is not None:
+            cur["last_error"] = last_error
+            cur["last_error_at"] = now_iso
+            if symbol:
+                cur["last_error_symbol"] = symbol
+        elif clear_error:
+            cur["last_error"] = None
+            cur["last_success_at"] = now_iso
+        if missing_trades_count is not None:
+            cur["missing_trades_count"] = int(missing_trades_count)
+        if last_backfill_stats is not None:
+            cur["last_backfill_at"] = now_iso
+            cur["last_backfill_stats"] = last_backfill_stats
+        set_runtime_state(INGEST_HEALTH_STATE_KEY, cur)
+    except Exception as exc:
+        log.debug("Could not persist %s: %s", INGEST_HEALTH_STATE_KEY, exc)
+
+
+def backfill_missing_paper_trades(state_dict: Optional[dict] = None) -> dict[str, Any]:
+    """
+    Idempotent delta backfill comparing closed trades in `paper_trading_state:v1`
+    against existing `TradeOutcome` rows (deduplicating via `pt-{id}`, canonical,
+    and disambiguated trade_ids). Updates `learning_ingest_health:v1`.
+    """
+    if state_dict is None:
+        try:
+            from db.runtime_state import get_runtime_state
+            state_dict = get_runtime_state("paper_trading_state:v1")
+        except Exception as exc:
+            _record_ingest_health(last_error=f"backfill state load failed: {exc}")
+            return {
+                "total_evaluated": 0,
+                "quarantined_test": 0,
+                "legacy_incomplete": 0,
+                "genuine_forward": 0,
+                "already_exists": 0,
+                "missing_trades_count": 0,
+                "error": str(exc),
+            }
+
+    if not isinstance(state_dict, dict):
+        return {
+            "total_evaluated": 0,
+            "quarantined_test": 0,
+            "legacy_incomplete": 0,
+            "genuine_forward": 0,
+            "already_exists": 0,
+            "missing_trades_count": 0,
+        }
+
+    trades = [
+        t for t in (state_dict.get("trades") or [])
+        if isinstance(t, dict) and str(t.get("status") or t.get("exit_reason") or "").upper() != "OPEN"
+    ]
+    if not trades:
+        _record_ingest_health(missing_trades_count=0, clear_error=True)
+        return {
+            "total_evaluated": 0,
+            "quarantined_test": 0,
+            "legacy_incomplete": 0,
+            "genuine_forward": 0,
+            "already_exists": 0,
+            "missing_trades_count": 0,
+        }
+
+    stats = backfill_closed_paper_trades(trades)
+    remaining_missing = _count_missing_paper_trades(trades)
+    _record_ingest_health(
+        missing_trades_count=remaining_missing,
+        last_backfill_stats=stats,
+        clear_error=(remaining_missing == 0),
+    )
+    with _INSIGHTS_CACHE_LOCK:
+        _INSIGHTS_CACHE["fetched_at"] = 0.0
+    return {**stats, "missing_trades_count": remaining_missing}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1369,6 +1590,30 @@ def get_learning_stats() -> dict:
     else:
         to_next_recalibration = (ANALYSE_EVERY_N_TRADES - (total_trades % ANALYSE_EVERY_N_TRADES)) % ANALYSE_EVERY_N_TRADES
 
+    ingest_health = _read_ingest_health()
+    live_missing: Optional[int] = None
+    try:
+        from db.runtime_state import get_runtime_state
+        pts = get_runtime_state("paper_trading_state:v1")
+        if isinstance(pts, dict) and isinstance(pts.get("trades"), list):
+            live_missing = _count_missing_paper_trades(pts["trades"])
+    except Exception:
+        live_missing = None
+
+    missing_trades_count = (
+        live_missing
+        if live_missing is not None
+        else int(ingest_health.get("missing_trades_count", 0) or 0)
+    )
+    last_ingest_error = ingest_health.get("last_error")
+    ingest_health_payload = {
+        "last_error": last_ingest_error,
+        "last_error_at": ingest_health.get("last_error_at"),
+        "last_success_at": ingest_health.get("last_success_at"),
+        "last_backfill_at": ingest_health.get("last_backfill_at"),
+        "missing_trades_count": missing_trades_count,
+    }
+
     health = {
         "analyse_every_n_trades": ANALYSE_EVERY_N_TRADES,
         "trades_until_recalibration": to_next_recalibration,
@@ -1377,6 +1622,8 @@ def get_learning_stats() -> dict:
         "genuine_forward_trades": total_trades,
         "legacy_incomplete_trades": incomplete_count,
         "bounds": [0.75, 1.25] if total_trades < 100 else [0.50, 1.75],
+        "missing_trades_count": missing_trades_count,
+        "last_ingest_error": last_ingest_error,
     }
 
     regime_weights = weights.get("regime_weights") or weights.get("weights_2d") or DEFAULT_REGIME_WEIGHTS_2D
@@ -1389,8 +1636,126 @@ def get_learning_stats() -> dict:
         "session_phase_stats": insights.get("session_phase_stats", {}),
         "expectancy_metrics": insights.get("expectancy_metrics", {}),
         "calibration_drift": _cached_calibration_drift(),
+        "learning_ingest_health": ingest_health_payload,
         "health":    health,
         "storage":   "postgresql" if _is_using_postgres() else "sqlite",
+    }
+
+
+def _get_cached_insights() -> dict:
+    now_mono = time.monotonic()
+    with _INSIGHTS_CACHE_LOCK:
+        cached = _INSIGHTS_CACHE.get("data")
+        age = now_mono - float(_INSIGHTS_CACHE.get("fetched_at", 0.0) or 0.0)
+        if isinstance(cached, dict) and age < _INSIGHTS_CACHE_TTL_SEC:
+            return cached
+    try:
+        data = FeedbackAnalyser().run(lookback=500)
+    except Exception:
+        data = _empty_insights()
+    with _INSIGHTS_CACHE_LOCK:
+        _INSIGHTS_CACHE["data"] = data
+        _INSIGHTS_CACHE["fetched_at"] = time.monotonic()
+    return data
+
+
+def get_learning_policy_adjustments(
+    strategy: str,
+    regime: str = "UNKNOWN",
+    *,
+    direction: str = "",
+    insights: Optional[dict] = None,
+    journal: Any = None,
+) -> dict[str, Any]:
+    """
+    Combine learned FeedbackAnalyser expectancy, TradeJournal adaptive thresholds,
+    and MFE/MAE excursion diagnostics into an actionable signal-generation policy.
+
+    - Negative EV proven (`expectancy < -0.15` at `n >= 10`) triggers graceful
+      score/confidence penalties (and `suppress=True` on severe negative EV).
+    - `TradeJournal.get_adaptive_thresholds()` provides per-(regime, direction)
+      quality threshold deltas.
+    - `TradeJournal.get_mfe_mae_diagnostics()` maps `TIGHTEN_TP` -> `tp_scale=0.85`
+      and `EXPAND_TP` -> `tp_scale=1.15`.
+    """
+    norm_strategy = _normalise_signal_type(strategy)
+    norm_regime = str(regime or "UNKNOWN").upper().strip() or "UNKNOWN"
+    norm_dir = str(direction or "").upper().strip()
+
+    ins = insights if isinstance(insights, dict) else _get_cached_insights()
+    cell_stats = (ins.get("regime_matrix_stats") or {}).get(norm_regime, {}).get(norm_strategy, {})
+    strat_stats = (ins.get("signal_type_stats") or {}).get(norm_strategy, {})
+
+    cell_trades = int(cell_stats.get("trades", 0) or 0)
+    cell_ev = float(cell_stats.get("expectancy", 0.0) or 0.0)
+    if cell_trades < 10 and int(strat_stats.get("trades", 0) or 0) >= 10:
+        eval_trades = int(strat_stats.get("trades", 0) or 0)
+        eval_ev = float(strat_stats.get("expectancy", 0.0) or 0.0)
+        eval_wr = float(strat_stats.get("win_rate", 50.0) or 50.0)
+    else:
+        eval_trades = cell_trades
+        eval_ev = cell_ev
+        eval_wr = float(cell_stats.get("win_rate", 50.0) or 50.0)
+
+    negative_ev_proven = (eval_trades >= 10 and eval_ev < -0.15)
+    suppress = (eval_trades >= 15 and eval_ev < -0.35)
+
+    score_multiplier = 1.0
+    score_penalty = 0.0
+    confidence_penalty = 0.0
+    ev_threshold_delta = 0
+    if negative_ev_proven:
+        score_multiplier = 0.80 if not suppress else 0.65
+        score_penalty = -8.0 if not suppress else -14.0
+        confidence_penalty = 8.0 if not suppress else 15.0
+        ev_threshold_delta = 5 if not suppress else 10
+
+    adaptive_map: dict[str, int] = {}
+    mfe_mae: dict[str, Any] = {}
+    try:
+        if journal is None:
+            from agents.analytics.trade_journal import get_journal
+            journal = get_journal()
+        if journal is not None:
+            adaptive_map = journal.get_adaptive_thresholds() or {}
+            mfe_mae = journal.get_mfe_mae_diagnostics() or {}
+    except Exception as exc:
+        log.debug("Learning policy journal lookup skipped: %s", exc)
+
+    adaptive_delta = 0
+    if norm_dir in ("LONG", "SHORT"):
+        adaptive_delta = int(adaptive_map.get(f"{norm_regime}_{norm_dir}", 0) or 0)
+    else:
+        cand_deltas = [
+            int(adaptive_map.get(f"{norm_regime}_LONG", 0) or 0),
+            int(adaptive_map.get(f"{norm_regime}_SHORT", 0) or 0),
+        ]
+        # Prefer tightening if either side demands tightening, else best loosening
+        adaptive_delta = max(cand_deltas) if any(d > 0 for d in cand_deltas) else min(cand_deltas)
+
+    tp_advice = str(mfe_mae.get("tp_tuning_advice") or "INSUFFICIENT_DATA")
+    sl_advice = str(mfe_mae.get("sl_buffer_advice") or "INSUFFICIENT_DATA")
+    tp_scale = 0.85 if tp_advice == "TIGHTEN_TP" else (1.15 if tp_advice == "EXPAND_TP" else 1.0)
+    sl_scale = 0.90 if sl_advice == "TIGHTEN_SL" else 1.0
+
+    return {
+        "strategy": norm_strategy,
+        "regime": norm_regime,
+        "quality_threshold_delta": int(adaptive_delta + ev_threshold_delta),
+        "adaptive_threshold_delta": int(adaptive_delta),
+        "score_multiplier": round(score_multiplier, 3),
+        "score_penalty": round(score_penalty, 2),
+        "confidence_penalty": round(confidence_penalty, 2),
+        "negative_ev_proven": negative_ev_proven,
+        "suppress": suppress,
+        "tp_scale": tp_scale,
+        "sl_scale": sl_scale,
+        "tp_tuning_advice": tp_advice,
+        "sl_buffer_advice": sl_advice,
+        "sample_trades": eval_trades,
+        "sample_expectancy": round(eval_ev, 3),
+        "sample_win_rate": round(eval_wr, 1),
+        "adaptive_thresholds": adaptive_map,
     }
 
 
@@ -1439,19 +1804,45 @@ def get_recent_outcomes(limit: int = 100) -> list[dict]:
 
 def _normalise_signal_type(raw: str) -> str:
     raw = (raw or "").upper().strip()
+    if not raw or raw in ("AUTONOMOUS", "AUTONOMOUS_V1", "UNKNOWN", "COMBINED", "MULTI"):
+        return "COMBINED"
+
     mapping = {
         "RSI": "RSI_BOUNCE", "RSI_BOUNCE": "RSI_BOUNCE",
         "RSI_OVERSOLD": "RSI_BOUNCE", "RSI_OVERBOUGHT": "RSI_BOUNCE",
         "MACD": "MACD_CROSS", "MACD_CROSS": "MACD_CROSS",
         "MACD_HIST": "MACD_CROSS",
-        "BREAKOUT": "BREAKOUT", "BREAK": "BREAKOUT",
-        "EMA": "EMA_CROSS", "EMA_CROSS": "EMA_CROSS",
+        "BREAKOUT": "BREAKOUT", "BREAK": "BREAKOUT", "DONCHIAN": "BREAKOUT",
+        "EMA": "EMA_CROSS", "EMA_CROSS": "EMA_CROSS", "EMA20_CROSS": "EMA_CROSS",
+        "EMA50_CROSS": "EMA_CROSS",
         "DIV": "DIVERGENCE", "DIVERGENCE": "DIVERGENCE",
         "BULLISH_DIV": "DIVERGENCE", "BEARISH_DIV": "DIVERGENCE",
+        "HIDDEN_BULLISH": "DIVERGENCE", "HIDDEN_BEARISH": "DIVERGENCE",
         "VOLUME": "VOLUME_SPIKE", "VOLUME_SPIKE": "VOLUME_SPIKE",
-        "AUTONOMOUS": "COMBINED",
+        "ORB": "ORB", "OPENING_RANGE": "ORB", "OPENING_RANGE_BREAKOUT": "ORB",
+        "VWAP": "VWAP", "VWAP_BOUNCE": "VWAP", "VWAP_RECLAIM": "VWAP",
+        "PULLBACK": "PULLBACK", "MEAN_REVERSION": "PULLBACK",
+        "SUPERTREND": "SUPERTREND",
     }
-    return mapping.get(raw, "COMBINED")
+    if raw in mapping:
+        return mapping[raw]
+
+    for prefix, canonical in (
+        ("RSI", "RSI_BOUNCE"),
+        ("MACD", "MACD_CROSS"),
+        ("BREAK", "BREAKOUT"),
+        ("EMA", "EMA_CROSS"),
+        ("DIV", "DIVERGENCE"),
+        ("VOLUME", "VOLUME_SPIKE"),
+        ("ORB", "ORB"),
+        ("VWAP", "VWAP"),
+        ("PULLBACK", "PULLBACK"),
+        ("SUPERTREND", "SUPERTREND"),
+    ):
+        if raw.startswith(prefix):
+            return canonical
+
+    return "COMBINED"
 
 
 def _calculate_expectancy_metrics(group: list[dict]) -> dict:

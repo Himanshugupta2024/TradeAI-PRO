@@ -243,21 +243,16 @@ def _lifespan_context():
                 svc.logger.debug("Watchlist EOD startup restoration skipped: %s", exc)
 
             try:
-                from agents.analytics.feedback_loop import backfill_closed_paper_trades
-                from db.runtime_state import get_runtime_state
-                from db.connection import SessionLocal
-                from db.models import TradeOutcome
+                from agents.analytics.feedback_loop import backfill_missing_paper_trades
 
                 def _check_and_backfill():
-                    with SessionLocal() as s:
-                        count = s.query(TradeOutcome).count()
-                    if count == 0:
-                        data = get_runtime_state("paper_trading_state:v1")
-                        if data and isinstance(data, dict):
-                            trades = data.get("trades", [])
-                            if trades:
-                                res = backfill_closed_paper_trades(trades)
-                                svc.logger.info("Auto-backfilled paper trade outcomes on startup: %s", res)
+                    res = backfill_missing_paper_trades()
+                    if (
+                        res.get("genuine_forward", 0) > 0
+                        or res.get("legacy_incomplete", 0) > 0
+                        or res.get("missing_trades_count", 0) > 0
+                    ):
+                        svc.logger.info("Auto-backfilled missing paper trade outcomes on startup: %s", res)
                 await asyncio.to_thread(_check_and_backfill)
             except Exception as bf_err:
                 svc.logger.debug("Paper trade outcomes startup backfill skipped: %s", bf_err)

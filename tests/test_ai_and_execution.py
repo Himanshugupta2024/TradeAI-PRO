@@ -235,3 +235,17 @@ class TestPaperTrading:
         assert t2 is not None
         assert t2.target == pytest.approx(115.0)
         os.unlink(path)
+
+
+def test_ensemble_record_prediction_outcome_accepts_symbol(monkeypatch):
+    from agents.ai_engine import ensemble
+
+    persisted = []
+    monkeypatch.setattr(
+        ensemble,
+        "_persist_prediction_outcome",
+        lambda m, p, a, symbol=None: persisted.append((m, p, a, symbol)),
+    )
+    assert ensemble.record_prediction_outcome("xgboost", "UP", "UP", symbol="RELIANCE") is True
+    assert ensemble.record_prediction_outcome("xgboost", "NEUTRAL", "UP", symbol="RELIANCE") is False
+    assert persisted == [("xgboost", "UP", "UP", "RELIANCE")]

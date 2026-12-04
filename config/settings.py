@@ -305,6 +305,11 @@ SIGNAL_REQUIRE_VOLUME_GATE = os.getenv("SIGNAL_REQUIRE_VOLUME_GATE", "true").low
     "true",
     "yes",
 )
+# Intraday (<=15m, e.g. 5m) volume relaxation: allow down to >= 0.75x with a soft score penalty
+# between 0.75x-1.2x, while cleanly blocking dead/illiquid < 0.50x bars. Daily/1h+ rules untouched.
+SIGNAL_INTRADAY_VOLUME_MIN_RATIO = float(os.getenv("SIGNAL_INTRADAY_VOLUME_MIN_RATIO", "0.75"))
+SIGNAL_VOLUME_DEAD_FLOOR_RATIO = float(os.getenv("SIGNAL_VOLUME_DEAD_FLOOR_RATIO", "0.50"))
+SIGNAL_VOLUME_SOFT_PENALTY = float(os.getenv("SIGNAL_VOLUME_SOFT_PENALTY", "4.0"))
 
 # Require multi-timeframe alignment votes for directional signal emission
 MTF_SIGNAL_GATE_ENABLED = os.getenv("MTF_SIGNAL_GATE_ENABLED", "true").lower() in (

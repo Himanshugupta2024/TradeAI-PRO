@@ -93,6 +93,166 @@ def _run_review() -> Optional[dict]:
     return get_autonomous_daemon().check_daily_eod_review()
 
 
+def _fetch_daily_candle_for_date(symbol: str, target_date: str, fetch_ohlcv_fn=None) -> Optional[dict[str, float]]:
+    """Fetch {open, high, low, close} for `symbol` on `target_date` (YYYY-MM-DD)."""
+    try:
+        import pandas as pd
+        if fetch_ohlcv_fn is not None:
+            df = fetch_ohlcv_fn(symbol)
+        else:
+            from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol
+            df = fetch_arbitrary_symbol(symbol, "1mo", "1d")
+        if df is None or df.empty:
+            return None
+
+        work = df.copy()
+        if "timestamp" in work.columns:
+            dates = pd.to_datetime(work["timestamp"], errors="coerce").dt.strftime("%Y-%m-%d")
+        elif isinstance(work.index, pd.DatetimeIndex):
+            dates = work.index.to_series().dt.strftime("%Y-%m-%d")
+        else:
+            return None
+
+        match = work[dates == target_date]
+        if match.empty:
+            return None
+        row = match.iloc[-1]
+        return {
+            "open": float(row["open"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+            "close": float(row["close"]),
+        }
+    except Exception as exc:
+        log.debug("[eod-review] daily candle fetch skipped for %s@%s: %s", symbol, target_date, exc)
+        return None
+
+
+def _resolve_next_day_picks_eod(today_ist: str, fetch_ohlcv_fn=None) -> dict[str, Any]:
+    """Resolve matured Next-Day Picks reports post-close using daily OHLCV."""
+    try:
+        from agents.market_intelligence import next_day_picks as ndp
+    except ImportError as exc:
+        log.debug("[eod-review] next_day_picks unavailable: %s", exc)
+        return {"status": "unavailable", "resolved_reports": 0, "resolved_picks": 0}
+
+    auto_fn = getattr(ndp, "auto_resolve_pending_reports", None)
+    if callable(auto_fn):
+        try:
+            res = auto_fn()
+            return res if isinstance(res, dict) else {"status": "ok", "result": res}
+        except Exception as exc:
+            log.warning("[eod-review] auto_resolve_pending_reports failed: %s", exc)
+            return {"status": "error", "error": str(exc), "resolved_reports": 0}
+
+    resolve_fn = getattr(ndp, "resolve_report_outcomes", None)
+    if not callable(resolve_fn):
+        return {"status": "unavailable", "resolved_reports": 0, "resolved_picks": 0}
+
+    candidate_ids: list[str] = []
+    try:
+        history = ndp.get_next_day_picks_history() or []
+        for entry in history:
+            if isinstance(entry, dict) and entry.get("report_id"):
+                candidate_ids.append(str(entry["report_id"]))
+    except Exception:
+        pass
+
+    try:
+        from db.runtime_state import get_runtime_state
+        latest = get_runtime_state(getattr(ndp, "STATE_KEY_LATEST", "next_day_picks:latest:v1"))
+        if isinstance(latest, dict) and latest.get("report_id"):
+            rid = str(latest["report_id"])
+            if rid not in candidate_ids:
+                candidate_ids.insert(0, rid)
+    except Exception:
+        pass
+
+    resolved_reports = 0
+    resolved_picks = 0
+    for rid in candidate_ids[:10]:
+        try:
+            rep = ndp.get_next_day_pick_by_id(rid)
+            if not isinstance(rep, dict):
+                continue
+            target_dt = str(rep.get("target_session_date") or "")
+            if not target_dt or target_dt > today_ist:
+                continue
+            picks = rep.get("picks") or []
+            pending_syms = [
+                str(p["symbol"])
+                for p in picks
+                if isinstance(p, dict)
+                and p.get("symbol")
+                and str(p.get("outcome_status") or "PENDING").upper() in ("", "PENDING")
+            ]
+            if not pending_syms:
+                continue
+
+            candles: dict[str, dict[str, float]] = {}
+            for sym in pending_syms:
+                c = _fetch_daily_candle_for_date(sym, target_dt, fetch_ohlcv_fn=fetch_ohlcv_fn)
+                if c:
+                    candles[sym] = c
+            if not candles:
+                continue
+
+            out = resolve_fn(rid, candles)
+            if isinstance(out, dict) and out.get("ok"):
+                resolved_reports += 1
+                resolved_picks += int(out.get("resolved_count", 0) or 0)
+        except Exception as exc:
+            log.debug("[eod-review] report resolution skipped for %s: %s", rid, exc)
+
+    return {
+        "status": "ok",
+        "resolved_reports": resolved_reports,
+        "resolved_picks": resolved_picks,
+    }
+
+
+def run_post_close_learning_cycle(
+    now_ist: Optional[datetime] = None,
+    *,
+    fetch_ohlcv_fn=None,
+) -> dict[str, Any]:
+    """
+    Execute the full post-close EOD learning loop:
+      1. TradeOutcome delta backfill + WeightAdapter Bayesian update (daemon review)
+      2. Prediction outcome resolution (`prediction_outcomes:v1` -> `ensemble.record_prediction_outcome`)
+      3. Next-Day Picks outcome resolution (`next_day_picks.resolve_report_outcomes`)
+    """
+    ref_ist = now_ist or datetime.now(_IST)
+    today_ist = ref_ist.date().isoformat()
+
+    review: Optional[dict] = None
+    try:
+        review = _run_review()
+    except Exception as exc:
+        log.warning("[eod-review] daemon review failed: %s", exc)
+
+    pred_res: dict[str, Any] = {"symbols_checked": 0, "resolved_count": 0, "ensemble_updates": 0}
+    try:
+        from agents.ai_engine.prediction_engine import resolve_pending_prediction_outcomes
+        pred_res = resolve_pending_prediction_outcomes(fetch_ohlcv_fn=fetch_ohlcv_fn)
+    except Exception as exc:
+        log.warning("[eod-review] prediction outcome resolution skipped: %s", exc)
+        pred_res = {"status": "error", "error": str(exc)}
+
+    picks_res: dict[str, Any] = {"resolved_reports": 0, "resolved_picks": 0}
+    try:
+        picks_res = _resolve_next_day_picks_eod(today_ist, fetch_ohlcv_fn=fetch_ohlcv_fn)
+    except Exception as exc:
+        log.warning("[eod-review] next-day picks outcome resolution skipped: %s", exc)
+        picks_res = {"status": "error", "error": str(exc)}
+
+    return {
+        "review": review,
+        "prediction_resolution": pred_res,
+        "picks_resolution": picks_res,
+    }
+
+
 async def run_review_scheduler_loop() -> None:
     """Check the review window every few minutes for the life of the process."""
     await asyncio.sleep(45)  # let startup hydration settle
@@ -108,7 +268,11 @@ async def run_review_scheduler_loop() -> None:
             should_run, reason = should_run_review(now_ist, state.get("last_review_date"), allow_catchup=is_evening)
 
             if should_run:
-                review: Any = await asyncio.to_thread(_run_review)
+                cycle_res: dict[str, Any] = await asyncio.to_thread(run_post_close_learning_cycle, now_ist)
+                review = cycle_res.get("review")
+                pred_res = cycle_res.get("prediction_resolution")
+                picks_res = cycle_res.get("picks_resolution")
+
                 if isinstance(review, dict) and review:
                     state.update(
                         {
@@ -120,17 +284,23 @@ async def run_review_scheduler_loop() -> None:
                                 "pnl_pct": review.get("today_total_pnl_pct"),
                                 "best_signal_type": review.get("best_signal_type"),
                             },
+                            "prediction_resolution": pred_res,
+                            "picks_resolution": picks_res,
                         }
                     )
                     await asyncio.to_thread(_write_state, state)
                     log.info(
-                        "[eod-review] self-learning review completed: trades=%s win_rate=%s",
+                        "[eod-review] self-learning review completed: trades=%s win_rate=%s pred_resolved=%s picks_resolved=%s",
                         review.get("today_trade_count"),
                         review.get("today_win_rate"),
+                        (pred_res or {}).get("resolved_count"),
+                        (picks_res or {}).get("resolved_picks"),
                     )
                 else:
                     state["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
                     state["last_attempt_reason"] = "no_review_returned"
+                    state["prediction_resolution"] = pred_res
+                    state["picks_resolution"] = picks_res
                     await asyncio.to_thread(_write_state, state)
             # Outside the window there is nothing to persist: a write every tick
             # would just churn the runtime_state table.

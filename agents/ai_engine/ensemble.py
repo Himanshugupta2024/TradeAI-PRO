@@ -382,23 +382,34 @@ def _warm_start_tracker() -> None:
 _warm_start_tracker()
 
 
-def record_prediction_outcome(model_name: str, predicted_direction: str, actual_direction: str):
+def record_prediction_outcome(
+    model_name: str,
+    predicted_direction: str,
+    actual_direction: str,
+    symbol: str | None = None,
+) -> bool:
     """
     Record a prediction outcome for dynamic weight adjustment.
 
     Call this after each bar closes with the actual price direction.
 
     Args:
-        model_name:          "statistical" | "xgboost" | "lightgbm" | "lstm"
+        model_name:          "statistical" | "xgboost" | "lightgbm" | "lstm" | "logistic"
         predicted_direction: "UP" | "DOWN" | "NEUTRAL"
         actual_direction:    "UP" | "DOWN"
+        symbol:              Optional ticker symbol for DB auditability
     """
-    if predicted_direction == "NEUTRAL":
-        return  # Don't penalise neutral predictions
-    predicted_up = predicted_direction == "UP"
-    actual_up    = actual_direction    == "UP"
+    pred = str(predicted_direction or "").upper().strip()
+    act = str(actual_direction or "").upper().strip()
+    if pred not in ("UP", "DOWN") or act not in ("UP", "DOWN"):
+        return False  # Don't penalise neutral or invalid predictions
+    if model_name not in _tracker._history:
+        return False
+    predicted_up = pred == "UP"
+    actual_up = act == "UP"
     _tracker.record(model_name, predicted_up, actual_up)
-    _persist_prediction_outcome(model_name, predicted_direction, actual_direction)
+    _persist_prediction_outcome(model_name, pred, act, symbol=symbol)
+    return True
 
 
 def get_dynamic_weight_state() -> dict:

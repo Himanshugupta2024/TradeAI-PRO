@@ -823,6 +823,10 @@ async def get_learning_stats_endpoint():
                 "expectancy": 0.0,
                 "weighted_expectancy": 0.0,
             },
+            "learning_ingest_health": {
+                "last_error": str(exc),
+                "missing_trades_count": 0,
+            },
             "error": str(exc),
         }
 
