@@ -261,29 +261,29 @@ function isPrivateStatePath(pathname) {
 }
 
 export function isPathCacheable(pathname) {
-  const cleanPath = String(pathname || "").split("?")[0];
-  if (isHealthOrReadinessPath(cleanPath)) return false;
-  if (isPrivateStatePath(cleanPath)) return false;
-  if (PUBLIC_CACHEABLE_PATHS.has(cleanPath)) return true;
+  pathname = String(pathname || "").split("?")[0];
+  if (isHealthOrReadinessPath(pathname)) return false;
+  if (isPrivateStatePath(pathname)) return false;
+  if (PUBLIC_CACHEABLE_PATHS.has(pathname)) return true;
   if (
-    cleanPath.startsWith("/api/market/") ||
-    cleanPath.startsWith("/api/backtest/") ||
-    cleanPath.startsWith("/api/news/") ||
-    cleanPath.startsWith("/api/search/") ||
-    cleanPath.startsWith("/api/swing/symbol/") ||
-    cleanPath.startsWith("/api/swing/history/") ||
-    cleanPath.startsWith("/api/forex/ohlcv/") ||
-    cleanPath.startsWith("/api/forex/signal/") ||
-    cleanPath.startsWith("/api/watchlist/quotes") ||
-    cleanPath.startsWith("/api/prediction/") ||
-    cleanPath.startsWith("/api/index-mover/") ||
-    cleanPath.startsWith("/api/edge/score/") ||
-    cleanPath.startsWith("/api/edge/research/") ||
-    cleanPath.startsWith("/api/fno/symbol/") ||
-    cleanPath.startsWith("/api/regime/") ||
-    cleanPath.startsWith("/api/intraday/symbol/") ||
-    cleanPath.startsWith("/api/research/next-day-picks/") ||
-    cleanPath.startsWith("/api/context/")
+    pathname.startsWith("/api/market/") ||
+    pathname.startsWith("/api/backtest/") ||
+    pathname.startsWith("/api/news/") ||
+    pathname.startsWith("/api/search/") ||
+    pathname.startsWith("/api/swing/symbol/") ||
+    pathname.startsWith("/api/swing/history/") ||
+    pathname.startsWith("/api/forex/ohlcv/") ||
+    pathname.startsWith("/api/forex/signal/") ||
+    pathname.startsWith("/api/watchlist/quotes") ||
+    pathname.startsWith("/api/prediction/") ||
+    pathname.startsWith("/api/index-mover/") ||
+    pathname.startsWith("/api/edge/score/") ||
+    pathname.startsWith("/api/edge/research/") ||
+    pathname.startsWith("/api/fno/symbol/") ||
+    pathname.startsWith("/api/regime/") ||
+    pathname.startsWith("/api/intraday/symbol/") ||
+    pathname.startsWith("/api/research/next-day-picks/") ||
+    pathname.startsWith("/api/context/")
   ) {
     return true;
   }

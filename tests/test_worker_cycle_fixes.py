@@ -432,14 +432,22 @@ def test_cooldown_wall_clock_and_prior_day_expiry_plus_ingest_error_logging(tmp_
     assert "TECHM" not in eng._cooldowns
 
     # 3. _close_trade logs WARNING and persists learning_ingest_health:v1 on outcome logger failure
+    import agents.execution.paper_trading as pt_mod
+
     class _BrokenLogger:
         def log_closed_trade(self, **_kwargs):
             raise RuntimeError("pg insert timeout")
 
+    warned_msgs: list[str] = []
+    orig_warning = pt_mod.log.warning
+    monkeypatch.setattr(
+        pt_mod.log,
+        "warning",
+        lambda msg, *a, **kw: (warned_msgs.append(msg % a if a else str(msg)), orig_warning(msg, *a, **kw)),
+    )
     monkeypatch.setattr("agents.execution.paper_trading._get_outcome_logger", lambda: _BrokenLogger())
-    with caplog.at_level(logging.WARNING):
-        eng.close_manual(t.id, exit_price=1020.0)
-    assert "Feedback logger failed" in caplog.text
+    eng.close_manual(t.id, exit_price=1020.0)
+    assert any("Feedback logger failed" in m for m in warned_msgs)
     assert eng._last_outcome_ingest_error == "pg insert timeout"
     assert rs_store["learning_ingest_health:v1"]["status"] == "ERROR"
     assert rs_store["learning_ingest_health:v1"]["last_error"] == "pg insert timeout"

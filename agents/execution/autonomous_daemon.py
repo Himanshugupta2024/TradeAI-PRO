@@ -516,7 +516,10 @@ class AutonomousExecutionDaemon:
             try:
                 from agents.analytics.feedback_loop import get_learning_policy_adjustments
 
-                policy_adj = get_learning_policy_adjustments(strategy_name, cand_regime) or {}
+                try:
+                    policy_adj = get_learning_policy_adjustments(strategy_name, cand_regime, direction=norm_dir) or {}
+                except TypeError:
+                    policy_adj = get_learning_policy_adjustments(strategy_name, cand_regime) or {}
             except (ImportError, Exception):
                 policy_adj = {}
 
@@ -537,11 +540,20 @@ class AutonomousExecutionDaemon:
             # Regime-conditional thresholds (+ optional learning policy penalty)
             eff_min_qs, eff_min_conf = self._get_regime_thresholds(cand_regime)
             try:
-                pol_penalty = float((policy_adj or {}).get("penalty") or 0.0)
+                raw_pen = (policy_adj or {}).get("penalty")
+                if raw_pen is None:
+                    raw_pen = (policy_adj or {}).get("quality_threshold_delta")
+                pol_penalty = float(raw_pen or 0.0)
             except (TypeError, ValueError):
                 pol_penalty = 0.0
             if pol_penalty > 0.0:
                 eff_min_qs += pol_penalty
+            try:
+                conf_pen = float((policy_adj or {}).get("confidence_penalty") or 0.0)
+            except (TypeError, ValueError):
+                conf_pen = 0.0
+            if conf_pen > 0.0:
+                eff_min_conf += conf_pen
 
             try:
                 pol_tp_scale = (policy_adj or {}).get("tp_scale")

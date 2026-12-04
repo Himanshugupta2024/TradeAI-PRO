@@ -1738,11 +1738,22 @@ def get_learning_policy_adjustments(
     tp_scale = 0.85 if tp_advice == "TIGHTEN_TP" else (1.15 if tp_advice == "EXPAND_TP" else 1.0)
     sl_scale = 0.90 if sl_advice == "TIGHTEN_SL" else 1.0
 
+    total_q_delta = int(adaptive_delta + ev_threshold_delta)
+    policy_reason = ""
+    if suppress:
+        policy_reason = f"NEGATIVE_EV_SUPPRESSED ({norm_strategy}/{norm_regime} EV={eval_ev:+.2f}R n={eval_trades})"
+    elif negative_ev_proven:
+        policy_reason = f"NEGATIVE_EV_TIGHTENED ({norm_strategy}/{norm_regime} EV={eval_ev:+.2f}R n={eval_trades})"
+    elif total_q_delta > 0:
+        policy_reason = f"ADAPTIVE_THRESHOLD_TIGHTENED (+{total_q_delta} for {norm_regime})"
+
     return {
         "strategy": norm_strategy,
         "regime": norm_regime,
-        "quality_threshold_delta": int(adaptive_delta + ev_threshold_delta),
+        "quality_threshold_delta": total_q_delta,
         "adaptive_threshold_delta": int(adaptive_delta),
+        "penalty": float(max(0, total_q_delta)),
+        "reason": policy_reason,
         "score_multiplier": round(score_multiplier, 3),
         "score_penalty": round(score_penalty, 2),
         "confidence_penalty": round(confidence_penalty, 2),

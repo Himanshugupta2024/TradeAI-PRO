@@ -1392,7 +1392,11 @@ def generate_signals(
     pivot_s1 = result["pivot_s1"] if "pivot_s1" in result.columns else pd.Series(np.nan, index=result.index)
 
     safe_sl = sl_distance.replace(0, np.nan)
-    rsi_col = result.get("RSI_14", pd.Series(50.0, index=result.index))
+    rsi_col = (
+        result["RSI_14"].fillna(50.0)
+        if "RSI_14" in result.columns
+        else pd.Series(50.0, index=result.index)
+    )
 
     # Dynamic momentum expansion in terms of risk (scaled by MFE/MAE TP policy)
     tp_scale = float(_base_policy.get("tp_scale", 1.0) or 1.0)
@@ -1443,9 +1447,9 @@ def generate_signals(
     rr_long = (target_long - close_px) / safe_sl
     rr_short = (close_px - target_short) / safe_sl
 
-    # Enforce minimum geometry gate (rr < 1.1 = skip geometry)
-    long_bad_rr = (result["signal"] == "LONG") & (rr_long < 1.1)
-    short_bad_rr = (result["signal"] == "SHORT") & (rr_short < 1.1)
+    # Enforce minimum geometry gate (rr < 1.1 or NaN SL/target = skip geometry)
+    long_bad_rr = (result["signal"] == "LONG") & (~(rr_long >= 1.1))
+    short_bad_rr = (result["signal"] == "SHORT") & (~(rr_short >= 1.1))
     bad_rr = long_bad_rr | short_bad_rr
     if bad_rr.any():
         result.loc[bad_rr, "quality_hard_gate"] = "GEOMETRY_RR_BELOW_1_1"
