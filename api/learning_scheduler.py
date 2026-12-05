@@ -246,10 +246,21 @@ def run_post_close_learning_cycle(
         log.warning("[eod-review] next-day picks outcome resolution skipped: %s", exc)
         picks_res = {"status": "error", "error": str(exc)}
 
+    selector_res: dict[str, Any] = {"evaluated": 0, "resolved": 0}
+    try:
+        from agents.selector.outcome_tracker import resolve_open_selection_outcomes
+
+        if fetch_ohlcv_fn is None:
+            selector_res = resolve_open_selection_outcomes()
+    except Exception as exc:
+        log.warning("[eod-review] dynamic selector outcome resolution skipped: %s", exc)
+        selector_res = {"status": "error", "error": str(exc)}
+
     return {
         "review": review,
         "prediction_resolution": pred_res,
         "picks_resolution": picks_res,
+        "selector_resolution": selector_res,
     }
 
 

@@ -39,12 +39,16 @@ class RankedSelection:
     score_breakdown: dict[str, dict[str, float]] = field(default_factory=dict)
     indicators_snapshot: dict[str, Any] = field(default_factory=dict)
     agreeing_strategies: list[str] = field(default_factory=list)
+    horizon: str = "INTRADAY"
+    holding_window: str = "Intraday (Same-Day)"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "rank": self.rank,
             "symbol": self.symbol,
             "sector": self.sector,
+            "horizon": self.horizon,
+            "holding_window": self.holding_window,
             "opportunity_score": round(self.opportunity_score, 1),
             "direction": self.direction,
             "strategy_name": self.strategy_name,
@@ -135,53 +139,56 @@ def _score_sector_strength(sector_mom: float, direction: str) -> float:
     return min(100.0, 85.0 + (aligned - 1.5) * 10.0)
 
 
-def rank_and_select_final(
+def _rank_horizon_candidates(
     stage_b_candidates: list[StageBCandidate],
     *,
-    weights: dict[str, float] | None = None,
-    min_score: float | None = None,
-    min_rr: float | None = None,
-    max_selections: int | None = None,
-    max_per_sector: int | None = None,
-    nifty_trend: str = "NEUTRAL",
-    phase: str = "ACTIVE_INTRADAY",
-    universe_stats: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """
-    Score Stage B candidates, apply quality/sector diversification gates, and return 0–5 picks.
-    Returns status='NO_TRADE' when zero setups clear minimum thresholds.
-    """
-    w = _normalized_weights(weights)
-    score_floor = float(getattr(settings, "SELECTOR_MIN_SCORE", 60.0) if min_score is None else min_score)
-    rr_floor = float(getattr(settings, "SELECTOR_MIN_RR", 1.5) if min_rr is None else min_rr)
-    top_cap = int(getattr(settings, "SELECTOR_STAGE_C_MAX", 5) if max_selections is None else max_selections)
-    sec_cap = max(1, int(getattr(settings, "SELECTOR_MAX_PER_SECTOR", 1) if max_per_sector is None else max_per_sector))
-
+    horizon: str,
+    w: dict[str, float],
+    score_floor: float,
+    rr_floor: float,
+    top_cap: int,
+    sec_cap: int,
+    nifty_trend: str,
+) -> tuple[list[RankedSelection], dict[str, int], list[dict[str, Any]]]:
+    """Score Stage B candidates for a specific trading horizon ('INTRADAY' or 'SWING')."""
+    is_swing = horizon.upper() == "SWING"
     scored_pool: list[tuple[float, RankedSelection]] = []
     rejected: list[dict[str, Any]] = []
 
     for cand in stage_b_candidates:
-        if cand.direction not in ("LONG", "SHORT"):
-            rejected.append({"symbol": cand.symbol, "reason": "NO_DIRECTIONAL_EDGE"})
+        direction = cand.swing_direction if is_swing else cand.direction
+        geom_ok = cand.swing_geometry_valid if is_swing else cand.geometry_valid
+        rr_val = cand.swing_risk_reward if is_swing else cand.risk_reward
+        strat_name = cand.swing_strategy if is_swing else cand.strategy_name
+        entry_ref = cand.swing_entry_ref if is_swing else cand.entry_ref
+        stop_loss = cand.swing_stop_loss if is_swing else cand.stop_loss
+        target = cand.swing_target if is_swing else cand.target
+        t_score = cand.swing_trend_score if is_swing else cand.trend_score
+        m_score = cand.swing_momentum_score if is_swing else cand.momentum_score
+        b_score = cand.swing_breakout_score if is_swing else cand.breakout_score
+        notes_src = cand.swing_notes if is_swing else cand.technical_notes
+
+        if direction not in ("LONG", "SHORT"):
+            rejected.append({"symbol": cand.symbol, "horizon": horizon, "reason": "NO_DIRECTIONAL_EDGE"})
             continue
-        if not cand.geometry_valid or cand.risk_reward < rr_floor:
-            rejected.append({"symbol": cand.symbol, "reason": f"RR_{cand.risk_reward:.2f}_BELOW_{rr_floor:.2f}"})
+        if not geom_ok or rr_val < rr_floor:
+            rejected.append({"symbol": cand.symbol, "horizon": horizon, "reason": f"RR_{rr_val:.2f}_BELOW_{rr_floor:.2f}"})
             continue
         if cand.stage_a.freshness.freshness_status == "STALE":
-            rejected.append({"symbol": cand.symbol, "reason": "STALE_QUOTE"})
+            rejected.append({"symbol": cand.symbol, "horizon": horizon, "reason": "STALE_QUOTE"})
             continue
 
         a_metrics = cand.stage_a.raw_metrics
         factor_scores = {
-            "trend_strength": cand.trend_score,
-            "momentum": cand.momentum_score,
+            "trend_strength": t_score,
+            "momentum": m_score,
             "relative_volume": _score_rvol(cand.stage_a.rvol),
-            "relative_strength": _score_rs(cand.stage_a.rs_vs_nifty, cand.direction),
-            "breakout_confirmation": cand.breakout_score,
+            "relative_strength": _score_rs(cand.stage_a.rs_vs_nifty, direction),
+            "breakout_confirmation": b_score,
             "liquidity": float(a_metrics.get("liq_pct", 50.0)),
-            "risk_reward": _score_rr(cand.risk_reward),
+            "risk_reward": _score_rr(rr_val),
             "volatility_suitability": float(a_metrics.get("vol_suit", 60.0)),
-            "sector_strength": _score_sector_strength(cand.stage_a.sector_momentum, cand.direction),
+            "sector_strength": _score_sector_strength(cand.stage_a.sector_momentum, direction),
         }
 
         breakdown: dict[str, dict[str, float]] = {}
@@ -196,21 +203,20 @@ def rank_and_select_final(
                 "weighted": contrib,
             }
 
-        # Macro NIFTY penalty if trading against clear benchmark trend
-        if (cand.direction == "LONG" and nifty_trend == "BEARISH") or (
-            cand.direction == "SHORT" and nifty_trend == "BULLISH"
+        if (direction == "LONG" and nifty_trend == "BEARISH") or (
+            direction == "SHORT" and nifty_trend == "BULLISH"
         ):
             total_score = max(0.0, total_score - 8.0)
 
         total_score = round(min(100.0, max(0.0, total_score)), 1)
         if total_score < score_floor:
-            rejected.append({"symbol": cand.symbol, "reason": f"SCORE_{total_score:.1f}_BELOW_{score_floor:.1f}"})
+            rejected.append({"symbol": cand.symbol, "horizon": horizon, "reason": f"SCORE_{total_score:.1f}_BELOW_{score_floor:.1f}"})
             continue
 
         expl_parts = [
             f"RVOL {cand.stage_a.rvol:.1f}x",
             f"RS {cand.stage_a.rs_vs_nifty:+.1f}%",
-            *cand.technical_notes[:3],
+            *notes_src[:3],
             f"{cand.sector} {cand.stage_a.sector_momentum:+.1f}%",
         ]
         explanation = " • ".join(p for p in expl_parts if p)
@@ -220,14 +226,14 @@ def rank_and_select_final(
             symbol=cand.symbol,
             sector=cand.sector,
             opportunity_score=total_score,
-            direction=cand.direction,
-            strategy_name=cand.strategy_name,
+            direction=direction,
+            strategy_name=strat_name,
             ltp=cand.stage_a.ltp,
             relative_volume=cand.stage_a.rvol,
-            entry_ref=cand.entry_ref,
-            stop_loss=cand.stop_loss,
-            target=cand.target,
-            risk_reward=cand.risk_reward,
+            entry_ref=entry_ref,
+            stop_loss=stop_loss,
+            target=target,
+            risk_reward=rr_val,
             selection_explanation=explanation,
             exchange_timestamp=cand.stage_a.freshness.exchange_timestamp,
             backend_received_at=cand.stage_a.freshness.backend_received_at,
@@ -251,13 +257,14 @@ def rank_and_select_final(
                 "resistance": cand.resistance_level,
                 "stage_a_score": cand.stage_a.stage_a_score,
             },
-            agreeing_strategies=cand.agreeing_strategies,
+            agreeing_strategies=[] if is_swing else cand.agreeing_strategies,
+            horizon="SWING" if is_swing else "INTRADAY",
+            holding_window="3–8 Days (Swing)" if is_swing else "Intraday (Same-Day)",
         )
         scored_pool.append((total_score, sel))
 
     scored_pool.sort(key=lambda item: item[0], reverse=True)
 
-    # Anti-concentration sector diversification pass
     selected: list[RankedSelection] = []
     sector_counts: dict[str, int] = {}
     for _, item in scored_pool:
@@ -267,6 +274,7 @@ def rank_and_select_final(
         if cur_sec_cnt >= sec_cap:
             rejected.append({
                 "symbol": item.symbol,
+                "horizon": horizon,
                 "reason": f"SECTOR_CAP_REACHED({item.sector}:{cur_sec_cnt}/{sec_cap})",
             })
             continue
@@ -274,16 +282,77 @@ def rank_and_select_final(
         item.rank = len(selected) + 1
         selected.append(item)
 
-    status = "ACTIVE" if selected else "NO_TRADE"
-    if selected and phase == "PRE_MARKET":
+    return selected, sector_counts, rejected
+
+
+def rank_and_select_final(
+    stage_b_candidates: list[StageBCandidate],
+    *,
+    weights: dict[str, float] | None = None,
+    min_score: float | None = None,
+    min_rr: float | None = None,
+    max_selections: int | None = None,
+    max_per_sector: int | None = None,
+    nifty_trend: str = "NEUTRAL",
+    phase: str = "ACTIVE_INTRADAY",
+    universe_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Score Stage B candidates separately for INTRADAY and SWING horizons,
+    apply quality/sector diversification gates, and return 0–5 picks per horizon.
+    Returns status='NO_TRADE' when zero setups clear minimum thresholds.
+    """
+    w = _normalized_weights(weights)
+    score_floor = float(getattr(settings, "SELECTOR_MIN_SCORE", 60.0) if min_score is None else min_score)
+    rr_floor = float(getattr(settings, "SELECTOR_MIN_RR", 1.5) if min_rr is None else min_rr)
+    top_cap = int(getattr(settings, "SELECTOR_STAGE_C_MAX", 5) if max_selections is None else max_selections)
+    sec_cap = max(1, int(getattr(settings, "SELECTOR_MAX_PER_SECTOR", 1) if max_per_sector is None else max_per_sector))
+
+    intraday_sel, intraday_sec, intraday_rej = _rank_horizon_candidates(
+        stage_b_candidates,
+        horizon="INTRADAY",
+        w=w,
+        score_floor=score_floor,
+        rr_floor=rr_floor,
+        top_cap=top_cap,
+        sec_cap=sec_cap,
+        nifty_trend=nifty_trend,
+    )
+    swing_sel, swing_sec, swing_rej = _rank_horizon_candidates(
+        stage_b_candidates,
+        horizon="SWING",
+        w=w,
+        score_floor=score_floor,
+        rr_floor=rr_floor,
+        top_cap=top_cap,
+        sec_cap=sec_cap,
+        nifty_trend=nifty_trend,
+    )
+
+    intraday_dicts = [s.to_dict() for s in intraday_sel]
+    swing_dicts = [s.to_dict() for s in swing_sel]
+
+    status = "ACTIVE" if intraday_dicts else "NO_TRADE"
+    if intraday_dicts and phase == "PRE_MARKET":
         status = "PRE_MARKET_WATCHLIST"
+
+    swing_status = "ACTIVE" if swing_dicts else "NO_TRADE"
+    if swing_dicts and phase == "PRE_MARKET":
+        swing_status = "PRE_MARKET_WATCHLIST"
 
     return {
         "status": status,
         "phase": phase,
-        "no_trade_reason": None if selected else "NO_QUALIFYING_OPPORTUNITIES",
-        "top_selections": [s.to_dict() for s in selected],
-        "sector_counts": sector_counts,
-        "rejected": rejected[:25],
+        "no_trade_reason": None if intraday_dicts else "NO_QUALIFYING_OPPORTUNITIES",
+        "top_selections": intraday_dicts,
+        "intraday_rankings": intraday_dicts,
+        "intraday_status": status,
+        "intraday_no_trade_reason": None if intraday_dicts else "NO_QUALIFYING_INTRADAY_OPPORTUNITIES",
+        "swing_rankings": swing_dicts,
+        "swing_status": swing_status,
+        "swing_no_trade_reason": None if swing_dicts else "NO_QUALIFYING_SWING_OPPORTUNITIES",
+        "sector_counts": intraday_sec,
+        "swing_sector_counts": swing_sec,
+        "rejected": (intraday_rej + swing_rej)[:30],
         "universe_stats": universe_stats or {},
     }

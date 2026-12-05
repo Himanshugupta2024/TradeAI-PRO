@@ -519,14 +519,14 @@ def run_scan(
     try:
         import asyncio as _asyncio
         from agents.selector.baseline_store import build_daily_baselines_async
-        from agents.selector.outcome_tracker import evaluate_selection_outcomes
+        from agents.selector.outcome_tracker import resolve_open_selection_outcomes_async
         from agents.selector.universe import resolve_dynamic_nse_universe
 
         dyn_syms, dyn_sectors = resolve_dynamic_nse_universe(source=universe if universe.startswith("nifty") else "nifty500", force_refresh=True)
         if dyn_syms:
             _asyncio.run(build_daily_baselines_async(dyn_syms, sector_map=dyn_sectors, force_refresh=False))
-        sel_eval = evaluate_selection_outcomes()
-        logger.info("   Selector eval    : %s tracked, win_rate=%.1f%%", sel_eval.get("total_tracked", 0), sel_eval.get("win_rate_pct", 0.0))
+        sel_eval = _asyncio.run(resolve_open_selection_outcomes_async())
+        logger.info("   Selector eval    : %s tracked, resolved=%s, win_rate=%.1f%%", sel_eval.get("total_tracked", 0), sel_eval.get("resolved", 0), sel_eval.get("win_rate_pct", 0.0))
     except Exception as sel_exc:
         logger.debug("   Selector nightly sync skipped (non-fatal): %s", sel_exc)
 

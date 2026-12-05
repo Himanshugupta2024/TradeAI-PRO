@@ -4427,17 +4427,73 @@ function _formatSelectorTs(isoStr) {
     }
 }
 
+window._dynSelActiveTab = window._dynSelActiveTab || 'intraday';
+window._dynSelLastPayload = window._dynSelLastPayload || null;
+window._dynSelWalkforwardPayload = window._dynSelWalkforwardPayload || null;
+
+function setDynamicSelectorTab(tabName) {
+    window._dynSelActiveTab = (tabName === 'swing' || tabName === 'walkforward') ? tabName : 'intraday';
+    const tabs = [
+        ['dynSelTabIntraday', 'intraday'],
+        ['dynSelTabSwing', 'swing'],
+        ['dynSelTabOutcomes', 'walkforward'],
+    ];
+    tabs.forEach(([id, key]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        const active = window._dynSelActiveTab === key;
+        btn.style.background = active ? 'var(--accent-brand-soft)' : 'transparent';
+        btn.style.color = active ? 'var(--accent-brand)' : 'var(--text-2)';
+        btn.style.borderColor = active ? 'var(--border-strong)' : 'var(--border-subtle)';
+        btn.style.fontWeight = active ? '700' : '600';
+    });
+    if (window._dynSelLastPayload) {
+        _renderDynamicSelector(window._dynSelLastPayload);
+    } else if (window._dynSelActiveTab === 'walkforward' && window._dynSelWalkforwardPayload) {
+        _renderDynamicSelector({ status: 'STANDBY', top_selections: [] });
+    }
+}
+
 async function fetchDynamicSelectorTelemetry() {
     try {
-        const res = await fetchWithTimeout(`${API}/api/selector/daily`, {}, 15000);
-        if (res && res.ok) {
-            const payload = await parseJsonResponse(res);
+        const [dailyRes, wfRes] = await Promise.all([
+            fetchWithTimeout(`${API}/api/selector/daily`, {}, 15000),
+            fetchWithTimeout(`${API}/api/selector/walkforward`, {}, 15000).catch(() => null),
+        ]);
+        if (wfRes && wfRes.ok) {
+            const wfPayload = await parseJsonResponse(wfRes);
+            if (wfPayload && typeof wfPayload === 'object') {
+                window._dynSelWalkforwardPayload = wfPayload;
+                _updateDynamicWalkforwardBadge(wfPayload);
+            }
+        }
+        if (dailyRes && dailyRes.ok) {
+            const payload = await parseJsonResponse(dailyRes);
             if (payload && typeof payload === 'object') {
                 _renderDynamicSelector(payload);
             }
         }
     } catch (e) {
         console.debug('Dynamic selector fetch skipped:', e);
+    }
+}
+
+function _updateDynamicWalkforwardBadge(wf) {
+    const wfMeta = document.getElementById('dynSelWalkforwardMeta');
+    if (!wfMeta || !wf || typeof wf !== 'object') return;
+    const total = Number(wf.total_tracked || 0);
+    const resolved = Number(wf.resolved_count || 0);
+    const wr = Number(wf.win_rate_pct || 0);
+    const avgRet = Number(wf.avg_return_pct || 0);
+    if (total === 0) {
+        wfMeta.textContent = 'Tracked Outcomes: 0 logged yet';
+        return;
+    }
+    if (resolved > 0) {
+        const sign = avgRet >= 0 ? '+' : '';
+        wfMeta.textContent = `Tracked: ${resolved}/${total} resolved · ${wr.toFixed(1)}% WR · Avg ${sign}${avgRet.toFixed(2)}%`;
+    } else {
+        wfMeta.textContent = `Tracked: ${total} open selection(s) awaiting post-close evaluation`;
     }
 }
 
@@ -4451,22 +4507,48 @@ function _renderDynamicSelector(data) {
         fetchDynamicSelectorTelemetry();
         return;
     }
+    window._dynSelLastPayload = data;
+    if (!window._dynSelWalkforwardPayload) {
+        fetchWithTimeout(`${API}/api/selector/walkforward`, {}, 12000)
+            .then(r => (r && r.ok ? parseJsonResponse(r) : null))
+            .then(wf => {
+                if (wf && typeof wf === 'object') {
+                    window._dynSelWalkforwardPayload = wf;
+                    _updateDynamicWalkforwardBadge(wf);
+                }
+            })
+            .catch(() => {});
+    } else {
+        _updateDynamicWalkforwardBadge(window._dynSelWalkforwardPayload);
+    }
 
-    const status = String(data.status || 'STANDBY').toUpperCase();
-    const phase = String(data.phase || 'STANDBY').replace(/_/g, ' ');
+    const activeTab = window._dynSelActiveTab || 'intraday';
+    const intradayPicks = Array.isArray(data.intraday_rankings)
+        ? data.intraday_rankings
+        : (Array.isArray(data.top_selections) ? data.top_selections : []);
+    const swingPicks = Array.isArray(data.swing_rankings) ? data.swing_rankings : [];
+
+    const intraBtn = document.getElementById('dynSelTabIntraday');
+    const swingBtn = document.getElementById('dynSelTabSwing');
+    if (intraBtn) intraBtn.textContent = `Intraday (${intradayPicks.length}/5)`;
+    if (swingBtn) swingBtn.textContent = `Swing (${swingPicks.length}/5)`;
+
+    const rawStatus = activeTab === 'swing'
+        ? String(data.swing_status || (swingPicks.length ? 'ACTIVE' : 'NO_TRADE')).toUpperCase()
+        : String(data.intraday_status || data.status || 'STANDBY').toUpperCase();
+    const displayPhase = String(data.current_market_phase || data.phase || 'STANDBY').replace(/_/g, ' ');
     const stats = data.universe_stats || {};
     const totalU = Number(stats.universe_total || 0);
     const eligibleU = Number(stats.eligible_count || 0);
     const stageA = Number(data.stage_a_count || 0);
     const stageB = Number(data.stage_b_count || 0);
-    const picks = Array.isArray(data.top_selections) ? data.top_selections : [];
 
     if (phaseBadge) {
-        phaseBadge.textContent = status === 'NO_TRADE' ? `NO TRADE · ${phase}` : `${status} · ${phase}`;
-        if (status === 'NO_TRADE') {
+        phaseBadge.textContent = rawStatus === 'NO_TRADE' ? `NO TRADE · ${displayPhase}` : `${rawStatus} · ${displayPhase}`;
+        if (rawStatus === 'NO_TRADE') {
             phaseBadge.style.background = 'var(--warn-soft, rgba(245,158,11,0.12))';
             phaseBadge.style.color = 'var(--warn, #d97706)';
-        } else if (status === 'MARKET_CLOSED') {
+        } else if (rawStatus === 'MARKET_CLOSED' || displayPhase === 'MARKET CLOSED') {
             phaseBadge.style.background = 'var(--tb-surface)';
             phaseBadge.style.color = 'var(--text-2)';
         } else {
@@ -4478,14 +4560,50 @@ function _renderDynamicSelector(data) {
     if (funnelMeta) {
         const bm = data.benchmark || {};
         const bmTxt = bm.change_pct != null ? ` · NIFTY ${Number(bm.change_pct) >= 0 ? '+' : ''}${Number(bm.change_pct).toFixed(2)}%` : '';
-        funnelMeta.textContent = `${totalU || eligibleU} Screened → ${stageA} Stage A → ${stageB} Stage B → ${picks.length} Picks${bmTxt}`;
+        funnelMeta.textContent = `${totalU || eligibleU} Screened → ${stageA} Stage A → ${stageB} Stage B → ${intradayPicks.length} Intra / ${swingPicks.length} Swing${bmTxt}`;
     }
 
+    if (activeTab === 'walkforward') {
+        const wf = window._dynSelWalkforwardPayload || {};
+        const rows = Array.isArray(wf.recent) ? wf.recent : [];
+        if (!rows.length) {
+            body.innerHTML = '<div style="padding:0.75rem;border-radius:6px;background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);font-size:0.78rem;">No daily selection outcomes recorded yet.</div>';
+            return;
+        }
+        const wfHtml = rows.slice(0, 20).map((r) => {
+            const ret = r.realized_return_pct != null ? Number(r.realized_return_pct) : null;
+            const retTxt = ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%` : '—';
+            const retCol = ret == null ? 'var(--text-2)' : (ret >= 0 ? 'var(--bull)' : 'var(--bear)');
+            const dirCol = String(r.direction || 'LONG').toUpperCase() === 'LONG' ? 'var(--bull)' : 'var(--bear)';
+            const hLabel = String(r.horizon || 'INTRADAY').toUpperCase();
+            return `<tr style="border-bottom:1px solid var(--border-subtle);">
+                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">${_escHtml(r.selection_date || '—')}</td>
+                <td style="padding:0.45rem 0.5rem;font-size:0.68rem;font-weight:700;color:var(--accent-brand);">${_escHtml(hLabel)}</td>
+                <td style="padding:0.45rem 0.5rem;"><b>${_escHtml(r.symbol || '—')}</b> <span style="font-size:0.68rem;color:var(--text-2);">${_escHtml(r.sector || '')}</span></td>
+                <td style="padding:0.45rem 0.5rem;font-weight:700;color:${dirCol};">${_escHtml(r.direction || '—')}</td>
+                <td style="padding:0.45rem 0.5rem;font-size:0.72rem;color:var(--text-2);">${_escHtml(r.strategy || '—')}</td>
+                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;">${Number(r.opportunity_score || 0).toFixed(1)}</td>
+                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">E:₹${Number(r.entry_ref || 0).toFixed(2)} · SL:₹${Number(r.stop_loss || 0).toFixed(2)} · T:₹${Number(r.target || 0).toFixed(2)}</td>
+                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-weight:700;">${_escHtml(r.outcome_status || 'OPEN')}</td>
+                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:${retCol};">${retTxt}</td>
+            </tr>`;
+        }).join('');
+        body.innerHTML = `<table style="width:100%;min-width:820px;border-collapse:collapse;font-size:0.75rem;text-align:left;">
+            <thead><tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.04em;">
+                <th style="padding:0.4rem 0.5rem;">Date</th><th style="padding:0.4rem 0.5rem;">Horizon</th><th style="padding:0.4rem 0.5rem;">Stock</th><th style="padding:0.4rem 0.5rem;">Dir</th><th style="padding:0.4rem 0.5rem;">Strategy</th><th style="padding:0.4rem 0.5rem;">Score</th><th style="padding:0.4rem 0.5rem;">Entry / SL / Target</th><th style="padding:0.4rem 0.5rem;">Outcome</th><th style="padding:0.4rem 0.5rem;">Return</th>
+            </tr></thead><tbody>${wfHtml}</tbody></table>`;
+        return;
+    }
+
+    const picks = activeTab === 'swing' ? swingPicks : intradayPicks;
+
     if (!picks.length) {
-        const msg = status === 'NO_TRADE'
-            ? 'No stocks qualified strict momentum, liquidity, R:R (>= 1.5x), and freshness gates today. Zero forced trades.'
-            : (data.no_trade_reason || `Dynamic selector is in ${phase} mode. Next market-hours cycle will populate top 0–5 candidates.`);
-        body.innerHTML = `<div style="padding:0.75rem;border-radius:6px;background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);font-size:0.78rem;">${_escHtml(msg)}</div>`;
+        const emptyReason = activeTab === 'swing'
+            ? (data.swing_no_trade_reason || 'No Swing opportunities met daily EMA, ADX, R:R (>= 1.5x), and liquidity gates today. Zero forced trades (NO_TRADE).')
+            : (rawStatus === 'NO_TRADE'
+                ? 'No Intraday stocks qualified strict momentum, liquidity, R:R (>= 1.5x), and freshness gates today. Zero forced trades (NO_TRADE).'
+                : (data.no_trade_reason || `Dynamic selector is in ${displayPhase} mode. Next market-hours cycle will populate top 0–5 candidates.`));
+        body.innerHTML = `<div style="padding:0.75rem;border-radius:6px;background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);font-size:0.78rem;">${_escHtml(emptyReason)}</div>`;
         return;
     }
 
@@ -4510,31 +4628,31 @@ function _renderDynamicSelector(data) {
         const recvTs = _formatSelectorTs(p.backend_received_at);
 
         return `<tr style="border-bottom:1px solid var(--border-subtle);">
-            <td style="padding:0.5rem;font-family:var(--font-num);font-weight:700;color:var(--text-3);">#${Number(p.rank || 0)}</td>
+            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--text-3);">#${Number(p.rank || 0)}</td>
             <td style="padding:0.5rem;">
                 <div style="font-weight:700;color:var(--text-1);">${_escHtml(p.symbol || '—')}</div>
-                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.sector || 'Others')}</div>
+                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.sector || 'Others')} · ${_escHtml(p.holding_window || (activeTab === 'swing' ? '3–8 Days' : 'Intraday'))}</div>
             </td>
             <td style="padding:0.5rem;">
                 <span style="font-size:0.68rem;font-weight:700;padding:2px 6px;border-radius:4px;background:${execBg};color:${execColor};white-space:nowrap;">${execLbl}</span>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-weight:700;color:var(--accent-brand);" title="${_escHtml(bdSummary)}">${Number(p.opportunity_score || 0).toFixed(1)}</td>
+            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent-brand);" title="${_escHtml(bdSummary)}">${Number(p.opportunity_score || 0).toFixed(1)}</td>
             <td style="padding:0.5rem;">
                 <span style="font-weight:700;color:${dirColor};">${_escHtml(dir)}</span>
                 <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.strategy_name || '—')}</div>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);">
+            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;">
                 <div style="font-weight:600;color:var(--text-1);">₹${Number(p.ltp || 0).toFixed(2)}</div>
                 <div style="font-size:0.68rem;color:var(--text-2);">RVOL ${Number(p.relative_volume || 0).toFixed(1)}x</div>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-size:0.72rem;white-space:nowrap;">
+            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.72rem;white-space:nowrap;">
                 <span style="color:var(--text-1);">E:₹${Number(p.entry_ref || 0).toFixed(2)}</span> ·
                 <span style="color:var(--bear);">SL:₹${Number(p.stop_loss || 0).toFixed(2)}</span> ·
                 <span style="color:var(--bull);">T:₹${Number(p.target || 0).toFixed(2)}</span>
                 <div style="color:var(--text-2);">R:R ${Number(p.risk_reward || 0).toFixed(2)}x</div>
             </td>
             <td style="padding:0.5rem;font-size:0.72rem;color:var(--text-2);max-width:240px;white-space:normal;">${_escHtml(p.selection_explanation || '—')}</td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-size:0.68rem;white-space:nowrap;">
+            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.68rem;white-space:nowrap;">
                 <div style="font-weight:700;color:${freshColor};">${_escHtml(fresh)} · ${_escHtml(p.provider_source || '')}</div>
                 <div style="color:var(--text-2);" title="Exchange Timestamp vs Backend Receipt">Exch: ${exchTs} | Rx: ${recvTs}</div>
             </td>

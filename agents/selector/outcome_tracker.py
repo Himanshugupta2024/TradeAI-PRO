@@ -31,9 +31,17 @@ def record_daily_selections(
     *,
     run_id: Optional[str] = None,
 ) -> int:
-    """Persist Stage C top selections into daily_selection_outcomes (upserts same date+symbol)."""
-    picks = selection_result.get("top_selections") or []
-    if not picks:
+    """Persist Stage C Intraday and Swing selections into daily_selection_outcomes (upserts per date+symbol+horizon)."""
+    intraday_picks = selection_result.get("intraday_rankings")
+    if intraday_picks is None:
+        intraday_picks = selection_result.get("top_selections") or []
+    swing_picks = selection_result.get("swing_rankings") or []
+
+    batches: list[tuple[str, list[dict[str, Any]]]] = [
+        ("INTRADAY", list(intraday_picks)),
+        ("SWING", list(swing_picks)),
+    ]
+    if not any(b[1] for b in batches):
         return 0
 
     sel_date = str(selection_result.get("selection_date") or datetime.now(timezone.utc).date().isoformat())
@@ -47,53 +55,57 @@ def record_daily_selections(
         init_db()
         db = SessionLocal()
         try:
-            for item in picks:
-                sym = str(item.get("symbol") or "").upper()
-                if not sym:
-                    continue
-                existing = (
-                    db.query(DailySelectionOutcome)
-                    .filter(
-                        DailySelectionOutcome.selection_date == sel_date,
-                        DailySelectionOutcome.symbol == sym,
+            for default_horizon, picks in batches:
+                for item in picks:
+                    sym = str(item.get("symbol") or "").upper()
+                    if not sym:
+                        continue
+                    h_tag = str(item.get("horizon") or default_horizon).upper()[:16]
+                    existing = (
+                        db.query(DailySelectionOutcome)
+                        .filter(
+                            DailySelectionOutcome.selection_date == sel_date,
+                            DailySelectionOutcome.symbol == sym,
+                            DailySelectionOutcome.horizon == h_tag,
+                        )
+                        .first()
                     )
-                    .first()
-                )
-                if existing is not None:
-                    existing.rank = int(item.get("rank") or existing.rank)
-                    existing.opportunity_score = float(item.get("opportunity_score") or existing.opportunity_score)
-                    existing.execution_status = str(item.get("execution_status") or existing.execution_status)
-                    existing.quote_freshness = str(item.get("quote_freshness") or existing.quote_freshness)
-                    existing.ltp = float(item.get("ltp") or existing.ltp or 0.0)
-                    existing.score_breakdown_json = json.dumps(item.get("score_breakdown") or {})
-                    existing.selection_explanation = str(item.get("selection_explanation") or existing.selection_explanation or "")
-                    continue
+                    if existing is not None:
+                        existing.rank = int(item.get("rank") or existing.rank)
+                        existing.opportunity_score = float(item.get("opportunity_score") or existing.opportunity_score)
+                        existing.execution_status = str(item.get("execution_status") or existing.execution_status)
+                        existing.quote_freshness = str(item.get("quote_freshness") or existing.quote_freshness)
+                        existing.ltp = float(item.get("ltp") or existing.ltp or 0.0)
+                        existing.score_breakdown_json = json.dumps(item.get("score_breakdown") or {})
+                        existing.selection_explanation = str(item.get("selection_explanation") or existing.selection_explanation or "")
+                        continue
 
-                rec = DailySelectionOutcome(
-                    selection_date=sel_date,
-                    run_id=run_id,
-                    phase=phase,
-                    symbol=sym,
-                    sector=str(item.get("sector") or "Others"),
-                    rank=int(item.get("rank") or 1),
-                    opportunity_score=float(item.get("opportunity_score") or 0.0),
-                    direction=str(item.get("direction") or "LONG"),
-                    strategy=str(item.get("strategy_name") or "DYNAMIC"),
-                    entry_ref=float(item.get("entry_ref") or 0.0),
-                    stop_loss=float(item.get("stop_loss") or 0.0),
-                    target=float(item.get("target") or 0.0),
-                    risk_reward=float(item.get("risk_reward") or 1.5),
-                    relative_volume=float(item.get("relative_volume") or 0.0),
-                    ltp=float(item.get("ltp") or 0.0),
-                    quote_freshness=str(item.get("quote_freshness") or "UNKNOWN"),
-                    exchange_timestamp=item.get("exchange_timestamp"),
-                    execution_status=str(item.get("execution_status") or "WATCHLIST_CANDIDATE"),
-                    score_breakdown_json=json.dumps(item.get("score_breakdown") or {}),
-                    selection_explanation=str(item.get("selection_explanation") or ""),
-                    outcome_status="OPEN",
-                )
-                db.add(rec)
-                recorded += 1
+                    rec = DailySelectionOutcome(
+                        selection_date=sel_date,
+                        run_id=run_id,
+                        phase=phase,
+                        horizon=h_tag,
+                        symbol=sym,
+                        sector=str(item.get("sector") or "Others"),
+                        rank=int(item.get("rank") or 1),
+                        opportunity_score=float(item.get("opportunity_score") or 0.0),
+                        direction=str(item.get("direction") or "LONG"),
+                        strategy=str(item.get("strategy_name") or "DYNAMIC"),
+                        entry_ref=float(item.get("entry_ref") or 0.0),
+                        stop_loss=float(item.get("stop_loss") or 0.0),
+                        target=float(item.get("target") or 0.0),
+                        risk_reward=float(item.get("risk_reward") or 1.5),
+                        relative_volume=float(item.get("relative_volume") or 0.0),
+                        ltp=float(item.get("ltp") or 0.0),
+                        quote_freshness=str(item.get("quote_freshness") or "UNKNOWN"),
+                        exchange_timestamp=item.get("exchange_timestamp"),
+                        execution_status=str(item.get("execution_status") or "WATCHLIST_CANDIDATE"),
+                        score_breakdown_json=json.dumps(item.get("score_breakdown") or {}),
+                        selection_explanation=str(item.get("selection_explanation") or ""),
+                        outcome_status="OPEN",
+                    )
+                    db.add(rec)
+                    recorded += 1
             db.commit()
         finally:
             db.close()
@@ -182,7 +194,14 @@ def evaluate_selection_outcomes(
                 sel_dt = pd.to_datetime(row.selection_date, errors="coerce")
                 if pd.isna(sel_dt):
                     continue
-                fwd = work[work["timestamp"].dt.date > sel_dt.date()].reset_index(drop=True)
+                row_horizon = str(getattr(row, "horizon", None) or "INTRADAY").upper()
+                # Intraday picks can resolve on same-day session bar after close or next bars; swing strictly after selection date
+                if row_horizon == "INTRADAY":
+                    fwd = work[work["timestamp"].dt.date >= sel_dt.date()].reset_index(drop=True)
+                    hold_cap = 1
+                else:
+                    fwd = work[work["timestamp"].dt.date > sel_dt.date()].reset_index(drop=True)
+                    hold_cap = max_hold_days
                 if fwd.empty:
                     continue
                 summary["evaluated"] += 1
@@ -192,7 +211,7 @@ def evaluate_selection_outcomes(
                     target=row.target,
                     direction=row.direction,
                     forward_df=fwd,
-                    max_hold_days=max_hold_days,
+                    max_hold_days=hold_cap,
                 )
                 if res["outcome_status"] != "OPEN":
                     row.outcome_status = res["outcome_status"]
@@ -221,6 +240,7 @@ def evaluate_selection_outcomes(
                     "rank": r.rank,
                     "symbol": r.symbol,
                     "sector": r.sector,
+                    "horizon": str(getattr(r, "horizon", None) or "INTRADAY"),
                     "direction": r.direction,
                     "strategy": r.strategy,
                     "opportunity_score": r.opportunity_score,
@@ -241,6 +261,53 @@ def evaluate_selection_outcomes(
     except Exception as exc:
         logger.warning("[OutcomeTracker] Evaluation failed: %s", exc)
     return summary
+
+
+async def resolve_open_selection_outcomes_async(max_symbols: int = 30) -> dict[str, Any]:
+    """Fetch 1D OHLCV via central MarketDataRouter for open daily selections and resolve outcomes."""
+    from db.connection import SessionLocal, init_db
+    from db.models import DailySelectionOutcome
+
+    init_db()
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(DailySelectionOutcome.symbol)
+            .filter(DailySelectionOutcome.outcome_status == "OPEN")
+            .distinct()
+            .limit(max_symbols)
+            .all()
+        )
+        open_syms = [str(r[0]).upper() for r in rows if r and r[0]]
+    finally:
+        db.close()
+
+    if not open_syms:
+        return evaluate_selection_outcomes({})
+
+    ohlcv_map: dict[str, pd.DataFrame] = {}
+    try:
+        from data.router import get_default_router
+        router = get_default_router()
+        ohlcv_map = await router.get_batch_ohlcv(open_syms, period="1mo", interval="1d")
+    except Exception as exc:
+        logger.warning("[OutcomeTracker] Batch router fetch for open selections failed: %s", exc)
+
+    return evaluate_selection_outcomes(ohlcv_map)
+
+
+def resolve_open_selection_outcomes(max_symbols: int = 30) -> dict[str, Any]:
+    """Synchronous wrapper to resolve open daily selection outcomes via MarketDataRouter."""
+    import asyncio
+
+    try:
+        loop = asyncio.get_running_loop()
+        if loop.is_running():
+            # Caller already in async context — caller should await resolve_open_selection_outcomes_async
+            return evaluate_selection_outcomes({})
+    except RuntimeError:
+        pass
+    return asyncio.run(resolve_open_selection_outcomes_async(max_symbols=max_symbols))
 
 
 def run_walk_forward_validate(

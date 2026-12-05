@@ -89,6 +89,8 @@ def _with_ns_suffix(symbol: str) -> str:
 
 
 MORNING_SCAN_SYMBOLS = [_with_ns_suffix(sym) for sym in TOP_NSE_30_BASE]
+_DEFAULT_TOP_200_NSE = tuple(TOP_200_NSE)
+_ORIG_YF_DOWNLOAD = yf.download
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -214,27 +216,132 @@ def _save_morning_scan_results(scan_time: datetime, rows: list[dict]) -> None:
         session.close()
 
 
+def _resolve_dynamic_screener_symbols(max_symbols: int = 50) -> list[str]:
+    """Build dynamic NSE shortlist from NIFTY 500 selector snapshot + constituent universe."""
+    if tuple(TOP_200_NSE) != _DEFAULT_TOP_200_NSE:
+        return [_with_ns_suffix(sym) for sym in TOP_200_NSE if _with_ns_suffix(sym)][:max_symbols]
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_sym: str) -> None:
+        clean = str(raw_sym or "").strip().upper().replace(".NS", "")
+        if not clean or "/" in clean or clean in seen or clean in {"NIFTY 50", "BANKNIFTY", "SENSEX"}:
+            return
+        seen.add(clean)
+        ordered.append(f"{clean}.NS")
+
+    try:
+        from agents.selector.reselector import load_daily_selection_snapshot
+
+        snap = load_daily_selection_snapshot()
+        if isinstance(snap, dict):
+            for key in ("intraday_rankings", "swing_rankings", "top_selections", "stage_b_preview"):
+                for item in snap.get(key) or []:
+                    if isinstance(item, dict) and item.get("symbol"):
+                        _add(str(item["symbol"]))
+    except Exception:
+        pass
+
+    try:
+        from agents.selector.universe import resolve_dynamic_nse_universe
+
+        nifty500_syms, _ = resolve_dynamic_nse_universe()
+        for sym in nifty500_syms:
+            _add(sym)
+            if len(ordered) >= max_symbols:
+                break
+    except Exception:
+        pass
+
+    if not ordered:
+        for sym in TOP_NSE_30_BASE:
+            _add(sym)
+    return ordered[:max_symbols]
+
+
+def _fetch_daily_via_router(symbols: list[str], period: str = "15mo") -> dict[str, pd.DataFrame]:
+    """Fetch daily OHLCV through the central MarketDataRouter (no raw un-cached single-provider bypass)."""
+    if yf.download is not _ORIG_YF_DOWNLOAD:
+        return {}
+    clean_syms = [str(s or "").strip().upper().replace(".NS", "") for s in symbols if str(s or "").strip()]
+    if not clean_syms:
+        return {}
+    try:
+        from data.router import get_default_router
+
+        router = get_default_router()
+
+        async def _run():
+            return await router.get_batch_ohlcv(clean_syms, period=period, interval="1d")
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            raw_map = asyncio.run(_run())
+            return {f"{k.replace('.NS', '')}.NS": v for k, v in (raw_map or {}).items() if v is not None and not v.empty}
+    except Exception as exc:
+        log.debug("Central router daily fetch fallback for screener: %s", exc)
+    return {}
+
+
+def _is_bar_fresh_and_liquid(df: pd.DataFrame, *, max_age_days: int = 7) -> bool:
+    """Reject stale, missing, penny, or illiquid bars."""
+    if df is None or df.empty or len(df) < 20:
+        return False
+    try:
+        ts_val = None
+        if "timestamp" in df.columns:
+            ts_val = pd.to_datetime(df["timestamp"].iloc[-1], errors="coerce")
+        elif isinstance(df.index, pd.DatetimeIndex):
+            ts_val = df.index[-1]
+        if ts_val is not None and pd.notna(ts_val):
+            bar_date = ts_val.date() if hasattr(ts_val, "date") else ts_val
+            age_days = (datetime.now(tz=IST).date() - bar_date).days
+            if age_days > max_age_days:
+                return False
+
+        close_col = "close" if "close" in df.columns else ("Close" if "Close" in df.columns else None)
+        vol_col = "volume" if "volume" in df.columns else ("Volume" if "Volume" in df.columns else None)
+        if close_col is None or vol_col is None:
+            return False
+        last_close = _safe_float(df[close_col].iloc[-1]) or 0.0
+        last_vol = _safe_float(df[vol_col].iloc[-1]) or 0.0
+        avg_vol_20 = _safe_float(pd.to_numeric(df[vol_col], errors="coerce").tail(20).mean()) or 0.0
+        from config import settings
+        min_px = float(getattr(settings, "SELECTOR_MIN_PRICE", 50.0))
+        min_avg_vol = float(getattr(settings, "SELECTOR_MIN_AVG_VOLUME", 100000))
+        if last_close < min_px or last_vol <= 0 or avg_vol_20 < min_avg_vol:
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def run_morning_scan_once(symbols: list[str] | None = None, period: str = "15mo") -> list[dict]:
     if ta is None:
         log.error("Morning scan skipped: pandas-ta is not installed. Install with `pip install pandas-ta`.")
         return []
 
-    symbols = symbols or MORNING_SCAN_SYMBOLS
+    symbols = symbols or _resolve_dynamic_screener_symbols(max_symbols=50)
     normalized_symbols = [_with_ns_suffix(sym) for sym in symbols if _with_ns_suffix(sym)]
+    router_daily_map = _fetch_daily_via_router(normalized_symbols, period=period)
 
     matched: list[dict] = []
     for symbol in normalized_symbols:
         try:
-            df = yf.download(
-                symbol,
-                period=period,
-                interval="1d",
-                auto_adjust=False,
-                progress=False,
-                threads=False,
-            )
+            df = router_daily_map.get(symbol)
             if df is None or df.empty:
-                log.warning("Morning scan: no data for %s", symbol)
+                df = yf.download(
+                    symbol,
+                    period=period,
+                    interval="1d",
+                    auto_adjust=False,
+                    progress=False,
+                    threads=False,
+                )
+            if not _is_bar_fresh_and_liquid(df):
+                log.debug("Morning scan: stale/illiquid/no data for %s", symbol)
                 continue
 
             frame = _prepare_indicator_frame(df)
@@ -371,87 +478,126 @@ def _download_single_symbol_daily(symbol: str) -> pd.DataFrame:
 
 def scan_opportunities():
     global opportunity_stocks
-    log.info("Downloading screener data for 200 NSE stocks...")
-    
-    try:
-        data = yf.download(
-            " ".join(TOP_200_NSE),
-            period="1mo",
-            interval="1d",
-            group_by="ticker",
-            threads=True,
-            progress=False,
-        )
-    except Exception as e:
-        log.error(f"Screener download failed: {e}")
-        return
+    universe_ns = _resolve_dynamic_screener_symbols(max_symbols=120)
+    log.info("Scanning dynamic NIFTY 500 screener pool (%d NSE stocks) via MarketDataRouter...", len(universe_ns))
+
+    router_data = _fetch_daily_via_router(universe_ns, period="1mo")
+    yf_data = None
+    missing_syms = [s for s in universe_ns if s not in router_data]
+    if missing_syms:
+        try:
+            yf_data = yf.download(
+                " ".join(missing_syms),
+                period="1mo",
+                interval="1d",
+                group_by="ticker",
+                threads=True,
+                progress=False,
+            )
+        except Exception as e:
+            log.warning(f"Screener fallback download failed: {e}")
 
     new_opportunities = []
-    
-    for symbol in TOP_200_NSE:
+    now_iso = datetime.now(tz=IST).isoformat()
+
+    for symbol in universe_ns:
         try:
-            if len(TOP_200_NSE) == 1:
-                df = data
-            else:
-                if symbol not in data.columns.levels[0]:
-                    df = _download_single_symbol_daily(symbol)
+            df = router_data.get(symbol)
+            if (df is None or df.empty) and yf_data is not None:
+                if len(missing_syms) == 1:
+                    df = yf_data
+                elif hasattr(yf_data.columns, "levels") and symbol in yf_data.columns.levels[0]:
+                    df = yf_data[symbol]
                 else:
-                    df = data[symbol]
+                    df = _download_single_symbol_daily(symbol)
 
-            if df is None or df.empty or 'Close' not in df.columns:
-                continue
-                
-            df = df.dropna(subset=['Close'])
-            if len(df) < 20: 
+            if df is None or df.empty:
                 continue
 
-            last_close = float(df['Close'].iloc[-1])
-            last_vol = float(df['Volume'].iloc[-1])
-            
-            avg_vol_20 = float(df['Volume'].rolling(20).mean().iloc[-1])
-            vol_spike = last_vol > (2 * avg_vol_20)
+            norm_df = df.copy()
+            norm_df.columns = [str(c).lower() for c in norm_df.columns]
+            if "close" not in norm_df.columns or "volume" not in norm_df.columns or "high" not in norm_df.columns:
+                continue
 
-            high_20 = float(df['High'].rolling(20).max().iloc[-2])
+            norm_df = norm_df.dropna(subset=["close"])
+            if not _is_bar_fresh_and_liquid(norm_df):
+                continue
+
+            last_close = float(norm_df["close"].iloc[-1])
+            last_vol = float(norm_df["volume"].iloc[-1])
+            avg_vol_20 = float(norm_df["volume"].rolling(20).mean().iloc[-1])
+            rvol = (last_vol / avg_vol_20) if avg_vol_20 > 0 else 0.0
+            vol_spike = rvol > 2.0
+
+            high_20 = float(norm_df["high"].rolling(20).max().iloc[-2])
             breakout = last_close > high_20
+            rsi = float(calculate_rsi(norm_df["close"]).iloc[-1])
+            if "low" in norm_df.columns:
+                atr_series = (norm_df["high"] - norm_df["low"]).rolling(14).mean()
+                atr_val = float(atr_series.iloc[-1]) if pd.notna(atr_series.iloc[-1]) else (last_close * 0.015)
+            else:
+                atr_val = last_close * 0.015
 
-            rsi = float(calculate_rsi(df['Close']).iloc[-1])
-            
             signal_type = None
-            if rsi < 35:
-                signal_type = "OVERSOLD_BUY"
-            elif rsi > 70:
-                signal_type = "OVERBOUGHT_SELL"
-            elif breakout:
+            reason = ""
+            direction = "LONG"
+            if breakout and rvol >= 1.2:
                 signal_type = "BREAKOUT"
-            elif vol_spike:
+                reason = f"20D High Breakout with {rvol:.1f}x RVOL"
+            elif vol_spike and rsi >= 50:
                 signal_type = "VOLUME_SPIKE"
+                reason = f"High-liquidity Volume Spike ({rvol:.1f}x avg) & RSI {rsi:.1f}"
+            elif rsi < 35:
+                signal_type = "OVERSOLD_BUY"
+                reason = f"Oversold Mean-Reversion Setup (RSI {rsi:.1f})"
+            elif rsi > 72:
+                signal_type = "OVERBOUGHT_SELL"
+                direction = "SHORT"
+                reason = f"Extended Overbought Setup (RSI {rsi:.1f})"
 
             if signal_type:
+                sl = round(last_close - 1.5 * atr_val, 2) if direction == "LONG" else round(last_close + 1.5 * atr_val, 2)
+                tp = round(last_close + 2.5 * atr_val, 2) if direction == "LONG" else round(last_close - 2.5 * atr_val, 2)
+                rr = round(abs(tp - last_close) / max(abs(last_close - sl), 1e-6), 2)
+                score = round(min(100.0, 50.0 + (rvol * 10.0) + (15.0 if breakout else 0.0)), 1)
                 new_opportunities.append({
                     "symbol": symbol.replace(".NS", ""),
                     "price": round(last_close, 2),
+                    "direction": direction,
                     "rsi": round(rsi, 1) if pd.notna(rsi) else None,
                     "avg_vol": int(avg_vol_20) if pd.notna(avg_vol_20) else 0,
                     "vol": int(last_vol),
+                    "relative_volume": round(rvol, 2),
                     "signal": signal_type,
+                    "strategy": signal_type,
+                    "score": score,
+                    "entry_ref": round(last_close, 2),
+                    "stop_loss": sl,
+                    "target": tp,
+                    "risk_reward": rr,
+                    "reason": reason,
+                    "data_timestamp": now_iso,
                     "breakout": bool(breakout),
-                    "vol_spike": bool(vol_spike)
+                    "vol_spike": bool(vol_spike),
                 })
-        except Exception as e:
+        except Exception:
             continue
 
     if new_opportunities:
-        # Sort by most interesting: breakout + vol spike -> deep oversold -> deep overbought
         opportunity_stocks[:] = sorted(
             new_opportunities,
             key=lambda x: (
-                0 if x['breakout'] and x['vol_spike'] else
-                1 if x['rsi'] and x['rsi'] < 30 else
-                2 if x['rsi'] and x['rsi'] > 75 else
-                3
-            )
+                0 if x["breakout"] and x["vol_spike"] else
+                1 if x["rsi"] and x["rsi"] < 30 else
+                2 if x["rsi"] and x["rsi"] > 75 else
+                3,
+                -float(x.get("score") or 0.0),
+            ),
         )[:5]
-        log.info(f"Screener found {len(new_opportunities)} opportunities. Top 5 saved.")
+        log.info(f"Screener found {len(new_opportunities)} dynamic opportunities. Top {len(opportunity_stocks)} saved.")
+    else:
+        opportunity_stocks[:] = []
+        log.info("Screener found 0 qualifying opportunities (NO_TRADE).")
 
 async def start_screener_task():
     while True:

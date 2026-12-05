@@ -174,6 +174,49 @@ _REMAINING_SYMBOLS = _TRACKED_NSE_SYMBOLS[
 ]  # Loaded in background after priority
 TOP_NSE_SYMBOLS = _TRACKED_NSE_SYMBOLS
 
+
+def get_dynamic_priority_symbols(
+    base_symbols: list[str] | None = None,
+    *,
+    max_extra: int = 20,
+) -> list[str]:
+    """
+    Merge dynamic NIFTY 500 shortlist symbols (Intraday, Swing, Stage B) ahead of
+    tracked baseline NSE symbols so non-Tier-1 movers flow into scans & refresh.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    try:
+        from db.runtime_state import get_runtime_state
+
+        snap = get_runtime_state("daily_selection:v1")
+        if isinstance(snap, dict):
+            extra_count = 0
+            for key in ("intraday_rankings", "swing_rankings", "top_selections", "stage_b_preview"):
+                for item in snap.get(key) or []:
+                    if not isinstance(item, dict) or not item.get("symbol"):
+                        continue
+                    clean = str(item["symbol"]).strip().upper().replace(".NS", "")
+                    if not clean or "/" in clean or clean in seen:
+                        continue
+                    seen.add(clean)
+                    ordered.append(clean)
+                    extra_count += 1
+                    if extra_count >= max_extra:
+                        break
+                if extra_count >= max_extra:
+                    break
+    except Exception:
+        pass
+
+    for raw in base_symbols or TOP_NSE_SYMBOLS:
+        clean = str(raw or "").strip().upper()
+        if clean and clean not in seen:
+            seen.add(clean)
+            ordered.append(clean)
+    return ordered
+
 # Track loading progress for health endpoint
 _loading_status = {
     "phase": "starting",
@@ -2045,13 +2088,14 @@ async def _refresh_market_data_inner():
         try:
             from data.router import get_default_router
             router = get_default_router()
+            nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
             t_batch = time.perf_counter()
-            dfs_5m = await router.get_batch_ohlcv(TOP_NSE_SYMBOLS, period="5d", interval="5m")
+            dfs_5m = await router.get_batch_ohlcv(nse_scan_symbols, period="5d", interval="5m")
 
             # Cache HTF daily bars — they barely change intraday; re-download every 6h max
             now_perf = time.perf_counter()
             if (now_perf - _htf_daily_cache["ts"] > _HTF_CACHE_TTL_SECONDS) or not _htf_daily_cache["dfs"]:
-                dfs_1d = await router.get_batch_ohlcv(TOP_NSE_SYMBOLS, period="2y", interval="1d")
+                dfs_1d = await router.get_batch_ohlcv(nse_scan_symbols, period="2y", interval="1d")
                 _htf_daily_cache["dfs"] = dfs_1d
                 _htf_daily_cache["ts"] = now_perf
                 logger.info("[HTF Cache] Refreshed 1d daily candles for %d symbols", len(dfs_1d))
@@ -2073,6 +2117,7 @@ async def _refresh_market_data_inner():
             )
         except Exception as router_exc:
             logger.warning("[V2 Router] Batch download error, falling back to per-symbol: %s", router_exc)
+            nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
             dfs_5m = {}
             dfs_1d = {}
 
@@ -2085,7 +2130,7 @@ async def _refresh_market_data_inner():
                 preloaded_df=dfs_5m.get(name),
                 preloaded_htf_df=dfs_1d.get(name),
             )
-            for name in TOP_NSE_SYMBOLS
+            for name in nse_scan_symbols
         ]
         await asyncio.gather(*nse_tasks)
 
@@ -2216,7 +2261,7 @@ async def _refresh_market_data_inner():
                                     _daily_data_cache[name] = df
                             except Exception:
                                 pass
-                    _sw_list = _build_swing_symbol_universe(TOP_NSE_SYMBOLS)
+                    _sw_list = _build_swing_symbol_universe(get_dynamic_priority_symbols(TOP_NSE_SYMBOLS))
                     await asyncio.gather(*[_fetch_daily(n) for n in _sw_list], return_exceptions=True)
                     logger.info(
                         "Daily data fetched: %d symbols for swing scanner (watchlist=%d).",

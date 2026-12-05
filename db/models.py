@@ -639,6 +639,7 @@ class DailySelectionOutcome(Base):
     selection_date = Column(String(16), nullable=False, index=True)
     run_id = Column(String(80), nullable=True, index=True)
     phase = Column(String(32), nullable=False, default="ACTIVE_INTRADAY")
+    horizon = Column(String(16), nullable=False, default="INTRADAY")
     symbol = Column(String(40), nullable=False, index=True)
     sector = Column(String(64), nullable=False, default="Others")
     rank = Column(Integer, nullable=False)

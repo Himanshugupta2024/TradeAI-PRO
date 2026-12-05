@@ -196,6 +196,16 @@ def apply_intraday_reselection_policy(
     out["selection_date"] = today_str
     out["updated_at"] = now_utc.isoformat()
     out["top_selections"] = chosen
+    out["intraday_rankings"] = chosen
+    out["swing_rankings"] = [
+        {**item, "execution_status": "CONFIRMED_ENTRY" if normalize_nse_symbol(item.get("symbol", "")) in open_set else "WATCHLIST_CANDIDATE"}
+        for item in (new_result.get("swing_rankings") or [])
+    ]
+    out["swing_status"] = (
+        ("PRE_MARKET_WATCHLIST" if new_phase == "PRE_MARKET" else "ACTIVE")
+        if out["swing_rankings"]
+        else (new_result.get("swing_status") or "NO_TRADE")
+    )
     out["sector_counts"] = sec_counts
     out["cooldowns"] = cooldowns
     out["dropped_since_prev"] = dropped_syms
@@ -203,9 +213,12 @@ def apply_intraday_reselection_policy(
     out["reselection_action"] = "UPDATED" if not prev else ("SWAPPED" if dropped_syms else "CONFIRMED")
     if not chosen and out.get("status") not in ("MARKET_CLOSED",):
         out["status"] = "NO_TRADE"
+        out["intraday_status"] = "NO_TRADE"
         out["no_trade_reason"] = out.get("no_trade_reason") or "NO_QUALIFYING_OPPORTUNITIES"
     elif chosen and out.get("status") == "NO_TRADE":
-        out["status"] = "PRE_MARKET_WATCHLIST" if new_phase == "PRE_MARKET" else "ACTIVE"
+        st_active = "PRE_MARKET_WATCHLIST" if new_phase == "PRE_MARKET" else "ACTIVE"
+        out["status"] = st_active
+        out["intraday_status"] = st_active
         out["no_trade_reason"] = None
 
     return out
@@ -254,6 +267,10 @@ class DynamicStockSelector:
                 "selection_date": now_local.date().isoformat(),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "top_selections": [],
+                "intraday_rankings": [],
+                "swing_rankings": [],
+                "intraday_status": "MARKET_CLOSED",
+                "swing_status": "MARKET_CLOSED",
                 "stage_b_candidates": [],
                 "universe_stats": {"universe_total": 0},
                 "no_trade_reason": phase_reason,

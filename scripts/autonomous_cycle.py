@@ -549,7 +549,7 @@ async def run_single_autonomous_cycle(
                 "selected_count": len(dynamic_selection_result.get("top_selections") or []),
                 "reselection_action": dynamic_selection_result.get("reselection_action"),
             }
-            if dynamic_selection_result.get("top_selections"):
+            if dynamic_selection_result.get("top_selections") or dynamic_selection_result.get("swing_rankings"):
                 await asyncio.to_thread(record_daily_selections, dynamic_selection_result, run_id=run_id)
             stage_b_top_map = _extract_stage_b_fallback_map(dynamic_selection_result)
             raw_symbols = [
@@ -592,6 +592,30 @@ async def run_single_autonomous_cycle(
                     summary["settlement_sweep"] = {"symbols": len(quant_quotes), "persisted": saved}
             except Exception as sw_exc:
                 logger.error("[SettlementSweep] Failed to execute settlement sweep: %s", sw_exc)
+
+            try:
+                from agents.selector.outcome_tracker import resolve_open_selection_outcomes_async
+
+                sel_eval = await resolve_open_selection_outcomes_async()
+                summary["selector_outcome_eval"] = sel_eval
+                logger.info(
+                    "📊 [SelectorOutcome] Resolved %s/%s open daily selections (WR=%.1f%%)",
+                    sel_eval.get("resolved", 0),
+                    sel_eval.get("evaluated", 0),
+                    sel_eval.get("win_rate_pct", 0.0),
+                )
+            except Exception as sel_eval_err:
+                logger.debug("[SelectorOutcome] Settlement resolution skipped: %s", sel_eval_err)
+        elif is_dynamic_mode and is_nse_open:
+            # Resolve any overdue prior-day OPEN dynamic selections once at active cycle start
+            try:
+                from agents.selector.outcome_tracker import resolve_open_selection_outcomes_async
+
+                sel_eval = await resolve_open_selection_outcomes_async(max_symbols=20)
+                if sel_eval.get("resolved", 0) > 0:
+                    summary["selector_outcome_eval"] = sel_eval
+            except Exception:
+                pass
 
         if is_premarket_window:
             logger.info("🌅 [PreMarketPrep] Executing 08:55 IST pre-market base indicator state & Morning Scan...")

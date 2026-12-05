@@ -4450,15 +4450,25 @@
 
                 </div>
 
-                <!-- Row 3b: Dynamic Daily Stock Selection Engine (NIFTY 500 -> Top 0-5) -->
+                <!-- Row 3b: Dynamic Daily Stock Selection Engine (NIFTY 500 -> Top 0-5 Intraday & Swing) -->
                 <div class="cockpit-tile" id="cockpitDynamicSelectorCard" style="min-width:0;max-width:100%;">
                     <div class="cockpit-tile-label" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;">
                         <span style="display:inline-flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
                             Dynamic Daily Selector (NIFTY 500)
                             <span id="dynSelPhaseBadge" class="cockpit-count-badge" style="background:var(--accent-brand-soft);color:var(--accent-brand);">SYNCING</span>
                         </span>
-                        <span id="dynSelFunnelMeta" class="cockpit-meta-label" style="font-family:var(--font-num);font-size:0.72rem;color:var(--text-2);">
+                        <span id="dynSelFunnelMeta" class="cockpit-meta-label" style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.72rem;color:var(--text-2);">
                             Stage A → Stage B → Stage C
+                        </span>
+                    </div>
+                    <div id="dynSelModeBar" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.45rem;margin-top:0.45rem;">
+                        <div style="display:inline-flex;align-items:center;gap:0.35rem;flex-wrap:wrap;" role="tablist" aria-label="Dynamic Selector Horizon">
+                            <button type="button" id="dynSelTabIntraday" class="btn btn-sm" data-sel-tab="intraday" onclick="setDynamicSelectorTab('intraday')" style="font-size:0.72rem;padding:0.25rem 0.65rem;border:1px solid var(--border-strong);background:var(--accent-brand-soft);color:var(--accent-brand);font-weight:700;border-radius:4px;">Intraday (0–5)</button>
+                            <button type="button" id="dynSelTabSwing" class="btn btn-sm" data-sel-tab="swing" onclick="setDynamicSelectorTab('swing')" style="font-size:0.72rem;padding:0.25rem 0.65rem;border:1px solid var(--border-subtle);background:transparent;color:var(--text-2);font-weight:600;border-radius:4px;">Swing (0–5)</button>
+                            <button type="button" id="dynSelTabOutcomes" class="btn btn-sm" data-sel-tab="walkforward" onclick="setDynamicSelectorTab('walkforward')" style="font-size:0.72rem;padding:0.25rem 0.65rem;border:1px solid var(--border-subtle);background:transparent;color:var(--text-2);font-weight:600;border-radius:4px;">Tracked Performance</button>
+                        </div>
+                        <span id="dynSelWalkforwardMeta" style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.7rem;color:var(--text-3);">
+                            Outcomes: syncing…
                         </span>
                     </div>
                     <div id="dynSelBody" style="overflow-x:auto;max-width:100%;margin-top:0.5rem;">

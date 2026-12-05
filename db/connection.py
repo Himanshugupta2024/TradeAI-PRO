@@ -144,6 +144,13 @@ def _migrate_schema():
                     ("p_source", "VARCHAR(64)"),
                 ],
             )
+            _add_missing_columns(
+                conn,
+                "daily_selection_outcomes",
+                [
+                    ("horizon", "VARCHAR(16) DEFAULT 'INTRADAY'"),
+                ],
+            )
             if engine.dialect.name == "postgresql":
                 try:
                     conn.execute(

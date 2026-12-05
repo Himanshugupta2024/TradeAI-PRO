@@ -558,3 +558,164 @@ def test_selector_api_and_paper_sector_guard(tmp_path, monkeypatch):
         assert wf_res.status_code == 200
         assert wf_res.json()["total_tracked"] == 2
 
+
+def test_separate_intraday_and_swing_rankings_and_non_tier1_discovery(tmp_path, monkeypatch):
+    """Verify separate Intraday and Swing rankings (0-5 each) pick non-Tier-1 NIFTY 500 stocks and respect NO_TRADE."""
+    now_ist = datetime(2026, 12, 4, 11, 30, tzinfo=_IST)
+    now_utc = now_ist.astimezone(timezone.utc)
+
+    # Purely non-Tier-1 NIFTY 500 symbols (outside fixed TOP_NSE_SYMBOLS)
+    picks_input = [
+        ("AZAD", "Capital Goods", 2400.0),
+        ("FLUOROCHEM", "Chemicals", 4800.0),
+        ("CDSL", "Banking", 1500.0),
+    ]
+    baselines = {"NIFTY 50": _baseline("NIFTY 50", "Index", 25000.0, 1.0)}
+    quotes = {"NIFTY 50": _quote("NIFTY 50", 25120.0, 0.48, 100_000.0, now_utc)}
+    map_5m = {}
+    map_1d = {}
+
+    for i, (sym, sec, px) in enumerate(picks_input):
+        baselines[sym] = _baseline(sym, sec, px, 700_000.0)
+        quotes[sym] = _quote(sym, round(px * 1.035, 2), 3.5 - i * 0.2, 1_500_000.0, now_utc)
+        map_5m[sym] = _make_5m_df(prev_close=px, trend="LONG", today_date="2026-12-04")
+        # Construct realistic 60-bar daily trend with natural pullbacks so RSI stays 58-68 & breaks 10D high
+        dates_d = pd.bdate_range(end="2026-12-04", periods=60)
+        d_rows = []
+        for idx_b, dt_b in enumerate(dates_d):
+            wave = -0.008 if idx_b % 3 == 2 else 0.004
+            c_b = (px * 0.91) * ((1.0014) ** idx_b) * (1.0 + wave)
+            if idx_b == 59:
+                c_b = px * 1.035
+            elif idx_b >= 52:
+                pullbacks = [-0.006, -0.010, -0.004, -0.009, -0.005, 0.002, -0.001]
+                c_b = px * (1.0 + pullbacks[idx_b - 52])
+            d_rows.append({
+                "timestamp": dt_b.to_pydatetime(),
+                "open": round(c_b * 0.994, 2),
+                "high": round(c_b * 1.010, 2),
+                "low": round(c_b * 0.988, 2),
+                "close": round(c_b, 2),
+                "volume": 700_000.0 * (1.8 if idx_b == 59 else 1.0),
+            })
+        map_1d[sym] = pd.DataFrame(d_rows)
+
+    stage_a = screen_broad_universe(
+        [x[0] for x in picks_input],
+        baselines=baselines,
+        quotes=quotes,
+        benchmark_quote=quotes["NIFTY 50"],
+        sector_map={k: v["sector"] for k, v in baselines.items()},
+        now_ist=now_ist,
+    )
+    stage_b = asyncio.run(analyze_shortlist(stage_a["candidates"], ohlcv_5m_map=map_5m, ohlcv_1d_map=map_1d))
+    stage_c = rank_and_select_final(
+        stage_b,
+        min_score=50.0,
+        max_selections=5,
+        max_per_sector=1,
+        nifty_trend="BULLISH",
+        universe_stats=stage_a["stats"],
+    )
+
+    assert stage_c["intraday_status"] == "ACTIVE"
+    assert stage_c["swing_status"] == "ACTIVE"
+    assert 1 <= len(stage_c["intraday_rankings"]) <= 5
+    assert 1 <= len(stage_c["swing_rankings"]) <= 5
+
+    intra_syms = {r["symbol"] for r in stage_c["intraday_rankings"]}
+    swing_syms = {r["symbol"] for r in stage_c["swing_rankings"]}
+    assert "AZAD" in intra_syms and "AZAD" in swing_syms
+    assert all(r["horizon"] == "INTRADAY" and r["risk_reward"] >= 1.5 for r in stage_c["intraday_rankings"])
+    assert all(r["horizon"] == "SWING" and r["risk_reward"] >= 1.5 for r in stage_c["swing_rankings"])
+
+    # Also verify independent NO_TRADE: neutral 5m with bullish daily keeps Swing ACTIVE while Intraday is NO_TRADE
+    map_5m_flat = {sym: _make_5m_df(prev_close=px, trend="NEUTRAL", today_date="2026-12-04") for sym, _, px in picks_input}
+    sb_split = asyncio.run(analyze_shortlist(stage_a["candidates"], ohlcv_5m_map=map_5m_flat, ohlcv_1d_map=map_1d))
+    sc_split = rank_and_select_final(sb_split, min_score=50.0, nifty_trend="BULLISH", universe_stats=stage_a["stats"])
+    assert sc_split["intraday_status"] == "NO_TRADE"
+    assert sc_split["intraday_rankings"] == []
+    assert sc_split["swing_status"] == "ACTIVE"
+    assert len(sc_split["swing_rankings"]) >= 1
+
+
+def test_dynamic_priority_symbols_and_screener_freshness_gate(monkeypatch, tmp_path):
+    """Verify api.service merges non-Tier-1 picks ahead of legacy Tier-1 and stock_screener rejects stale/illiquid bars."""
+    from api import service as svc_mod
+    from agents import stock_screener
+
+    monkeypatch.setattr(
+        "db.runtime_state.get_runtime_state",
+        lambda k, default=None: {
+            "intraday_rankings": [{"symbol": "AZAD"}],
+            "swing_rankings": [{"symbol": "FLUOROCHEM"}],
+        } if k == "daily_selection:v1" else default,
+    )
+    merged = svc_mod.get_dynamic_priority_symbols(["RELIANCE", "TCS"])
+    assert merged[:2] == ["AZAD", "FLUOROCHEM"]
+    assert "RELIANCE" in merged
+
+    # Stale >7d bar or illiquid penny bar must be rejected
+    stale_df = _make_daily_df(base_price=500.0, end_date="2025-01-10")
+    illiquid_df = _make_daily_df(base_price=12.0, end_date="2026-12-04")
+    fresh_liquid_df = _make_daily_df(base_price=500.0, end_date="2026-12-04")
+    assert stock_screener._is_bar_fresh_and_liquid(stale_df) is False
+    assert stock_screener._is_bar_fresh_and_liquid(illiquid_df) is False
+    assert stock_screener._is_bar_fresh_and_liquid(fresh_liquid_df) is True
+
+
+def test_horizon_outcome_resolution_via_router(tmp_path, monkeypatch):
+    """Verify record_daily_selections + resolve_open_selection_outcomes_async resolves INTRADAY and SWING picks."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from db import connection as db_conn
+    from db.models import Base
+    from agents.selector.outcome_tracker import record_daily_selections, resolve_open_selection_outcomes_async
+
+    db_file = tmp_path / "sel_horizon.db"
+    eng = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    monkeypatch.setattr(db_conn, "SessionLocal", TestSession)
+    monkeypatch.setattr(db_conn, "init_db", lambda: None)
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda *a, **kw: None)
+
+    payload = {
+        "selection_date": "2026-12-03",
+        "phase": "ACTIVE_INTRADAY",
+        "intraday_rankings": [{
+            "rank": 1, "symbol": "AZAD", "sector": "Capital Goods", "horizon": "INTRADAY",
+            "opportunity_score": 81.0, "direction": "LONG", "strategy_name": "VWAP_EMA_MOMENTUM",
+            "entry_ref": 2600.0, "stop_loss": 2560.0, "target": 2680.0, "risk_reward": 2.0,
+            "relative_volume": 2.4, "ltp": 2600.0, "quote_freshness": "LIVE",
+        }],
+        "swing_rankings": [{
+            "rank": 1, "symbol": "AZAD", "sector": "Capital Goods", "horizon": "SWING",
+            "opportunity_score": 82.0, "direction": "LONG", "strategy_name": "SWING_10D_BREAKOUT",
+            "entry_ref": 2600.0, "stop_loss": 2500.0, "target": 2800.0, "risk_reward": 2.0,
+            "relative_volume": 2.4, "ltp": 2600.0, "quote_freshness": "LIVE",
+        }],
+    }
+    recorded = record_daily_selections(payload, run_id="test-dual-horizon")
+    assert recorded == 2
+
+    class _FakeRouter:
+        async def get_batch_ohlcv(self, syms, period="1mo", interval="1d"):
+            return {
+                "AZAD": pd.DataFrame({
+                    "timestamp": [pd.Timestamp("2026-12-03"), pd.Timestamp("2026-12-04")],
+                    "open": [2600.0, 2690.0],
+                    "high": [2695.0, 2820.0],
+                    "low": [2590.0, 2680.0],
+                    "close": [2685.0, 2810.0],
+                    "volume": [1_000_000.0, 1_200_000.0],
+                })
+            }
+
+    monkeypatch.setattr("data.router.get_default_router", lambda: _FakeRouter())
+    res = asyncio.run(resolve_open_selection_outcomes_async())
+    assert res["resolved_count"] == 2
+    assert res["win_rate_pct"] == 100.0
+
+

@@ -69,6 +69,17 @@ class StageBCandidate:
     agreeing_strategies: list[str] = field(default_factory=list)
     technical_notes: list[str] = field(default_factory=list)
     geometry_valid: bool = False
+    swing_direction: str = "NEUTRAL"
+    swing_strategy: str = "WATCHLIST_NONE"
+    swing_entry_ref: float = 0.0
+    swing_stop_loss: float = 0.0
+    swing_target: float = 0.0
+    swing_risk_reward: float = 0.0
+    swing_trend_score: float = 0.0
+    swing_momentum_score: float = 0.0
+    swing_breakout_score: float = 0.0
+    swing_notes: list[str] = field(default_factory=list)
+    swing_geometry_valid: bool = False
 
 
 def _slice_today_and_prev(df_5m: pd.DataFrame) -> tuple[pd.DataFrame, Optional[pd.DataFrame]]:
@@ -332,6 +343,118 @@ def _analyze_single_candidate_sync(
         or (direction == "SHORT" and target < entry_ref < stop_loss and rr >= 1.0)
     )
 
+    # Multi-day Swing evaluation derived strictly from daily (1D) bars when present
+    sw_dir = "NEUTRAL"
+    sw_strat = "WATCHLIST_NONE"
+    sw_entry = round(ltp, 2)
+    sw_sl = 0.0
+    sw_tp = 0.0
+    sw_rr = 0.0
+    sw_trend_pts = 0.0
+    sw_mom_pts = 0.0
+    sw_brk_pts = 0.0
+    sw_notes: list[str] = []
+    sw_geom_ok = False
+
+    if has_1d:
+        daily_df = htf_enriched if (has_5m and has_1d) else calculate_indicators(df_1d.copy())
+        d_last = daily_df.iloc[-1]
+        d_close = pd.to_numeric(daily_df["close"], errors="coerce").dropna()
+        d_ema20 = float(d_last.get("EMA_20")) if pd.notna(d_last.get("EMA_20")) else (float(compute_ema(d_close, 20).iloc[-1]) if len(d_close) >= 20 else None)
+        d_ema50 = float(d_last.get("EMA_50")) if pd.notna(d_last.get("EMA_50")) else (float(compute_ema(d_close, 50).iloc[-1]) if len(d_close) >= 50 else None)
+        d_rsi_raw = d_last.get(rsi_col) if pd.notna(d_last.get(rsi_col)) else d_last.get("RSI")
+        d_rsi = float(d_rsi_raw) if pd.notna(d_rsi_raw) else (float(compute_rsi(d_close.reset_index(drop=True), 14) or 50.0))
+        d_adx_info = compute_adx(daily_df, period=14)
+        d_adx = float(d_adx_info["adx"]) if d_adx_info else 18.0
+        d_atr = compute_atr(daily_df, period=14) or float(cand.baseline.get("atr_14_daily") or (ltp * 0.02))
+        d_macd_hist = float(d_last.get("MACD_hist")) if pd.notna(d_last.get("MACD_hist")) else 0.0
+
+        d_hi_10 = float(pd.to_numeric(daily_df["high"], errors="coerce").iloc[-11:-1].max()) if len(daily_df) >= 12 else float(cand.prev_high or ltp)
+        d_lo_10 = float(pd.to_numeric(daily_df["low"], errors="coerce").iloc[-11:-1].min()) if len(daily_df) >= 12 else float(cand.prev_low or ltp)
+        ret_5d_d = ((float(d_close.iloc[-1]) - float(d_close.iloc[-6])) / float(d_close.iloc[-6]) * 100.0) if len(d_close) >= 6 and float(d_close.iloc[-6]) > 0 else cand.change_pct
+
+        bull_d = 0
+        bear_d = 0
+        if d_ema20 and ltp > d_ema20:
+            bull_d += 1
+        elif d_ema20 and ltp < d_ema20:
+            bear_d += 1
+        if d_ema20 and d_ema50 and d_ema20 > d_ema50:
+            bull_d += 1
+        elif d_ema20 and d_ema50 and d_ema20 < d_ema50:
+            bear_d += 1
+        if d_macd_hist > 0 and d_rsi >= 52.0:
+            bull_d += 1
+        elif d_macd_hist < 0 and d_rsi <= 48.0:
+            bear_d += 1
+        if cand.rs_vs_nifty > 0.5:
+            bull_d += 1
+        elif cand.rs_vs_nifty < -0.5:
+            bear_d += 1
+
+        if bull_d >= 3 and bull_d > bear_d and d_rsi <= 74.0:
+            sw_dir = "LONG"
+            sw_sl = round(ltp - 1.5 * d_atr, 2)
+            sw_tp = round(ltp + 2.7 * d_atr, 2)
+            sw_rr = round(calculate_risk_reward(sw_entry, sw_sl, sw_tp), 2)
+            if ltp > d_hi_10 > 0:
+                sw_strat = "SWING_10D_BREAKOUT"
+                sw_brk_pts = 85.0
+                sw_notes.append("10D Daily High Breakout")
+            elif d_ema20 and abs(ltp - d_ema20) / max(d_atr, 1e-6) <= 1.2:
+                sw_strat = "SWING_EMA_PULLBACK"
+                sw_brk_pts = 72.0
+                sw_notes.append("20D EMA Pullback Continuation")
+            else:
+                sw_strat = "SWING_TREND_MOMENTUM"
+                sw_brk_pts = 62.0
+                sw_notes.append("Daily EMA Trend Alignment")
+        elif bear_d >= 3 and bear_d > bull_d and d_rsi >= 26.0:
+            sw_dir = "SHORT"
+            sw_sl = round(ltp + 1.5 * d_atr, 2)
+            sw_tp = round(ltp - 2.7 * d_atr, 2)
+            sw_rr = round(calculate_risk_reward(sw_entry, sw_sl, sw_tp), 2)
+            if 0 < ltp < d_lo_10:
+                sw_strat = "SWING_10D_BREAKDOWN"
+                sw_brk_pts = 85.0
+                sw_notes.append("10D Daily Low Breakdown")
+            else:
+                sw_strat = "SWING_BEAR_MOMENTUM"
+                sw_brk_pts = 62.0
+                sw_notes.append("Daily Bearish Trend")
+
+        if sw_dir != "NEUTRAL":
+            sw_trend_pts = 35.0
+            if (sw_dir == "LONG" and d_ema20 and d_ema50 and ltp > d_ema20 > d_ema50) or (
+                sw_dir == "SHORT" and d_ema20 and d_ema50 and ltp < d_ema20 < d_ema50
+            ):
+                sw_trend_pts += 35.0
+                sw_notes.append("EMA 20/50 Stacked")
+            if d_adx >= 24.0:
+                sw_trend_pts += 25.0
+                sw_notes.append(f"1D ADX {d_adx:.1f}")
+            elif d_adx >= 18.0:
+                sw_trend_pts += 15.0
+
+            sw_mom_pts = min(45.0, float(cand.raw_metrics.get("mom_pct", 50.0)) * 0.45)
+            if sw_dir == "LONG":
+                sw_mom_pts += 30.0 if 54.0 <= d_rsi <= 70.0 else 15.0
+                if ret_5d_d >= 2.0:
+                    sw_mom_pts += 25.0
+                    sw_notes.append(f"5D +{ret_5d_d:.1f}%")
+            else:
+                sw_mom_pts += 30.0 if 30.0 <= d_rsi <= 46.0 else 15.0
+                if ret_5d_d <= -2.0:
+                    sw_mom_pts += 25.0
+                    sw_notes.append(f"5D {ret_5d_d:.1f}%")
+            if cand.rvol >= 1.2:
+                sw_brk_pts = min(100.0, sw_brk_pts + 10.0)
+
+            sw_geom_ok = (
+                (sw_dir == "LONG" and sw_sl < sw_entry < sw_tp and sw_rr >= 1.5)
+                or (sw_dir == "SHORT" and sw_tp < sw_entry < sw_sl and sw_rr >= 1.5)
+            )
+
     return StageBCandidate(
         symbol=cand.symbol,
         sector=cand.sector,
@@ -364,6 +487,17 @@ def _analyze_single_candidate_sync(
         agreeing_strategies=agreeing,
         technical_notes=notes,
         geometry_valid=geom_ok,
+        swing_direction=sw_dir,
+        swing_strategy=sw_strat,
+        swing_entry_ref=round(sw_entry, 2),
+        swing_stop_loss=round(sw_sl, 2),
+        swing_target=round(sw_tp, 2),
+        swing_risk_reward=round(sw_rr, 2),
+        swing_trend_score=round(min(100.0, sw_trend_pts), 1),
+        swing_momentum_score=round(min(100.0, sw_mom_pts), 1),
+        swing_breakout_score=round(min(100.0, sw_brk_pts), 1),
+        swing_notes=sw_notes,
+        swing_geometry_valid=sw_geom_ok,
     )
 
 

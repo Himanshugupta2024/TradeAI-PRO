@@ -458,10 +458,10 @@ def test_stock_screener_mutates_opportunity_stocks_in_place(monkeypatch):
         ss.opportunity_stocks[:] = []
         monkeypatch.setattr(ss, "TOP_200_NSE", ["RELIANCE.NS"])
 
-        dates = pd.date_range("2026-01-01", periods=25, freq="D")
+        dates = pd.date_range(end=pd.Timestamp.now(tz="Asia/Kolkata").normalize(), periods=25, freq="D")
         closes = [100.0] * 24 + [115.0]
         highs = [101.0] * 24 + [116.0]
-        vols = [1000.0] * 24 + [5000.0]
+        vols = [250_000.0] * 24 + [900_000.0]
         fake_df = pd.DataFrame(
             {"Close": closes, "High": highs, "Volume": vols}, index=dates
         )

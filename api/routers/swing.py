@@ -244,7 +244,7 @@ async def get_swing_setups():
 
                         return
 
-            bootstrap_symbols = svc.TOP_NSE_SYMBOLS[:20]
+            bootstrap_symbols = svc.get_dynamic_priority_symbols(svc.TOP_NSE_SYMBOLS)[:25]
 
             await asyncio.gather(
 
@@ -355,6 +355,14 @@ async def get_swing_setups():
     raw_setups = svc._swing_cache["setups"]
 
     normalized = [_normalize_setup(s) for s in raw_setups]
+    dyn_swing = []
+    try:
+        from db.runtime_state import get_runtime_state
+        dyn_snap = get_runtime_state("daily_selection:v1")
+        if isinstance(dyn_snap, dict):
+            dyn_swing = list(dyn_snap.get("swing_rankings") or [])
+    except Exception:
+        pass
 
     return {
 
@@ -363,6 +371,8 @@ async def get_swing_setups():
         "total_found": svc._swing_cache["total_found"],
 
         "symbols_scanned": svc._swing_cache["symbols_scanned"],
+
+        "dynamic_swing_rankings": dyn_swing,
 
         "real_data": True,
 
@@ -445,7 +455,7 @@ async def intraday_run_scan():
     _IST = ZoneInfo("Asia/Kolkata")
     now_ist = datetime.now(_IST)
     session = evaluate_market_session()
-    symbols = list(svc.TOP_NSE_SYMBOLS)[:15]  # Full tracked universe
+    symbols = list(svc.get_dynamic_priority_symbols(svc.TOP_NSE_SYMBOLS))[:20]  # Dynamic NIFTY 500 leaders + tracked universe
     engine = svc._get_engine()
     stats = engine.get_stats()
     capital = float(
@@ -1619,9 +1629,11 @@ async def get_breakouts(
         except Exception as exc:
             logger.debug("Durable breakouts snapshot read skipped: %s", exc)
 
-        # On-demand fallback: scan top liquid symbols
+        # On-demand fallback: prioritize dynamic NIFTY 500 shortlist + top liquid symbols
         try:
-            symbols = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "LT", "AXISBANK", "KOTAKBANK"]
+            symbols = svc.get_dynamic_priority_symbols(
+                ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "LT", "AXISBANK", "KOTAKBANK"]
+            )[:15]
             def _fetch_daily():
                 d = {}
                 for s in symbols:
