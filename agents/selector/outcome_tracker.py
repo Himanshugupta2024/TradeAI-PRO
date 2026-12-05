@@ -11,6 +11,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -24,6 +25,82 @@ from data.providers.base import MarketQuote
 logger = logging.getLogger(__name__)
 
 METRICS_STATE_KEY = "daily_selection_metrics:v1"
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _to_naive_ist_series(ts_series: pd.Series) -> pd.Series:
+    parsed = pd.to_datetime(ts_series, errors="coerce")
+    try:
+        if getattr(parsed.dt, "tz", None) is not None:
+            return parsed.dt.tz_convert(_IST).dt.tz_localize(None)
+    except Exception:
+        pass
+    return parsed
+
+
+def _parse_selection_ist(exchange_ts: Optional[str], sel_date_obj) -> Optional[pd.Timestamp]:
+    if not exchange_ts:
+        return None
+    try:
+        ts = pd.to_datetime(exchange_ts, errors="coerce")
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert(_IST).tz_localize(None)
+        if ts.date() != sel_date_obj:
+            return None
+        return ts
+    except Exception:
+        return None
+
+
+def _slice_intraday_forward_5m(
+    df_5m: Optional[pd.DataFrame],
+    sel_date_obj,
+    exchange_ts: Optional[str],
+) -> pd.DataFrame:
+    """Slice strictly same-day 5m bars at or after the selection timestamp to avoid pre-entry lookback."""
+    if df_5m is None or df_5m.empty or "timestamp" not in df_5m.columns:
+        return pd.DataFrame()
+    work = df_5m.copy()
+    work["_ist_ts"] = _to_naive_ist_series(work["timestamp"])
+    work = work.dropna(subset=["_ist_ts"])
+    same_day = work[work["_ist_ts"].dt.date == sel_date_obj]
+    if same_day.empty:
+        return pd.DataFrame()
+    sel_ts = _parse_selection_ist(exchange_ts, sel_date_obj)
+    if sel_ts is not None:
+        # Step to bars closing strictly after signal issuance (skip the incomplete bar containing sel_ts)
+        fwd = same_day[same_day["_ist_ts"] > sel_ts]
+        if fwd.empty:
+            return pd.DataFrame()
+        return fwd.sort_values("_ist_ts").reset_index(drop=True)
+    return same_day.sort_values("_ist_ts").reset_index(drop=True)
+
+
+def _needs_5m_regrade(row) -> bool:
+    if str(getattr(row, "horizon", "") or "INTRADAY").upper() != "INTRADAY":
+        return False
+    if not getattr(row, "exchange_timestamp", None):
+        return False
+    try:
+        bd = json.loads(row.score_breakdown_json or "{}")
+        if isinstance(bd, dict) and bd.get("_eval_mode") == "5m_post_entry":
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _mark_5m_eval_mode(row) -> None:
+    try:
+        bd = json.loads(row.score_breakdown_json or "{}")
+        if not isinstance(bd, dict):
+            bd = {}
+    except Exception:
+        bd = {}
+    bd["_eval_mode"] = "5m_post_entry"
+    row.score_breakdown_json = json.dumps(bd)
 
 
 def record_daily_selections(
@@ -171,9 +248,10 @@ def evaluate_selection_forward_bars(
 def evaluate_selection_outcomes(
     daily_ohlcv_by_symbol: dict[str, pd.DataFrame] | None = None,
     *,
+    intraday_5m_by_symbol: dict[str, pd.DataFrame] | None = None,
     max_hold_days: int = 5,
 ) -> dict[str, Any]:
-    """Evaluate all OPEN DailySelectionOutcome rows using post-selection daily bars."""
+    """Evaluate OPEN DailySelectionOutcome rows (and repair 1D lookback on recent Intraday rows using 5m bars)."""
     summary = {"evaluated": 0, "resolved": 0, "win_rate_pct": 0.0, "avg_return_pct": 0.0, "total_tracked": 0}
     try:
         from db.connection import SessionLocal, init_db
@@ -182,26 +260,48 @@ def evaluate_selection_outcomes(
         init_db()
         db = SessionLocal()
         try:
-            open_rows = db.query(DailySelectionOutcome).filter(DailySelectionOutcome.outcome_status == "OPEN").all()
+            all_candidates = db.query(DailySelectionOutcome).all()
             ohlcv_map = dict(daily_ohlcv_by_symbol or {})
+            ohlcv_5m_map = dict(intraday_5m_by_symbol or {})
 
-            for row in open_rows:
-                df = ohlcv_map.get(row.symbol)
-                if df is None or df.empty:
+            for row in all_candidates:
+                is_open = row.outcome_status == "OPEN"
+                can_regrade_5m = (not is_open) and bool(ohlcv_5m_map) and _needs_5m_regrade(row)
+                if not is_open and not can_regrade_5m:
                     continue
-                work = df.copy()
-                work["timestamp"] = pd.to_datetime(work["timestamp"], errors="coerce")
+
                 sel_dt = pd.to_datetime(row.selection_date, errors="coerce")
                 if pd.isna(sel_dt):
                     continue
                 row_horizon = str(getattr(row, "horizon", None) or "INTRADAY").upper()
-                # Intraday picks can resolve on same-day session bar after close or next bars; swing strictly after selection date
-                if row_horizon == "INTRADAY":
-                    fwd = work[work["timestamp"].dt.date >= sel_dt.date()].reset_index(drop=True)
-                    hold_cap = 1
-                else:
-                    fwd = work[work["timestamp"].dt.date > sel_dt.date()].reset_index(drop=True)
-                    hold_cap = max_hold_days
+
+                fwd = pd.DataFrame()
+                hold_cap = max_hold_days
+                used_5m = False
+                if row_horizon == "INTRADAY" and ohlcv_5m_map:
+                    fwd_5m = _slice_intraday_forward_5m(
+                        ohlcv_5m_map.get(row.symbol),
+                        sel_dt.date(),
+                        getattr(row, "exchange_timestamp", None),
+                    )
+                    if not fwd_5m.empty:
+                        fwd = fwd_5m
+                        hold_cap = len(fwd_5m)
+                        used_5m = True
+
+                if fwd.empty and is_open:
+                    df = ohlcv_map.get(row.symbol)
+                    if df is None or df.empty:
+                        continue
+                    work = df.copy()
+                    work["timestamp"] = pd.to_datetime(work["timestamp"], errors="coerce")
+                    if row_horizon == "INTRADAY":
+                        fwd = work[work["timestamp"].dt.date >= sel_dt.date()].reset_index(drop=True)
+                        hold_cap = 1
+                    else:
+                        fwd = work[work["timestamp"].dt.date > sel_dt.date()].reset_index(drop=True)
+                        hold_cap = max_hold_days
+
                 if fwd.empty:
                     continue
                 summary["evaluated"] += 1
@@ -220,6 +320,8 @@ def evaluate_selection_outcomes(
                     row.mfe_pct = res.get("mfe_pct")
                     row.mae_pct = res.get("mae_pct")
                     row.evaluated_at = datetime.utcnow()
+                    if used_5m:
+                        _mark_5m_eval_mode(row)
                     summary["resolved"] += 1
 
             db.commit()
@@ -264,36 +366,63 @@ def evaluate_selection_outcomes(
 
 
 async def resolve_open_selection_outcomes_async(max_symbols: int = 30) -> dict[str, Any]:
-    """Fetch 1D OHLCV via central MarketDataRouter for open daily selections and resolve outcomes."""
+    """Fetch 5m & 1D OHLCV via central MarketDataRouter for open/unverified selections and resolve outcomes."""
+    import asyncio
     from db.connection import SessionLocal, init_db
     from db.models import DailySelectionOutcome
 
     init_db()
+    cutoff_date = (datetime.now(_IST).date() - timedelta(days=14)).isoformat()
     db = SessionLocal()
     try:
-        rows = (
-            db.query(DailySelectionOutcome.symbol)
-            .filter(DailySelectionOutcome.outcome_status == "OPEN")
-            .distinct()
-            .limit(max_symbols)
-            .all()
-        )
-        open_syms = [str(r[0]).upper() for r in rows if r and r[0]]
+        rows = db.query(DailySelectionOutcome).order_by(DailySelectionOutcome.selection_date.desc()).all()
+        open_syms: list[str] = []
+        intraday_syms: list[str] = []
+        seen_open: set[str] = set()
+        seen_intra: set[str] = set()
+        for r in rows:
+            sym = str(r.symbol or "").upper()
+            if not sym:
+                continue
+            if r.outcome_status == "OPEN" and sym not in seen_open:
+                seen_open.add(sym)
+                open_syms.append(sym)
+            if (r.outcome_status == "OPEN" or (str(r.selection_date or "") >= cutoff_date and _needs_5m_regrade(r))) and str(getattr(r, "horizon", "") or "INTRADAY").upper() == "INTRADAY":
+                if sym not in seen_intra:
+                    seen_intra.add(sym)
+                    intraday_syms.append(sym)
+        open_syms = open_syms[:max_symbols]
+        intraday_syms = intraday_syms[:max_symbols]
     finally:
         db.close()
 
-    if not open_syms:
+    if not open_syms and not intraday_syms:
         return evaluate_selection_outcomes({})
 
-    ohlcv_map: dict[str, pd.DataFrame] = {}
+    ohlcv_1d: dict[str, pd.DataFrame] = {}
+    ohlcv_5m: dict[str, pd.DataFrame] = {}
     try:
         from data.router import get_default_router
         router = get_default_router()
-        ohlcv_map = await router.get_batch_ohlcv(open_syms, period="1mo", interval="1d")
+        tasks = []
+        keys = []
+        if open_syms:
+            tasks.append(router.get_batch_ohlcv(open_syms, period="1mo", interval="1d"))
+            keys.append("1d")
+        if intraday_syms:
+            tasks.append(router.get_batch_ohlcv(intraday_syms, period="1mo", interval="5m"))
+            keys.append("5m")
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for k, res in zip(keys, results):
+            if isinstance(res, dict):
+                if k == "1d":
+                    ohlcv_1d = res
+                else:
+                    ohlcv_5m = res
     except Exception as exc:
         logger.warning("[OutcomeTracker] Batch router fetch for open selections failed: %s", exc)
 
-    return evaluate_selection_outcomes(ohlcv_map)
+    return evaluate_selection_outcomes(ohlcv_1d, intraday_5m_by_symbol=ohlcv_5m)
 
 
 def resolve_open_selection_outcomes(max_symbols: int = 30) -> dict[str, Any]:

@@ -59,6 +59,8 @@ _VIX_SYMBOL = "^INDIAVIX"        # India VIX
 _PREDICTION_CACHE: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 _PREDICTION_CACHE_TTL_SEC: float = 120.0
 _PREDICTION_CACHE_MAX_ENTRIES: int = 64
+_PREDICTION_PERSIST_KEY = "prediction_cache:v1"
+_PREDICTION_PERSIST_MAX: int = 20
 _PREDICTION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
 _OUTCOMES_STATE_KEY = "prediction_outcomes:v1"
 _OUTCOMES_LOCK = threading.Lock()
@@ -378,6 +380,80 @@ def _store_prediction_cache(symbol: str, payload: Dict[str, Any]) -> None:
     _PREDICTION_CACHE[symbol] = payload
     while len(_PREDICTION_CACHE) > _PREDICTION_CACHE_MAX_ENTRIES:
         _PREDICTION_CACHE.popitem(last=False)
+
+
+def _persisted_prediction_ttl_sec() -> float:
+    try:
+        from agents.data_ingestion.nse_live_quote import is_nse_market_open
+        return 180.0 if is_nse_market_open() else 21600.0
+    except Exception:
+        return 180.0
+
+
+def _load_persisted_prediction_sync(symbol: str) -> Optional[Dict[str, Any]]:
+    """Cold-start fallback: read persisted valid prediction from runtime_state when fresh."""
+    try:
+        from db.runtime_state import get_runtime_state
+        store = get_runtime_state(_PREDICTION_PERSIST_KEY)
+        if not isinstance(store, dict):
+            return None
+        rec = store.get(symbol)
+        if not isinstance(rec, dict) or rec.get("status") != "PREDICTION_ACTIVE" or bool(rec.get("is_vetoed")):
+            return None
+        cached_at = float(rec.get("_cached_at") or 0.0)
+        if (time.time() - cached_at) >= _persisted_prediction_ttl_sec():
+            return None
+        return dict(rec)
+    except Exception:
+        return None
+
+
+def _save_persisted_prediction_sync(symbol: str, payload: Dict[str, Any]) -> None:
+    """Persist valid active prediction snapshot to survive Render container cold starts."""
+    if not isinstance(payload, dict) or payload.get("status") != "PREDICTION_ACTIVE" or bool(payload.get("is_vetoed")):
+        return
+    try:
+        from db.runtime_state import get_runtime_state, set_runtime_state
+        store = get_runtime_state(_PREDICTION_PERSIST_KEY)
+        if not isinstance(store, dict):
+            store = {}
+        store[symbol] = dict(payload)
+        if len(store) > _PREDICTION_PERSIST_MAX:
+            by_ts = sorted(
+                store.items(),
+                key=lambda kv: float((kv[1] or {}).get("_cached_at") or 0.0) if isinstance(kv[1], dict) else 0.0,
+            )
+            for old_k, _ in by_ts[: len(store) - _PREDICTION_PERSIST_MAX]:
+                if old_k != symbol:
+                    store.pop(old_k, None)
+        set_runtime_state(_PREDICTION_PERSIST_KEY, store)
+    except Exception:
+        pass
+
+
+def hydrate_prediction_cache_from_db() -> int:
+    """Populate in-memory _PREDICTION_CACHE from prediction_cache:v1 at FastAPI startup."""
+    hydrated = 0
+    try:
+        from db.runtime_state import get_runtime_state
+        store = get_runtime_state(_PREDICTION_PERSIST_KEY)
+        if not isinstance(store, dict):
+            return 0
+        now_ts = time.time()
+        max_age = _persisted_prediction_ttl_sec()
+        for sym, rec in list(store.items()):
+            if not isinstance(rec, dict) or rec.get("status") != "PREDICTION_ACTIVE" or bool(rec.get("is_vetoed")):
+                continue
+            cached_at = float(rec.get("_cached_at") or 0.0)
+            if (now_ts - cached_at) < max_age:
+                item = dict(rec)
+                # Keep hydrated snapshot valid for one in-memory TTL window after boot
+                item["_cached_at"] = now_ts
+                _store_prediction_cache(str(sym), item)
+                hydrated += 1
+    except Exception:
+        pass
+    return hydrated
 
 
 def _trim_memory_if_lightweight() -> None:
@@ -721,14 +797,18 @@ async def _predict_stock_price_locked(
     # ── Layer 1: Market Data & Latency Tracking ──────────────────────────────
     from data.providers.yahoo import YahooProvider
 
-    provider = YahooProvider(timeout=10.0)
-    fetch_list = [clean_sym, _BENCHMARK_SYMBOL, _VIX_SYMBOL]
+    provider = YahooProvider(timeout=8.0)
+    is_benchmark_sym = clean_sym in ("NIFTY 50", _BENCHMARK_SYMBOL)
+    fetch_list = [clean_sym, _VIX_SYMBOL] if is_benchmark_sym else [clean_sym, _BENCHMARK_SYMBOL, _VIX_SYMBOL]
 
     try:
-        ohlcv_map = await provider.get_batch_ohlcv(
-            fetch_list,
-            period="1y",  # ~250 trading bars
-            interval="1d",
+        ohlcv_map = await asyncio.wait_for(
+            provider.get_batch_ohlcv(
+                fetch_list,
+                period="1y",  # ~250 trading bars
+                interval="1d",
+            ),
+            timeout=9.0,
         )
     except Exception as exc:
         logger.error("[PredictionEngine] Batch download failed for %s: %s", clean_sym, exc)
@@ -783,49 +863,51 @@ async def _predict_stock_price_locked(
         else None
     )
 
-    # Option A (Priority 1): Shoonya Dedicated WebSocket (Box C) — reject simulated feeds & >20% spikes
-    if feed_url:
+    # Option A (Priority 1) + Option C (Priority 2) bounded concurrently so cold feeds never block 5s+
+    async def _probe_shoonya():
+        if not feed_url:
+            return None
         try:
-            snap = await fetch_feed_snapshot([clean_sym], timeout=2.0)
+            snap = await asyncio.wait_for(fetch_feed_snapshot([clean_sym], timeout=1.2), timeout=1.5)
             if snap and isinstance(snap, dict) and not is_simulated_snapshot(snap):
-                quotes = snap.get("quotes", {})
-                q = quotes.get(clean_sym)
+                q = (snap.get("quotes") or {}).get(clean_sym)
                 if q and q.get("lp"):
                     lp = float(q["lp"])
                     tick_ref = ref_close if (ref_close and ref_close > 0) else (float(q["prev_close"]) if q.get("prev_close") else None)
                     if validate_live_tick(clean_sym, lp, tick_ref):
-                        feed_source = "SHOONYA_LIVE"
-                        data_delay_minutes = 0
-                        if df is not None and not df.empty and "close" in df.columns:
-                            df.iloc[-1, df.columns.get_loc("close")] = lp
-                            if "high" in df.columns:
-                                df.iloc[-1, df.columns.get_loc("high")] = max(float(df["high"].iloc[-1]), lp)
-                            if "low" in df.columns:
-                                df.iloc[-1, df.columns.get_loc("low")] = min(float(df["low"].iloc[-1]), lp)
+                        return ("SHOONYA_LIVE", lp, None, None, None)
         except Exception as exc:
             logger.debug("[PredictionEngine] Shoonya live snapshot probe deferred: %s", exc)
+        return None
 
-    # Option C (Priority 2): TradingView India Scanner Realtime Fallback (zero cost, sub-second)
-    if not feed_source:
+    async def _probe_tv():
         try:
             from data.providers.tradingview import TradingViewProvider
-            tv = TradingViewProvider(timeout=3.0)
-            tv_quote = await tv.get_quote(clean_sym)
+            tv = TradingViewProvider(timeout=2.0)
+            tv_quote = await asyncio.wait_for(tv.get_quote(clean_sym), timeout=2.2)
             if tv_quote and tv_quote.is_valid() and tv_quote.price > 0:
                 tick_ref = ref_close if (ref_close and ref_close > 0) else getattr(tv_quote, "prev_close", None)
                 if validate_live_tick(clean_sym, tv_quote.price, tick_ref):
-                    feed_source = "TRADINGVIEW_LIVE"
-                    data_delay_minutes = 0
-                    if df is not None and not df.empty and "close" in df.columns:
-                        df.iloc[-1, df.columns.get_loc("close")] = tv_quote.price
-                        if "high" in df.columns and tv_quote.high:
-                            df.iloc[-1, df.columns.get_loc("high")] = max(float(df["high"].iloc[-1]), tv_quote.high)
-                        if "low" in df.columns and tv_quote.low:
-                            df.iloc[-1, df.columns.get_loc("low")] = min(float(df["low"].iloc[-1]), tv_quote.low)
-                        if "volume" in df.columns and tv_quote.volume:
-                            df.iloc[-1, df.columns.get_loc("volume")] = tv_quote.volume
+                    return ("TRADINGVIEW_LIVE", float(tv_quote.price), tv_quote.high, tv_quote.low, tv_quote.volume)
         except Exception as exc:
             logger.debug("[PredictionEngine] TradingView live quote fallback deferred: %s", exc)
+        return None
+
+    sh_res, tv_res = await asyncio.gather(_probe_shoonya(), _probe_tv(), return_exceptions=True)
+    chosen_tick = (
+        sh_res if isinstance(sh_res, tuple) else (tv_res if isinstance(tv_res, tuple) else None)
+    )
+    if chosen_tick is not None:
+        feed_source, tick_px, tick_hi, tick_lo, tick_vol = chosen_tick
+        data_delay_minutes = 0
+        if df is not None and not df.empty and "close" in df.columns:
+            df.iloc[-1, df.columns.get_loc("close")] = tick_px
+            if "high" in df.columns:
+                df.iloc[-1, df.columns.get_loc("high")] = max(float(df["high"].iloc[-1]), tick_hi or tick_px)
+            if "low" in df.columns:
+                df.iloc[-1, df.columns.get_loc("low")] = min(float(df["low"].iloc[-1]), tick_lo or tick_px)
+            if "volume" in df.columns and tick_vol:
+                df.iloc[-1, df.columns.get_loc("volume")] = tick_vol
 
     # Tier 3: Off-Hours Settlement / Yahoo Fallback
     if not feed_source:
@@ -914,23 +996,33 @@ async def _predict_stock_price_locked(
         _trim_memory_if_lightweight()
         return res
 
-    # Extract NIFTY 50 and India VIX data with robust fallback
-    nifty_df = ohlcv_map.get(_BENCHMARK_SYMBOL)
-    if nifty_df is None or nifty_df.empty:
-        try:
-            from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol
-            nifty_df = await asyncio.to_thread(fetch_arbitrary_symbol, _BENCHMARK_SYMBOL, "1y", "1d")
-        except Exception:
-            pass
-    nifty_close = _align_benchmark_close(df, nifty_df)
-
+    # Extract NIFTY 50 and India VIX data with bounded concurrent fallback (avoid sequential 10s+ hangs)
+    nifty_df = df if clean_sym in ("NIFTY 50", _BENCHMARK_SYMBOL) else ohlcv_map.get(_BENCHMARK_SYMBOL)
     vix_df = ohlcv_map.get(_VIX_SYMBOL)
-    if vix_df is None or vix_df.empty:
+
+    async def _fallback_arb(sym_name: str):
         try:
             from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol
-            vix_df = await asyncio.to_thread(fetch_arbitrary_symbol, _VIX_SYMBOL, "1y", "1d")
+            return await asyncio.wait_for(asyncio.to_thread(fetch_arbitrary_symbol, sym_name, "1y", "1d"), timeout=3.0)
         except Exception:
-            pass
+            return None
+
+    fallback_tasks = {}
+    if nifty_df is None or nifty_df.empty:
+        fallback_tasks["nifty"] = _fallback_arb(_BENCHMARK_SYMBOL)
+    if vix_df is None or vix_df.empty:
+        fallback_tasks["vix"] = _fallback_arb(_VIX_SYMBOL)
+    if fallback_tasks:
+        keys = list(fallback_tasks.keys())
+        vals = await asyncio.gather(*(fallback_tasks[k] for k in keys), return_exceptions=True)
+        for k, v in zip(keys, vals):
+            if not isinstance(v, Exception) and v is not None and not getattr(v, "empty", True):
+                if k == "nifty":
+                    nifty_df = v
+                else:
+                    vix_df = v
+
+    nifty_close = _align_benchmark_close(df, nifty_df)
     latest_vix = float(vix_df["close"].iloc[-1]) if (vix_df is not None and not vix_df.empty and "close" in vix_df.columns) else 14.5
 
     # ── As-Of Timestamp: Stamped from the last received candle bar, NOT request clock time ──

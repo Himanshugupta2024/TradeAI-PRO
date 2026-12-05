@@ -4570,28 +4570,52 @@ function _renderDynamicSelector(data) {
             body.innerHTML = '<div style="padding:0.75rem;border-radius:6px;background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);font-size:0.78rem;">No daily selection outcomes recorded yet.</div>';
             return;
         }
-        const wfHtml = rows.slice(0, 20).map((r) => {
+        const wfRows = rows.slice(0, 20);
+        const wfHtml = wfRows.map((r) => {
             const ret = r.realized_return_pct != null ? Number(r.realized_return_pct) : null;
             const retTxt = ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%` : '—';
             const retCol = ret == null ? 'var(--text-2)' : (ret >= 0 ? 'var(--bull)' : 'var(--bear)');
             const dirCol = String(r.direction || 'LONG').toUpperCase() === 'LONG' ? 'var(--bull)' : 'var(--bear)';
             const hLabel = String(r.horizon || 'INTRADAY').toUpperCase();
             return `<tr style="border-bottom:1px solid var(--border-subtle);">
-                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">${_escHtml(r.selection_date || '—')}</td>
-                <td style="padding:0.45rem 0.5rem;font-size:0.68rem;font-weight:700;color:var(--accent-brand);">${_escHtml(hLabel)}</td>
-                <td style="padding:0.45rem 0.5rem;"><b>${_escHtml(r.symbol || '—')}</b> <span style="font-size:0.68rem;color:var(--text-2);">${_escHtml(r.sector || '')}</span></td>
-                <td style="padding:0.45rem 0.5rem;font-weight:700;color:${dirCol};">${_escHtml(r.direction || '—')}</td>
-                <td style="padding:0.45rem 0.5rem;font-size:0.72rem;color:var(--text-2);">${_escHtml(r.strategy || '—')}</td>
-                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;">${Number(r.opportunity_score || 0).toFixed(1)}</td>
-                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">E:₹${Number(r.entry_ref || 0).toFixed(2)} · SL:₹${Number(r.stop_loss || 0).toFixed(2)} · T:₹${Number(r.target || 0).toFixed(2)}</td>
-                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-weight:700;">${_escHtml(r.outcome_status || 'OPEN')}</td>
-                <td style="padding:0.45rem 0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:${retCol};">${retTxt}</td>
+                <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">${_escHtml(r.selection_date || '—')}</td>
+                <td style="font-size:0.68rem;font-weight:700;color:var(--accent-brand);">${_escHtml(hLabel)}</td>
+                <td><b>${_escHtml(r.symbol || '—')}</b> <span style="font-size:0.68rem;color:var(--text-2);">${_escHtml(r.sector || '')}</span></td>
+                <td style="font-weight:700;color:${dirCol};">${_escHtml(r.direction || '—')}</td>
+                <td style="font-size:0.72rem;color:var(--text-2);">${_escHtml(r.strategy || '—')}</td>
+                <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;">${Number(r.opportunity_score || 0).toFixed(1)}</td>
+                <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;">
+                    <div>E:₹${Number(r.entry_ref || 0).toFixed(2)}</div>
+                    <div style="font-size:0.68rem;color:var(--text-2);">SL:₹${Number(r.stop_loss || 0).toFixed(2)} · T:₹${Number(r.target || 0).toFixed(2)}</div>
+                </td>
+                <td style="font-family:var(--font-num);font-weight:700;">${_escHtml(r.outcome_status || 'OPEN')}</td>
+                <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:${retCol};">${retTxt}</td>
             </tr>`;
         }).join('');
-        body.innerHTML = `<table style="width:100%;min-width:820px;border-collapse:collapse;font-size:0.75rem;text-align:left;">
+        const wfMobile = wfRows.map((r) => {
+            const ret = r.realized_return_pct != null ? Number(r.realized_return_pct) : null;
+            const retTxt = ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%` : '—';
+            const retCol = ret == null ? 'var(--text-2)' : (ret >= 0 ? 'var(--bull)' : 'var(--bear)');
+            const dirCol = String(r.direction || 'LONG').toUpperCase() === 'LONG' ? 'var(--bull)' : 'var(--bear)';
+            const hLabel = String(r.horizon || 'INTRADAY').toUpperCase();
+            return `<div class="dyn-sel-mcard">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                    <span style="font-weight:700;color:var(--text-1);">${_escHtml(r.symbol || '—')} <span style="font-size:0.68rem;color:var(--accent-brand);">${_escHtml(hLabel)}</span></span>
+                    <span style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:${retCol};">${_escHtml(r.outcome_status || 'OPEN')} · ${retTxt}</span>
+                </div>
+                <div style="font-size:0.7rem;color:var(--text-2);display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.35rem;">
+                    <span><b style="color:${dirCol};">${_escHtml(r.direction || '—')}</b> · ${_escHtml(r.strategy || '—')}</span>
+                    <span style="font-family:var(--font-num);font-variant-numeric:tabular-nums;">${_escHtml(r.selection_date || '—')} · Score ${Number(r.opportunity_score || 0).toFixed(1)}</span>
+                </div>
+                <div style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.7rem;color:var(--text-2);">
+                    E:₹${Number(r.entry_ref || 0).toFixed(2)} · SL:₹${Number(r.stop_loss || 0).toFixed(2)} · T:₹${Number(r.target || 0).toFixed(2)}
+                </div>
+            </div>`;
+        }).join('');
+        body.innerHTML = `<div class="dyn-sel-table-wrap"><table class="dyn-sel-table">
             <thead><tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.04em;">
-                <th style="padding:0.4rem 0.5rem;">Date</th><th style="padding:0.4rem 0.5rem;">Horizon</th><th style="padding:0.4rem 0.5rem;">Stock</th><th style="padding:0.4rem 0.5rem;">Dir</th><th style="padding:0.4rem 0.5rem;">Strategy</th><th style="padding:0.4rem 0.5rem;">Score</th><th style="padding:0.4rem 0.5rem;">Entry / SL / Target</th><th style="padding:0.4rem 0.5rem;">Outcome</th><th style="padding:0.4rem 0.5rem;">Return</th>
-            </tr></thead><tbody>${wfHtml}</tbody></table>`;
+                <th>Date</th><th>Horizon</th><th>Stock</th><th>Dir</th><th>Strategy</th><th>Score</th><th>Entry / SL / Target</th><th>Outcome</th><th>Return</th>
+            </tr></thead><tbody>${wfHtml}</tbody></table></div><div class="dyn-sel-mobile-list">${wfMobile}</div>`;
         return;
     }
 
@@ -4614,7 +4638,7 @@ function _renderDynamicSelector(data) {
         const isConfirmed = execStatus === 'CONFIRMED_ENTRY';
         const execBg = isConfirmed ? 'var(--bull-soft)' : 'var(--accent-brand-soft)';
         const execColor = isConfirmed ? 'var(--bull)' : 'var(--accent-brand)';
-        const execLbl = isConfirmed ? 'CONFIRMED ENTRY' : 'WATCHLIST CANDIDATE';
+        const execLbl = isConfirmed ? 'CONFIRMED' : 'WATCHLIST';
 
         const fresh = String(p.quote_freshness || 'UNKNOWN').toUpperCase();
         const freshColor = fresh === 'LIVE' ? 'var(--bull)' : (fresh === 'STALE' || fresh === 'MISSING' ? 'var(--bear)' : 'var(--warn)');
@@ -4628,53 +4652,90 @@ function _renderDynamicSelector(data) {
         const recvTs = _formatSelectorTs(p.backend_received_at);
 
         return `<tr style="border-bottom:1px solid var(--border-subtle);">
-            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--text-3);">#${Number(p.rank || 0)}</td>
-            <td style="padding:0.5rem;">
+            <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--text-3);white-space:nowrap;">#${Number(p.rank || 0)}</td>
+            <td>
                 <div style="font-weight:700;color:var(--text-1);">${_escHtml(p.symbol || '—')}</div>
-                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.sector || 'Others')} · ${_escHtml(p.holding_window || (activeTab === 'swing' ? '3–8 Days' : 'Intraday'))}</div>
+                <div style="font-size:0.67rem;color:var(--text-2);">${_escHtml(p.sector || 'Others')} · ${_escHtml(p.holding_window || (activeTab === 'swing' ? '3–8D' : 'Intraday'))}</div>
             </td>
-            <td style="padding:0.5rem;">
-                <span style="font-size:0.68rem;font-weight:700;padding:2px 6px;border-radius:4px;background:${execBg};color:${execColor};white-space:nowrap;">${execLbl}</span>
+            <td>
+                <span style="font-size:0.66rem;font-weight:700;padding:2px 6px;border-radius:4px;background:${execBg};color:${execColor};white-space:nowrap;" title="${execStatus}">${execLbl}</span>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent-brand);" title="${_escHtml(bdSummary)}">${Number(p.opportunity_score || 0).toFixed(1)}</td>
-            <td style="padding:0.5rem;">
+            <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent-brand);" title="${_escHtml(bdSummary)}">${Number(p.opportunity_score || 0).toFixed(1)}</td>
+            <td>
                 <span style="font-weight:700;color:${dirColor};">${_escHtml(dir)}</span>
-                <div style="font-size:0.68rem;color:var(--text-2);">${_escHtml(p.strategy_name || '—')}</div>
+                <div style="font-size:0.67rem;color:var(--text-2);">${_escHtml(p.strategy_name || '—')}</div>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;">
+            <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap;">
                 <div style="font-weight:600;color:var(--text-1);">₹${Number(p.ltp || 0).toFixed(2)}</div>
-                <div style="font-size:0.68rem;color:var(--text-2);">RVOL ${Number(p.relative_volume || 0).toFixed(1)}x</div>
+                <div style="font-size:0.67rem;color:var(--text-2);">RVOL ${Number(p.relative_volume || 0).toFixed(1)}x</div>
             </td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.72rem;white-space:nowrap;">
-                <span style="color:var(--text-1);">E:₹${Number(p.entry_ref || 0).toFixed(2)}</span> ·
-                <span style="color:var(--bear);">SL:₹${Number(p.stop_loss || 0).toFixed(2)}</span> ·
-                <span style="color:var(--bull);">T:₹${Number(p.target || 0).toFixed(2)}</span>
-                <div style="color:var(--text-2);">R:R ${Number(p.risk_reward || 0).toFixed(2)}x</div>
+            <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.71rem;white-space:nowrap;">
+                <div><span style="color:var(--text-1);">E:₹${Number(p.entry_ref || 0).toFixed(2)}</span> · <span style="color:var(--text-2);">R:R ${Number(p.risk_reward || 0).toFixed(2)}x</span></div>
+                <div><span style="color:var(--bear);">SL:₹${Number(p.stop_loss || 0).toFixed(2)}</span> · <span style="color:var(--bull);">T:₹${Number(p.target || 0).toFixed(2)}</span></div>
             </td>
-            <td style="padding:0.5rem;font-size:0.72rem;color:var(--text-2);max-width:240px;white-space:normal;">${_escHtml(p.selection_explanation || '—')}</td>
-            <td style="padding:0.5rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.68rem;white-space:nowrap;">
+            <td style="font-size:0.71rem;color:var(--text-2);max-width:210px;white-space:normal;line-height:1.35;">${_escHtml(p.selection_explanation || '—')}</td>
+            <td style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.67rem;white-space:nowrap;">
                 <div style="font-weight:700;color:${freshColor};">${_escHtml(fresh)} · ${_escHtml(p.provider_source || '')}</div>
-                <div style="color:var(--text-2);" title="Exchange Timestamp vs Backend Receipt">Exch: ${exchTs} | Rx: ${recvTs}</div>
+                <div style="color:var(--text-2);" title="Exchange Timestamp">Exch: ${exchTs}</div>
+                <div style="color:var(--text-3);" title="Backend Receipt Timestamp">Rx: ${recvTs}</div>
             </td>
         </tr>`;
     }).join('');
 
-    body.innerHTML = `<table style="width:100%;min-width:860px;border-collapse:collapse;font-size:0.76rem;text-align:left;">
+    const mobileCardsHtml = picks.map((p) => {
+        const dir = String(p.direction || 'LONG').toUpperCase();
+        const dirColor = dir === 'LONG' ? 'var(--bull, #10b981)' : 'var(--bear, #e11d48)';
+        const execStatus = String(p.execution_status || 'WATCHLIST_CANDIDATE').toUpperCase();
+        const isConfirmed = execStatus === 'CONFIRMED_ENTRY';
+        const execBg = isConfirmed ? 'var(--bull-soft)' : 'var(--accent-brand-soft)';
+        const execColor = isConfirmed ? 'var(--bull)' : 'var(--accent-brand)';
+        const execLbl = isConfirmed ? 'CONFIRMED' : 'WATCHLIST';
+        const fresh = String(p.quote_freshness || 'UNKNOWN').toUpperCase();
+        const freshColor = fresh === 'LIVE' ? 'var(--bull)' : (fresh === 'STALE' || fresh === 'MISSING' ? 'var(--bear)' : 'var(--warn)');
+        const exchTs = _formatSelectorTs(p.exchange_timestamp);
+        const recvTs = _formatSelectorTs(p.backend_received_at);
+        return `<div class="dyn-sel-mcard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <span style="font-weight:700;color:var(--text-1);"><span style="font-family:var(--font-num);color:var(--text-3);margin-right:4px;">#${Number(p.rank || 0)}</span>${_escHtml(p.symbol || '—')} <span style="font-size:0.68rem;font-weight:500;color:var(--text-2);">(${_escHtml(p.sector || 'Others')})</span></span>
+                <span style="display:inline-flex;align-items:center;gap:0.4rem;">
+                    <span style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent-brand);">${Number(p.opportunity_score || 0).toFixed(1)}</span>
+                    <span style="font-size:0.64rem;font-weight:700;padding:2px 6px;border-radius:4px;background:${execBg};color:${execColor};">${execLbl}</span>
+                </span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;font-size:0.72rem;">
+                <span><b style="color:${dirColor};">${_escHtml(dir)}</b> · <span style="color:var(--text-2);">${_escHtml(p.strategy_name || '—')}</span></span>
+                <span style="font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--text-1);">₹${Number(p.ltp || 0).toFixed(2)} <span style="color:var(--text-2);">· ${Number(p.relative_volume || 0).toFixed(1)}x RVOL</span></span>
+            </div>
+            <div style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.7rem;display:flex;flex-wrap:wrap;gap:0.45rem;color:var(--text-2);">
+                <span style="color:var(--text-1);">E:₹${Number(p.entry_ref || 0).toFixed(2)}</span>
+                <span style="color:var(--bear);">SL:₹${Number(p.stop_loss || 0).toFixed(2)}</span>
+                <span style="color:var(--bull);">T:₹${Number(p.target || 0).toFixed(2)}</span>
+                <span>R:R ${Number(p.risk_reward || 0).toFixed(2)}x</span>
+            </div>
+            <div style="font-size:0.7rem;color:var(--text-2);line-height:1.35;">${_escHtml(p.selection_explanation || '—')}</div>
+            <div style="font-family:var(--font-num);font-variant-numeric:tabular-nums;font-size:0.65rem;color:var(--text-3);display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.3rem;">
+                <span style="font-weight:700;color:${freshColor};">${_escHtml(fresh)} · ${_escHtml(p.provider_source || '')}</span>
+                <span>Exch: ${exchTs} · Rx: ${recvTs}</span>
+            </div>
+        </div>`;
+    }).join('');
+
+    body.innerHTML = `<div class="dyn-sel-table-wrap"><table class="dyn-sel-table">
         <thead>
-            <tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.04em;">
-                <th style="padding:0.45rem 0.5rem;">Rank</th>
-                <th style="padding:0.45rem 0.5rem;">Stock</th>
-                <th style="padding:0.45rem 0.5rem;">State</th>
-                <th style="padding:0.45rem 0.5rem;">Score</th>
-                <th style="padding:0.45rem 0.5rem;">Signal / Strategy</th>
-                <th style="padding:0.45rem 0.5rem;">LTP / RVOL</th>
-                <th style="padding:0.45rem 0.5rem;">Entry / SL / Target</th>
-                <th style="padding:0.45rem 0.5rem;">Selection Reason</th>
-                <th style="padding:0.45rem 0.5rem;">Freshness &amp; Timestamps</th>
+            <tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:0.66rem;text-transform:uppercase;letter-spacing:0.04em;">
+                <th>Rank</th>
+                <th>Stock</th>
+                <th>State</th>
+                <th>Score</th>
+                <th>Signal / Strategy</th>
+                <th>LTP / RVOL</th>
+                <th>Entry / SL / Target</th>
+                <th>Selection Reason</th>
+                <th>Freshness &amp; Timestamps</th>
             </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
-    </table>`;
+    </table></div><div class="dyn-sel-mobile-list">${mobileCardsHtml}</div>`;
 }
 
 function _renderGuardrails(grd) {
@@ -28963,8 +29024,10 @@ function renderFnoSymbolKPIs(d) {
             }
         } else {
             pcrValEl.textContent = "--";
-            pcrValEl.style.color = "#94a3b8";
-            if (pcrSubEl) pcrSubEl.textContent = "PCR unavailable (Off-Hours / No Feed)";
+            pcrValEl.style.color = "var(--text-3, #94a3b8)";
+            if (pcrSubEl) {
+                pcrSubEl.textContent = d.feed_reason || "Live OI unavailable (Off-Hours / Box C Shoonya Static-IP offline)";
+            }
         }
     }
 

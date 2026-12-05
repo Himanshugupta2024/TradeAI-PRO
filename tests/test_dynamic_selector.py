@@ -719,3 +719,133 @@ def test_horizon_outcome_resolution_via_router(tmp_path, monkeypatch):
     assert res["win_rate_pct"] == 100.0
 
 
+def test_intraday_outcome_5m_no_lookahead_and_regrade(tmp_path, monkeypatch):
+    """Intraday outcomes at 10:11 IST must never trigger false SL_HIT from 09:20 pre-entry bars."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from db import connection as db_conn
+    from db.models import Base
+    from agents.selector.outcome_tracker import record_daily_selections, evaluate_selection_outcomes
+
+    db_file = tmp_path / "sel_5m_regrade.db"
+    eng = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    monkeypatch.setattr(db_conn, "SessionLocal", TestSession)
+    monkeypatch.setattr(db_conn, "init_db", lambda: None)
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda *a, **kw: None)
+
+    payload = {
+        "selection_date": "2026-12-04",
+        "phase": "ACTIVE_INTRADAY",
+        "intraday_rankings": [{
+            "rank": 1, "symbol": "COFORGE", "sector": "IT", "horizon": "INTRADAY",
+            "opportunity_score": 77.5, "direction": "LONG", "strategy_name": "PDH_BREAKOUT",
+            "entry_ref": 2102.0, "stop_loss": 2085.33, "target": 2135.34, "risk_reward": 2.0,
+            "relative_volume": 1.4, "ltp": 2102.0, "quote_freshness": "LIVE",
+            "exchange_timestamp": "2026-12-04T04:41:20+00:00",  # 10:11:20 IST
+        }],
+    }
+    assert record_daily_selections(payload, run_id="test-5m-regrade") == 1
+
+    # 1D bar includes 09:20 morning low (2069.9 < SL 2085.33) -> simulates prior false SL_HIT
+    df_1d = {
+        "COFORGE": pd.DataFrame({
+            "timestamp": [pd.Timestamp("2026-12-04")],
+            "open": [2076.0], "high": [2123.7], "low": [2069.9], "close": [2122.0], "volume": [1_000_000.0],
+        })
+    }
+    res_1d = evaluate_selection_outcomes(df_1d)
+    assert res_1d["recent"][0]["outcome_status"] == "SL_HIT"
+
+    # Now regrade with true post-10:11 5m bars (post-entry low 2089.3 > SL 2085.33, closes 2122.0)
+    df_5m = {
+        "COFORGE": pd.DataFrame({
+            "timestamp": [
+                pd.Timestamp("2026-12-04 09:20:00"),
+                pd.Timestamp("2026-12-04 10:10:00"),
+                pd.Timestamp("2026-12-04 10:15:00"),
+                pd.Timestamp("2026-12-04 15:25:00"),
+            ],
+            "open": [2075.0, 2100.0, 2102.0, 2118.0],
+            "high": [2082.0, 2103.0, 2110.0, 2123.7],
+            "low": [2069.9, 2096.0, 2089.3, 2115.0],
+            "close": [2079.0, 2101.0, 2108.0, 2122.0],
+            "volume": [100_000.0, 120_000.0, 150_000.0, 200_000.0],
+        })
+    }
+    res_5m = evaluate_selection_outcomes(df_1d, intraday_5m_by_symbol=df_5m)
+    assert res_5m["recent"][0]["outcome_status"] == "EOD_CLOSE"
+    assert res_5m["recent"][0]["realized_return_pct"] > 0.9
+
+
+def test_intraday_sl_noise_floor_preserves_rr():
+    """Verify _apply_intraday_sl_floor widens razor-thin stops while keeping R:R >= 1.5."""
+    from agents.selector.stage_b_analyzer import _apply_intraday_sl_floor
+
+    sl, tp, rr = _apply_intraday_sl_floor(
+        entry_ref=2100.0,
+        stop_loss=2090.0,  # 0.47% too tight
+        target=2120.0,
+        direction="LONG",
+        daily_atr=60.0,    # 0.35 * 60 = 21.0 vs 1.1% * 2100 = 23.1 -> 23.1 buffer
+        min_rr=1.5,
+    )
+    assert (2100.0 - sl) / 2100.0 >= 0.0109
+    assert rr >= 1.5
+    assert tp > 2120.0
+
+
+def test_fno_client_circuit_breaker_and_provenance(monkeypatch):
+    """Verify fno_client surfaces honest ATR_FALLBACK reason and short-circuits repeat failures."""
+    from api import fno_client
+
+    monkeypatch.setenv("FEED_SERVICE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(fno_client, "_FNO_CACHE", {})
+    monkeypatch.setattr(fno_client, "_FNO_CIRCUIT_UNTIL", 0.0)
+    monkeypatch.setattr(fno_client, "_FNO_NO_CHAIN_UNTIL", 0.0)
+    monkeypatch.setattr(fno_client, "_load_cached_fno_snapshot_sync", lambda *a, **kw: None)
+
+    calls = {"n": 0}
+
+    class _FailClient:
+        async def get(self, *a, **kw):
+            calls["n"] += 1
+            raise RuntimeError("connect error")
+
+    monkeypatch.setattr(fno_client, "_get_async_client", lambda *_a: _FailClient())
+
+    d1 = asyncio.run(fno_client.fetch_fno_analytics("NIFTY 50", spot=25600.0, atr=300.0))
+    d2 = asyncio.run(fno_client.fetch_fno_analytics("RELIANCE", spot=1380.0, atr=22.0))
+    assert d1["envelope_source"] == "ATR_FALLBACK"
+    assert d1["feed_status"] == "ATR_FALLBACK"
+    assert d1["feed_reason"]
+    assert d2["envelope_source"] == "ATR_FALLBACK"
+    assert calls["n"] == 1  # Second call short-circuited cleanly
+
+
+def test_prediction_persisted_cache_excludes_vetoed(monkeypatch):
+    """Verify prediction_cache:v1 loads clean PREDICTION_ACTIVE and skips vetoed payloads."""
+    import time
+    from agents.ai_engine import prediction_engine as pe
+
+    store = {}
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k: store.get(k))
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: store.__setitem__(k, v))
+
+    now_ts = time.time()
+    pe._save_persisted_prediction_sync(
+        "NIFTY 50",
+        {"status": "PREDICTION_ACTIVE", "is_vetoed": False, "_cached_at": now_ts, "direction": "UP"},
+    )
+    pe._save_persisted_prediction_sync(
+        "BADSYM",
+        {"status": "PREDICTION_ACTIVE", "is_vetoed": True, "_cached_at": now_ts, "direction": "SKIP"},
+    )
+    loaded = pe._load_persisted_prediction_sync("NIFTY 50")
+    assert loaded is not None and loaded["direction"] == "UP"
+    assert pe._load_persisted_prediction_sync("BADSYM") is None
+
+
+

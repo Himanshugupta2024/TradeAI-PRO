@@ -96,6 +96,40 @@ def _slice_today_and_prev(df_5m: pd.DataFrame) -> tuple[pd.DataFrame, Optional[p
     return today_df, prev_df
 
 
+def _apply_intraday_sl_floor(
+    entry_ref: float,
+    stop_loss: float,
+    target: float,
+    direction: str,
+    daily_atr: float,
+    min_rr: float,
+) -> tuple[float, float, float]:
+    """Widen ultra-tight 5m intraday stops below noise floor while preserving R:R."""
+    if entry_ref <= 0 or direction not in ("LONG", "SHORT"):
+        return stop_loss, target, calculate_risk_reward(entry_ref, stop_loss, target)
+
+    orig_risk = abs(entry_ref - stop_loss)
+    orig_reward = abs(target - entry_ref)
+    orig_rr = (orig_reward / orig_risk) if orig_risk > 1e-6 else min_rr
+    target_rr = max(orig_rr, min_rr, 1.5)
+
+    # Minimum 1.1% or 0.35x daily ATR noise buffer (capped at 3.0%) prevents instant stop-outs on morning breakouts
+    noise_floor = max(entry_ref * 0.011, (daily_atr or 0.0) * 0.35)
+    max_risk = entry_ref * 0.03
+    desired_risk = min(max(orig_risk, noise_floor), max_risk)
+
+    if desired_risk > orig_risk + 1e-6:
+        if direction == "LONG":
+            stop_loss = round(entry_ref - desired_risk, 2)
+            min_tp = entry_ref + desired_risk * target_rr
+            target = round(max(target, min_tp), 2)
+        else:
+            stop_loss = round(entry_ref + desired_risk, 2)
+            min_tp = entry_ref - desired_risk * target_rr
+            target = round(min(target, min_tp) if target > 0 else min_tp, 2)
+    return stop_loss, target, calculate_risk_reward(entry_ref, stop_loss, target)
+
+
 def _analyze_single_candidate_sync(
     cand: StageACandidate,
     df_5m: Optional[pd.DataFrame],
@@ -255,6 +289,17 @@ def _analyze_single_candidate_sync(
         calc_dir = direction if direction in ("LONG", "SHORT") else "LONG"
         stop_loss, target = calculate_sl_tp(entry=entry_ref, atr=atr_val, direction=calc_dir)
         rr = calculate_risk_reward(entry_ref, stop_loss, target)
+
+    if direction in ("LONG", "SHORT"):
+        d_atr_floor = float(cand.baseline.get("atr_14_daily") or (entry_ref * 0.02))
+        stop_loss, target, rr = _apply_intraday_sl_floor(
+            entry_ref=entry_ref,
+            stop_loss=stop_loss,
+            target=target,
+            direction=direction,
+            daily_atr=d_atr_floor,
+            min_rr=float(getattr(settings, "SELECTOR_MIN_RR", 1.5)),
+        )
 
     # ORB / Breakout confirmation
     orb_high = snap.get("orb_high") if isinstance(snap, dict) else None

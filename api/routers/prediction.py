@@ -159,7 +159,7 @@ async def get_single_stock_prediction(
       - Calibrated confidence score
       - Data delay transparency (15 minutes)
     """
-    from agents.ai_engine.prediction_engine import predict_stock_price
+    from agents.ai_engine.prediction_engine import _save_persisted_prediction_sync, predict_stock_price
 
     clean_sym = symbol.strip().upper()
     if not clean_sym:
@@ -174,6 +174,8 @@ async def get_single_stock_prediction(
         or bool(res.get("is_vetoed"))
     ):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    elif res.get("status") == "PREDICTION_ACTIVE":
+        await asyncio.to_thread(_save_persisted_prediction_sync, clean_sym.replace(".NS", ""), res)
     return res
 
 

@@ -224,6 +224,12 @@ def _lifespan_context():
                 svc.logger.warning("Signals cache hydration raised on startup: %s", exc)
 
             try:
+                from agents.ai_engine.prediction_engine import hydrate_prediction_cache_from_db
+                await asyncio.wait_for(asyncio.to_thread(hydrate_prediction_cache_from_db), timeout=3.0)
+            except Exception as exc:
+                svc.logger.debug("Prediction cache startup hydration skipped: %s", exc)
+
+            try:
                 await svc._hydrate_context_v3_from_db()
                 if svc._derivatives_context.get("status") != "ok":
                     from agents.data_ingestion.derivatives_oi import get_derivatives_intelligence

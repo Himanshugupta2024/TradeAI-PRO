@@ -28,9 +28,33 @@ _FNO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _UNDERLYINGS_CACHE: Dict[str, Any] = {"ts": 0.0, "items": []}
 _SNAPSHOT_STORE_CACHE: Dict[str, Any] = {"ts": 0.0, "store": None}
 _PERSIST_THROTTLE: Dict[str, float] = {}
+_FNO_CIRCUIT_UNTIL: float = 0.0
+_FNO_NO_CHAIN_UNTIL: float = 0.0
+_FNO_LAST_REASON: str = ""
 _async_client: Optional[httpx.AsyncClient] = None
 _sync_client: Optional[httpx.Client] = None
 _FNO_SNAPSHOT_STATE_KEY = "fno_snapshots:v1"
+
+
+def _set_fno_unavailable_reason(reason: str, *, cooldown_sec: float = 45.0, transport_down: bool = False) -> None:
+    global _FNO_CIRCUIT_UNTIL, _FNO_NO_CHAIN_UNTIL, _FNO_LAST_REASON
+    now = time.monotonic()
+    _FNO_LAST_REASON = reason
+    if transport_down:
+        _FNO_CIRCUIT_UNTIL = max(_FNO_CIRCUIT_UNTIL, now + cooldown_sec)
+    else:
+        _FNO_NO_CHAIN_UNTIL = max(_FNO_NO_CHAIN_UNTIL, now + cooldown_sec)
+
+
+def _is_fno_short_circuited() -> bool:
+    now = time.monotonic()
+    return now < _FNO_CIRCUIT_UNTIL or now < _FNO_NO_CHAIN_UNTIL
+
+
+def _default_fno_fallback_reason() -> str:
+    if _FNO_LAST_REASON:
+        return _FNO_LAST_REASON
+    return "Box C live OI unavailable (Shoonya Static-IP / active session or market hours required); displaying ATR volatility corridor"
 
 
 def _get_async_client(timeout: float) -> httpx.AsyncClient:
@@ -112,6 +136,8 @@ def _build_atr_fallback(symbol: str, spot: float, atr: float) -> Dict[str, Any]:
         "implied_move_1d_pct": move_1d,
         "implied_move_5d_pct": move_5d,
         "envelope_source": "ATR_FALLBACK",
+        "feed_status": "ATR_FALLBACK",
+        "feed_reason": _default_fno_fallback_reason(),
         "days_to_expiry": 5.0,
     }
 
@@ -166,6 +192,8 @@ def _load_cached_fno_snapshot_sync(sym: str, spot: float, atr: float) -> Optiona
         if spot > 0:
             out["spot_price"] = round(float(spot), 2)
         out["envelope_source"] = "BOX_C_CACHED"
+        out["feed_status"] = "CACHED_OI"
+        out["feed_reason"] = "Showing last verified Box C option chain OI walls"
         return out
     except Exception:
         return None
@@ -220,6 +248,7 @@ async def fetch_fno_analytics(
     sym = symbol.strip().upper().replace(".NS", "")
     url = os.environ.get("FEED_SERVICE_URL", FEED_SERVICE_URL).rstrip("/")
     if not url:
+        _set_fno_unavailable_reason("FEED_SERVICE_URL not configured on core API; using ATR volatility corridor", cooldown_sec=60.0)
         cached = await asyncio.to_thread(_load_cached_fno_snapshot_sync, sym, spot, atr)
         return cached if cached is not None else _build_atr_fallback(sym, spot, atr)
 
@@ -231,6 +260,12 @@ async def fetch_fno_analytics(
         cached_ts, cached_data = _FNO_CACHE[cache_key]
         if (now - cached_ts) < FNO_CACHE_TTL_SEC:
             return cached_data
+
+    if _is_fno_short_circuited():
+        cached = await asyncio.to_thread(_load_cached_fno_snapshot_sync, sym, spot, atr)
+        fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
+        _FNO_CACHE[cache_key] = (now, fallback)
+        return fallback
 
     to = timeout or FNO_TIMEOUT_SEC
     token = os.environ.get("FEED_INTERNAL_TOKEN", FEED_INTERNAL_TOKEN)
@@ -246,13 +281,21 @@ async def fetch_fno_analytics(
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict):
+                if data.get("envelope_source") == "NO_CHAIN_DATA" or (data.get("ce_wall") is None and data.get("pe_wall") is None):
+                    _set_fno_unavailable_reason(
+                        "Box C online with 0 active OI strikes (off-hours or Shoonya Static-IP/OAuth offline); displaying ATR corridor",
+                        cooldown_sec=30.0,
+                    )
                 _apply_atr_fallback_if_unbacked(data, sym, spot, atr)
                 if data.get("envelope_source") in ("BOX_C_STREAM", "SHOONYA_OPTIONS_CHAIN"):
+                    data.setdefault("feed_status", "LIVE_OI")
                     await asyncio.to_thread(_persist_fno_snapshot_sync, sym, data)
                 _FNO_CACHE[cache_key] = (now, data)
                 return data
+        _set_fno_unavailable_reason(f"Box C returned HTTP {resp.status_code}; showing cached/ATR corridor", cooldown_sec=30.0, transport_down=True)
     except Exception as exc:
         logger.debug("[FNOClient] Call failed for %s, using fallback: %s", sym, exc)
+        _set_fno_unavailable_reason("Box C feed unreachable/timed out; showing cached/ATR corridor", cooldown_sec=30.0, transport_down=True)
 
     cached = await asyncio.to_thread(_load_cached_fno_snapshot_sync, sym, spot, atr)
     fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
@@ -319,7 +362,7 @@ async def fetch_fno_underlyings() -> list[str]:
     url = os.environ.get("FEED_SERVICE_URL", FEED_SERVICE_URL).rstrip("/")
     token = os.environ.get("FEED_INTERNAL_TOKEN", FEED_INTERNAL_TOKEN)
     headers = {"X-Internal-Token": token} if token else {}
-    if url:
+    if url and not _is_fno_short_circuited():
         try:
             client = _get_async_client(max(2.5, FNO_TIMEOUT_SEC))
             resp = await client.get(f"{url}/fno/underlyings", headers=headers)

@@ -3466,6 +3466,34 @@ html[data-theme="light"] .fno-ladder-arrow {
     color: #334155 !important;
 }
 
+.dyn-sel-table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+}
+.dyn-sel-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.74rem;
+    text-align: left;
+}
+.dyn-sel-table th,
+.dyn-sel-table td {
+    padding: 0.42rem 0.42rem;
+    vertical-align: middle;
+}
+.dyn-sel-mobile-list {
+    display: none;
+}
+.dyn-sel-mcard {
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 0.65rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
 @media (max-width: 768px) {
     .fno-ladder-visualizer {
         flex-direction: column;
@@ -3482,5 +3510,13 @@ html[data-theme="light"] .fno-ladder-arrow {
     .fno-ladder-arrow {
         padding: 2px 0;
         font-size: 0.72rem;
+    }
+    .dyn-sel-table-wrap {
+        display: none;
+    }
+    .dyn-sel-mobile-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
     }
 }
