@@ -12562,74 +12562,25 @@ async function loadLearningStats() {
 
 
 
-        if (Object.keys(weights).length === 0) {
+        const strategyWeightEntries = Object.entries(weights)
+            .filter(([k, v]) => !k.startsWith('_') && typeof v === 'number' && Number.isFinite(v))
+            .sort((a, b) => b[1] - a[1]);
 
-
-
+        if (strategyWeightEntries.length === 0) {
             wl.innerHTML = '<div class="loading-state" style="padding:.5rem 0"><p style="font-size:.75rem">No weight data</p></div>';
-
-
-
         } else {
-
-
-
-            wl.innerHTML = Object.entries(weights)
-
-
-
-                .filter(([k]) => !k.startsWith('_'))
-
-
-
-                .sort((a,b)=> b[1] - a[1])
-
-
-
-                .map(([sw, w]) => {
-
-
-
-                    const diff = w - 1.0;
-
-
-
-                    const c = diff > 0 ? 'color:var(--green)' : (diff < 0 ? 'color:var(--red)' : 'color:var(--text-muted)');
-
-
-
-                    return `
-
-
-
+            wl.innerHTML = strategyWeightEntries.map(([sw, w]) => {
+                const wNum = Number(w);
+                const diff = wNum - 1.0;
+                const c = diff > 0 ? 'color:var(--green)' : (diff < 0 ? 'color:var(--red)' : 'color:var(--text-muted)');
+                return `
                     <div class="perf-exit-item">
-
-
-
-                        <span class="pe-reason" style="width: 130px">${sw}</span>
-
-
-
-                        <div class="pe-track"><div class="pe-fill" style="width:${Math.min(w * 40, 100)}%;"></div></div>
-
-
-
-                        <span class="pe-count" style="${c}">${w.toFixed(2)}x</span>
-
-
-
+                        <span class="pe-reason" style="width: 130px">${_escHtml(sw)}</span>
+                        <div class="pe-track"><div class="pe-fill" style="width:${Math.min(wNum * 40, 100)}%;"></div></div>
+                        <span class="pe-count" style="${c}">${wNum.toFixed(2)}x</span>
                     </div>
-
-
-
-                    `;
-
-
-
+                `;
             }).join('');
-
-
-
         }
 
         // ── 2D Regime × Strategy Weight Matrix ────────────────────────
@@ -17132,7 +17083,7 @@ function renderScreener(stocks) {
 
 
 
-                <td style="font-family:var(--font-mono);font-size:0.78rem;color:var(--text-secondary)">${(s.volume_cr || 0).toFixed(1)}</td>
+                <td style="font-family:var(--font-mono);font-size:0.78rem;color:var(--text-secondary)">${(s.volume_cr != null && Number(s.volume_cr) > 0) ? Number(s.volume_cr).toFixed(1) : '—'}</td>
 
 
 
@@ -17297,6 +17248,17 @@ async function loadScorecard() {
 
 
 function renderScorecard(data) {
+    if (data && (data.status === 'degraded' || data.degraded)) {
+        _scKpi('scTotalSignals', '—');
+        _scKpi('scWinRate', '—');
+        _scKpi('scPending', '—');
+        const totalCard = document.getElementById('scTotalSignals');
+        if (totalCard) {
+            const lbl = totalCard.querySelector('.kpi-lbl');
+            if (lbl) lbl.textContent = 'Live data temporarily unavailable (edge fallback)';
+        }
+        return;
+    }
     // ── Top KPI row with strict mathematical separation ──
     const total = data.total_signals || 0;
     const wins = data.wins || 0;
@@ -28152,7 +28114,7 @@ async function loadDedicatedWatchlist(options = {}) {
     try {
         const sortedNetworkSymbols = [...new Set(list)].sort();
         const symQuery = encodeURIComponent(sortedNetworkSymbols.join(','));
-        const bulkRes = await fetchSafeJSON(`${API}/api/watchlist/quotes?symbols=${symQuery}`, {}, 12000);
+        const bulkRes = await fetchSafeJSON(`${API}/api/watchlist/quotes?symbols=${symQuery}`, {}, 18000);
         
         // Guardrail 1: Discard superseded response if a newer request started or watchlist changed
         if (seq !== _watchlistReqSeq) return;
@@ -28300,6 +28262,12 @@ async function loadDedicatedWatchlist(options = {}) {
                     if (cardEl && _watchlist.has(sym)) {
                         const compName = companyNames[sym] || `${sym} · NSE Equity`;
                         cardEl.outerHTML = _renderWatchlistCard(sym, q, compName);
+                    }
+                } else if (q && q.isError) {
+                    const cardEl = document.getElementById(`wl-card-${sym}`);
+                    if (cardEl && _watchlist.has(sym)) {
+                        const compName = companyNames[sym] || `${sym} · NSE Equity`;
+                        cardEl.outerHTML = _renderWatchlistCard(sym, { ...q, isLoading: false }, compName);
                     }
                 }
             }).catch(() => {});

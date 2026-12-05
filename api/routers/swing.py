@@ -1579,32 +1579,49 @@ async def get_breakouts(
     symbol_data = svc._daily_data_cache
 
     if not symbol_data:
-        # Check durable snapshot first
+        # Check durable snapshot first — only serve directly if fresh (< 12h old).
+        stale_snap = None
         try:
             from db.runtime_state import get_runtime_state
             cached_snap = await asyncio.to_thread(get_runtime_state, "latest_breakouts")
             if cached_snap and isinstance(cached_snap, dict) and cached_snap.get("all"):
-                cached_snap["source"] = "DURABLE_SNAPSHOT"
-                if "coverage" not in cached_snap:
-                    sc = cached_snap.get("symbols_scanned", len(cached_snap.get("all", [])))
-                    total_cfg = len(getattr(svc, "TOP_NSE_SYMBOLS", []) or []) or 50
-                    cached_snap["coverage"] = {
-                        "configured_universe": total_cfg,
-                        "eligible_universe": total_cfg,
-                        "attempted": sc,
-                        "successful": sc,
-                        "failed": 0,
-                        "skipped": max(0, total_cfg - sc),
-                        "skip_reason": "Focused top liquid symbols in lightweight API mode",
-                        "qualified": cached_snap.get("total_breakouts", 0),
-                    }
-                return cached_snap
+                is_fresh_snap = False
+                ts_raw = cached_snap.get("updated_at")
+                if not ts_raw and cached_snap["all"]:
+                    ts_raw = cached_snap["all"][0].get("timestamp")
+                if ts_raw:
+                    try:
+                        snap_dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+                        if snap_dt.tzinfo is None:
+                            from zoneinfo import ZoneInfo
+                            snap_dt = snap_dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+                        age_sec = (datetime.now(snap_dt.tzinfo) - snap_dt).total_seconds()
+                        is_fresh_snap = 0 <= age_sec < 12 * 3600
+                    except Exception:
+                        is_fresh_snap = False
+                if is_fresh_snap:
+                    cached_snap["source"] = "DURABLE_SNAPSHOT"
+                    if "coverage" not in cached_snap:
+                        sc = cached_snap.get("symbols_scanned", len(cached_snap.get("all", [])))
+                        total_cfg = len(getattr(svc, "TOP_NSE_SYMBOLS", []) or []) or 50
+                        cached_snap["coverage"] = {
+                            "configured_universe": total_cfg,
+                            "eligible_universe": total_cfg,
+                            "attempted": sc,
+                            "successful": sc,
+                            "failed": 0,
+                            "skipped": max(0, total_cfg - sc),
+                            "skip_reason": "Focused top liquid symbols in lightweight API mode",
+                            "qualified": cached_snap.get("total_breakouts", 0),
+                        }
+                    return cached_snap
+                stale_snap = cached_snap
         except Exception as exc:
             logger.debug("Durable breakouts snapshot read skipped: %s", exc)
 
         # On-demand fallback: scan top liquid symbols
         try:
-            symbols = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "LT"]
+            symbols = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "LT", "AXISBANK", "KOTAKBANK"]
             def _fetch_daily():
                 d = {}
                 for s in symbols:
@@ -1616,6 +1633,10 @@ async def get_breakouts(
         except Exception as exc:
             logger.warning("On-demand daily data fetch for breakouts failed: %s", exc)
             symbol_data = {}
+
+        if not symbol_data and stale_snap is not None:
+            stale_snap["source"] = "STALE_DURABLE_FALLBACK"
+            return stale_snap
 
     if not symbol_data:
         return {

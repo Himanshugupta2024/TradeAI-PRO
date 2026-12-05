@@ -430,6 +430,64 @@ async def test_breakouts_endpoint_coverage():
     assert "skipped" in cov
 
 
+@pytest.mark.asyncio
+async def test_breakouts_rejects_stale_snapshot(monkeypatch):
+    """Verify /api/breakouts ignores >12h old latest_breakouts snapshot and rescans fresh bars."""
+    from api import service as svc_mod
+    from api.routers import swing as swing_router
+
+    monkeypatch.setattr(svc_mod, "_daily_data_cache", {})
+    stale_snap = {
+        "all": [{"symbol": "ICICIBANK", "ltp": 1498.5, "timestamp": "2026-11-05T09:55:50"}],
+        "total_breakouts": 1,
+        "updated_at": "2026-11-05T09:55:50",
+        "status": "READY",
+    }
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: stale_snap if k == "latest_breakouts" else default)
+    saved = {}
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: saved.update({k: v}))
+
+    dates = pd.date_range("2026-11-01", periods=25, freq="B")
+    close = [1600.0 + i for i in range(25)]
+    close[-1] = 1700.0
+    sample_df = pd.DataFrame({
+        "timestamp": dates,
+        "open": close,
+        "high": [c + 5.0 for c in close],
+        "low": [c - 5.0 for c in close],
+        "close": close,
+        "volume": [2_000_000.0] * 25,
+    })
+    monkeypatch.setattr(swing_router, "fetch_ohlcv", lambda sym, p, i: sample_df.copy() if sym == "ICICIBANK" else None)
+    monkeypatch.setattr(swing_router, "breakout_scan_all", lambda data, min_strength=30: {
+        "all": [{"symbol": "ICICIBANK", "ltp": 1700.0}],
+        "total_breakouts": 1,
+    })
+
+    res = await swing_router.get_breakouts(min_strength=30)
+    assert res.get("source") != "DURABLE_SNAPSHOT"
+    assert res["all"][0]["ltp"] == 1700.0
+    assert "latest_breakouts" in saved
+
+
+def test_movers_persisted_signals_volume_honesty(monkeypatch):
+    """Verify lightweight movers hydrate volume from snapshot and avoid fake 0.1 Cr values."""
+    from api import service as svc_mod
+
+    monkeypatch.setattr(svc_mod, "_persisted_signals_snapshot", [
+        {"symbol": "TATAMOTORS", "ltp": 433.8, "change_pct": 5.05, "volume": 0},
+        {"symbol": "INFY", "ltp": 1500.0, "change_pct": 1.8, "volume": 0},
+    ])
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: {
+        "prices": {"TATAMOTORS": {"close": 433.8, "volume": 10_000_000}}
+    } if k == "latest_market_snapshot" else default)
+
+    movers = svc_mod._compute_gainers_losers_from_persisted_signals("gainers")
+    by_sym = {m["symbol"]: m for m in movers}
+    assert by_sym["TATAMOTORS"]["volume_cr"] == round(10_000_000 * 433.8 / 1e7, 1)
+    assert by_sym["INFY"]["volume_cr"] is None
+
+
 # ── 10. Macro Heatmap Resilience ───────────────────────────────────────────
 
 @pytest.mark.asyncio

@@ -3072,6 +3072,17 @@ def _compute_gainers_losers_from_persisted_signals(mode: str) -> list[dict]:
     """Compute gainers/losers from hydrated persisted signals / movers snapshot in lightweight mode."""
     from api.feed_client import validate_live_tick
 
+    snap_vols: dict[str, float] = {}
+    try:
+        from db.runtime_state import get_runtime_state
+        mkt_snap = get_runtime_state("latest_market_snapshot")
+        if isinstance(mkt_snap, dict) and isinstance(mkt_snap.get("prices"), dict):
+            for k_sym, p_info in mkt_snap["prices"].items():
+                if isinstance(p_info, dict) and p_info.get("volume"):
+                    snap_vols[str(k_sym).upper().replace(".NS", "").strip()] = float(p_info["volume"] or 0.0)
+    except Exception:
+        pass
+
     results: list[dict] = []
     seen: set[str] = set()
     for s in _persisted_signals_snapshot or []:
@@ -3094,8 +3105,8 @@ def _compute_gainers_losers_from_persisted_signals(mode: str) -> list[dict]:
                 continue
             if abs(pct_change) > 20.0:
                 continue
-            vol_val = float(s.get("volume") or 0.0)
-            vol_cr = round(vol_val * close / 1e7, 1) if vol_val > 0 else 0.1
+            vol_val = float(s.get("volume") or snap_vols.get(sym) or 0.0)
+            vol_cr = round(vol_val * close / 1e7, 1) if vol_val > 0 else None
             results.append(
                 {
                     "symbol": sym,
@@ -3103,7 +3114,7 @@ def _compute_gainers_losers_from_persisted_signals(mode: str) -> list[dict]:
                     "sector": _get_sector_for_symbol(sym),
                     "ltp": round(close, 2),
                     "pct_change": round(pct_change, 2),
-                    "volume_cr": max(vol_cr, 0.1),
+                    "volume_cr": vol_cr,
                     "x_factor": 1.0,
                     "oi_change": None,
                 }
