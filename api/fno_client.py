@@ -229,6 +229,8 @@ def _apply_atr_fallback_if_unbacked(
             "implied_move_1d_pct": fb["implied_move_1d_pct"],
             "implied_move_5d_pct": fb["implied_move_5d_pct"],
             "envelope_source": "ATR_FALLBACK",
+            "feed_status": fb["feed_status"],
+            "feed_reason": fb["feed_reason"],
         })
     return data
 

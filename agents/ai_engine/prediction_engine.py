@@ -1141,12 +1141,15 @@ async def _predict_stock_price_locked(
         if "rsi" not in df_for_ml.columns:
             from agents.feature_engine.indicators import calculate_indicators
             df_for_ml = calculate_indicators(df_for_ml)
-        ml_res = await asyncio.to_thread(
-            predict_advanced,
-            df_for_ml,
-            symbol=clean_sym,
-            offline=True,
-            force_refresh=force_refresh,
+        ml_res = await asyncio.wait_for(
+            asyncio.to_thread(
+                predict_advanced,
+                df_for_ml,
+                symbol=clean_sym,
+                offline=True,
+                force_refresh=force_refresh,
+            ),
+            timeout=7.5,
         )
         if ml_res and isinstance(ml_res, dict):
             prediction_source = ml_res.get("source", "LOCAL_HEURISTIC")
