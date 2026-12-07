@@ -1286,7 +1286,7 @@ _SYMBOL_NEWS_CACHE_TTL = 600  # 10 minutes
 async def run_backtest(
     symbol: str,
     days: int = Query(
-        default=5, ge=5, le=30, description="Backtest window in days (5-30)"
+        default=30, ge=5, le=180, description="Backtest window in days (5-180, default 30)"
     ),
 ):
     """
@@ -1320,7 +1320,12 @@ async def run_backtest(
             return res
 
         provider = "Binance / CCXT" if "/" in clean_sym else "NSE / yFinance"
-        interval_str = "15m" if days <= 10 else "1h"
+        if days <= 10:
+            interval_str = "15m"
+        elif days <= 60:
+            interval_str = "1h"
+        else:
+            interval_str = "1d"
 
         cached_val = svc._market_data.get(clean_sym)
         df = cached_val if isinstance(cached_val, pd.DataFrame) else None
@@ -1335,7 +1340,7 @@ async def run_backtest(
                     if clean_sym in getattr(settings, "FOREX_SYMBOLS", []):
                         from agents.data_ingestion.forex_fetcher import get_forex_ohlcv
                         ext_df = await asyncio.wait_for(
-                            asyncio.to_thread(get_forex_ohlcv, clean_sym, interval_str, max(180, days * 25 + 40)),
+                            asyncio.to_thread(get_forex_ohlcv, clean_sym, interval_str, max(240, days * 25 + 60)),
                             timeout=8.0
                         )
                     else:
@@ -1347,7 +1352,7 @@ async def run_backtest(
                 else:
                     from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol, NSE_SYMBOLS
                     target = NSE_SYMBOLS.get(clean_base, f"{clean_base}.NS")
-                    period_str = "1mo" if days <= 25 else "60d"
+                    period_str = "1mo" if days <= 25 else ("3mo" if days <= 60 else "1y")
                     ext_df = await asyncio.wait_for(
                         asyncio.to_thread(fetch_arbitrary_symbol, target, period_str, interval_str),
                         timeout=8.0
@@ -1359,12 +1364,14 @@ async def run_backtest(
                         )
 
                 if ext_df is not None and not ext_df.empty and len(ext_df) >= 20:
-                    bars_to_use = min(len(ext_df), max(180, days * 25 + 40))
+                    bars_to_use = min(len(ext_df), max(350, days * 25 + 60))
                     slice_df = ext_df.tail(bars_to_use).copy()
                     def _compute_backtest_pipeline(s_df):
                         s_df = calculate_indicators(s_df)
                         s_df = classify_trend(s_df)
-                        regime = detect_regime(s_df)
+                        # Fit regime strictly on causal prefix so signals avoid full-window regime lookahead
+                        prefix_end = max(20, len(s_df) // 2)
+                        regime = detect_regime(s_df.iloc[:prefix_end])
                         return generate_signals(s_df, regime=regime, symbol=clean_sym, offline=True)
                     df = await asyncio.to_thread(_compute_backtest_pipeline, slice_df)
             except Exception as exc:

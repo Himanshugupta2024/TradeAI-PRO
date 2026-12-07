@@ -316,6 +316,34 @@ async def ensure_post_close_eod_feeds_fresh(now_ist: datetime, state: dict) -> b
         except Exception as exc:
             log.debug("[eod-review] next-day picks auto-refresh skipped: %s", exc)
 
+    # 3. Precompute & persist walk-forward validation summaries for LIGHTWEIGHT_API_MODE=true
+    if state.get("last_validation_precompute_date") != today_ist:
+        try:
+            def _check_or_precompute_validation() -> str:
+                from db.runtime_state import get_runtime_state
+                from agents.ai_engine.backtest_validator import (
+                    VALIDATION_SUMMARY_KEY,
+                    precompute_validation_summaries,
+                )
+
+                stored = get_runtime_state(VALIDATION_SUMMARY_KEY)
+                latest_eval = ""
+                if isinstance(stored, dict):
+                    latest = stored.get("latest")
+                    if isinstance(latest, dict):
+                        latest_eval = str(latest.get("evaluated_at") or "")[:10]
+                if latest_eval == today_ist:
+                    return "already_fresh"
+                res = precompute_validation_summaries()
+                return f"updated:{int((res or {}).get('updated') or 0)}"
+
+            val_stat = await asyncio.to_thread(_check_or_precompute_validation)
+            state["last_validation_precompute_date"] = today_ist
+            state["last_validation_precompute_status"] = val_stat
+            changed = True
+        except Exception as exc:
+            log.debug("[eod-review] validation summary precompute skipped: %s", exc)
+
     return changed
 
 

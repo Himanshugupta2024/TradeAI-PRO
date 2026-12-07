@@ -603,6 +603,36 @@ def calculate_volume_profile(
 # Layer 3: Probabilistic 3-Class Ensemble
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _blend_3class_with_binary_vote(
+    prob_up: float,
+    prob_down: float,
+    prob_sideways: float,
+    vote_prob_up: float,
+    vote_prob_down: float,
+    *,
+    logit_scale: float,
+    sideways_weight: float,
+    conv_scale: float,
+) -> Tuple[float, float, float]:
+    """Combine Layer 3 3-class probabilities with a binary UP/DOWN vote in log-odds space."""
+    v_up = max(1.0, min(99.0, float(vote_prob_up)))
+    v_down = max(1.0, min(99.0, float(vote_prob_down)))
+    v_conv = abs(v_up - v_down)
+    side_dampener = max(0.2, 1.0 - (v_conv / conv_scale))
+
+    raw_l_up = np.log(max(prob_up, 0.1)) + ((v_up - 50.0) / logit_scale)
+    raw_l_down = np.log(max(prob_down, 0.1)) + ((v_down - 50.0) / logit_scale)
+    raw_l_side = np.log(max(prob_sideways, 0.1)) + (sideways_weight * side_dampener)
+
+    blended_exp = np.exp(np.array([raw_l_up, raw_l_down, raw_l_side]) - max(raw_l_up, raw_l_down, raw_l_side))
+    blended_probs = (blended_exp / np.sum(blended_exp)) * 100.0
+
+    p_u = round(float(blended_probs[0]), 1)
+    p_d = round(float(blended_probs[1]), 1)
+    p_s = round(max(0.0, 100.0 - p_u - p_d), 1)
+    return p_u, p_d, p_s
+
+
 def compute_3class_probabilities(
     close: float,
     ema20: float,
@@ -661,7 +691,7 @@ def compute_3class_probabilities(
     # 4. Volume Confirmation
     vol_mult = 1.2 if vol_ratio >= 1.2 else 0.9
 
-    composite_score = (trend_val * 0.45 + mom_val * 0.30 + rs_val * 0.25) * vol_mult
+    composite_score = float(np.clip((trend_val * 0.45 + mom_val * 0.30 + rs_val * 0.25) * vol_mult, -0.75, 0.75))
 
     # 5. Volatility (VIX) Sideways Dampener
     sideways_bias = 0.0
@@ -670,11 +700,10 @@ def compute_3class_probabilities(
     elif vix_level > 24.0:
         sideways_bias = 0.20  # Elevated turbulence / indecision
 
-    # Convert to Softmax Logits
-    logit_up = composite_score * 2.2
-    logit_down = -composite_score * 2.2
-    # Sideways logit is highest when composite score is near zero or sideways bias is high
-    logit_sideways = -abs(composite_score) * 2.0 + sideways_bias * 1.5
+    # Calibrated 3-class Softmax (caps max alignment at ~74.8% instead of ~92%, keeping >=50% on strong trends)
+    logit_up = composite_score * 1.20
+    logit_down = -composite_score * 1.20
+    logit_sideways = -abs(composite_score) * 1.15 + sideways_bias * 1.35
 
     # Softmax
     logits = np.array([logit_up, logit_down, logit_sideways], dtype=float)
@@ -690,10 +719,10 @@ def compute_3class_probabilities(
         p_sideways = 0.0
         p_up = round(100.0 - p_down, 1)
 
-    # Calibrated confidence (Platt Sigmoid compression on dominant probability)
+    # Empirical heuristic confidence compressed to [45.0, 78.0] (only ML sidecar should score higher)
     max_p = max(p_up, p_down, p_sideways)
-    confidence = round(float(50.0 + (max_p - 33.3) * 0.75), 1)
-    confidence = min(max(confidence, 45.0), 92.0)
+    confidence = round(float(45.0 + (max_p - 33.3) * 0.65), 1)
+    confidence = min(max(confidence, 45.0), 78.0)
 
     return p_up, p_down, p_sideways, confidence
 
@@ -897,6 +926,7 @@ async def _predict_stock_price_locked(
     chosen_tick = (
         sh_res if isinstance(sh_res, tuple) else (tv_res if isinstance(tv_res, tuple) else None)
     )
+    is_index_sym = clean_sym in ("NIFTY 50", _BENCHMARK_SYMBOL, _VIX_SYMBOL)
     if chosen_tick is not None:
         feed_source, tick_px, tick_hi, tick_lo, tick_vol = chosen_tick
         data_delay_minutes = 0
@@ -906,8 +936,10 @@ async def _predict_stock_price_locked(
                 df.iloc[-1, df.columns.get_loc("high")] = max(float(df["high"].iloc[-1]), tick_hi or tick_px)
             if "low" in df.columns:
                 df.iloc[-1, df.columns.get_loc("low")] = min(float(df["low"].iloc[-1]), tick_lo or tick_px)
-            if "volume" in df.columns and tick_vol:
-                df.iloc[-1, df.columns.get_loc("volume")] = tick_vol
+            if "volume" in df.columns and tick_vol and not is_index_sym:
+                hist_vol_med = float(df["volume"].iloc[:-1].median()) if len(df) > 1 else float(df["volume"].iloc[-1] or 0.0)
+                if hist_vol_med > 0:
+                    df.iloc[-1, df.columns.get_loc("volume")] = tick_vol
 
     # Tier 3: Off-Hours Settlement / Yahoo Fallback
     if not feed_source:
@@ -1083,7 +1115,8 @@ async def _predict_stock_price_locked(
     bb_width_s = calculate_bollinger_width(close_s, 20, 2.0)
     bb_width_val = float(bb_width_s.iloc[-1]) if not bb_width_s.empty else 5.0
 
-    vol_ratio_val = calculate_volume_ratio(vol_s, 20)
+    hist_vol_median = float(vol_s.median()) if (vol_s is not None and not vol_s.empty) else 0.0
+    vol_ratio_val = 1.0 if (is_index_sym or hist_vol_median <= 0.0) else calculate_volume_ratio(vol_s, 20)
     supports, resistances = calculate_swing_pivots(high_s, low_s, close_s, window=5)
 
     st_values, st_dirs = calculate_supertrend(df, period=10, multiplier=3.0)
@@ -1149,7 +1182,7 @@ async def _predict_stock_price_locked(
                 offline=True,
                 force_refresh=force_refresh,
             ),
-            timeout=7.5,
+            timeout=12.0,
         )
         if ml_res and isinstance(ml_res, dict):
             prediction_source = ml_res.get("source", "LOCAL_HEURISTIC")
@@ -1161,27 +1194,21 @@ async def _predict_stock_price_locked(
             del df_for_ml
 
     if ml_res and prediction_source in ("ML_SIDECAR", "ML_ENSEMBLE") and not bool(ml_res.get("is_vetoed", False)):
-        # Synthesize ML probabilities with 3-class distribution
-        ml_p_up = max(1.0, min(99.0, float(ml_res.get("prob_up", 50.0))))
-        ml_p_down = max(1.0, min(99.0, float(ml_res.get("prob_down", 50.0))))
-
-        ml_logit_up = (ml_p_up - 50.0) / 20.0
-        ml_logit_down = (ml_p_down - 50.0) / 20.0
-        ml_conviction = abs(ml_p_up - ml_p_down)
-        sideways_dampener = max(0.2, 1.0 - (ml_conviction / 60.0))
-        ml_logit_side = 0.5 * sideways_dampener
-
-        raw_l_up = np.log(max(prob_up, 0.1)) + ml_logit_up
-        raw_l_down = np.log(max(prob_down, 0.1)) + ml_logit_down
-        raw_l_side = np.log(max(prob_sideways, 0.1)) + ml_logit_side
-
-        blended_exp = np.exp(np.array([raw_l_up, raw_l_down, raw_l_side]) - max(raw_l_up, raw_l_down, raw_l_side))
-        blended_probs = (blended_exp / np.sum(blended_exp)) * 100.0
-
-        prob_up = round(float(blended_probs[0]), 1)
-        prob_down = round(float(blended_probs[1]), 1)
-        prob_sideways = round(max(0.0, 100.0 - prob_up - prob_down), 1)
-        confidence_score = round(float(ml_res.get("confidence", confidence_score)), 1)
+        prob_up, prob_down, prob_sideways = _blend_3class_with_binary_vote(
+            prob_up,
+            prob_down,
+            prob_sideways,
+            float(ml_res.get("prob_up", 50.0)),
+            float(ml_res.get("prob_down", 50.0)),
+            logit_scale=45.0,
+            sideways_weight=0.25,
+            conv_scale=60.0,
+        )
+        # Prefer calibrated win probability when sidecar exposes raw directional margin as `confidence`
+        ml_cal_win = ml_res.get("calibrated_trade_win_probability")
+        ml_raw_conf = ml_res.get("confidence", confidence_score)
+        chosen_conf = float(ml_cal_win if ml_cal_win is not None else ml_raw_conf)
+        confidence_score = round(min(max(chosen_conf, 45.0), 92.0), 1)
 
     # Anomaly veto propagation from Box B / local detector
     is_vetoed = bool(ml_res.get("is_vetoed", False)) if isinstance(ml_res, dict) else False
@@ -1374,7 +1401,11 @@ async def _predict_stock_price_locked(
         "direction": direction,
         "is_vetoed": is_vetoed,
         "anomaly_tier": anomaly_tier,
-        "calibrated_trade_win_probability": (ml_res.get("calibrated_trade_win_probability") if isinstance(ml_res, dict) else None),
+        "calibrated_trade_win_probability": (
+            ml_res.get("calibrated_trade_win_probability")
+            if (isinstance(ml_res, dict) and prediction_source in ("ML_SIDECAR", "ML_ENSEMBLE"))
+            else confidence_score
+        ),
         "model_votes": (ml_res.get("model_votes") if isinstance(ml_res, dict) else None),
         "probabilities": {
             "bullish": prob_up,

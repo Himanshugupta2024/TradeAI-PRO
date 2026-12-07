@@ -38,18 +38,23 @@ async def get_prediction_engine_status() -> Dict[str, Any]:
     sidecar_url = (os.getenv("ML_SIDECAR_URL") or getattr(ml_client, "ML_SIDECAR_URL", "") or "").rstrip("/")
     sidecar_reachable = False
     sidecar_models_ready = False
+    probe_error: Optional[str] = None
     if sidecar_url:
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=4.0) as client:
                 h_resp = await client.get(f"{sidecar_url}/health")
                 if h_resp.status_code == 200:
                     h_data = h_resp.json()
                     sidecar_reachable = isinstance(h_data, dict) and h_data.get("status") in ("ok", "healthy", "alive")
                     sidecar_models_ready = bool(h_data.get("models_ready", False)) if isinstance(h_data, dict) else False
+                else:
+                    probe_error = f"HTTP {h_resp.status_code}"
         except Exception as exc:
+            probe_error = f"{type(exc).__name__}: {exc}"[:120]
             logger.debug("[PredictionStatus] Box B sidecar health probe failed: %s", exc)
             sidecar_reachable = False
 
+    diag = ml_client.get_ml_sidecar_diagnostics() if hasattr(ml_client, "get_ml_sidecar_diagnostics") else {}
     return {
         "engine": "TradeAI PRO 6-Layer Advanced Prediction Engine",
         "version": "1.0.0",
@@ -62,6 +67,8 @@ async def get_prediction_engine_status() -> Dict[str, Any]:
             "configured": bool(sidecar_url),
             "reachable": sidecar_reachable,
             "models_ready": sidecar_models_ready,
+            "probe_error": probe_error,
+            **diag,
         },
         "layers": {
             "L1_market_data": "ACTIVE (Yahoo daily + ^NSEI + ^INDIAVIX, 15m delay tracking)",
@@ -110,9 +117,10 @@ async def get_walk_forward_metrics(
         }
 
     from data.providers.yahoo import YahooProvider
+    from agents.ai_engine.prediction_engine import _align_benchmark_close
 
     provider = YahooProvider(timeout=10.0)
-    ohlcv_map = await provider.get_batch_ohlcv([clean_sym], period="1y", interval="1d")
+    ohlcv_map = await provider.get_batch_ohlcv([clean_sym, "^NSEI", "^INDIAVIX"], period="1y", interval="1d")
     df = ohlcv_map.get(clean_sym)
 
     if df is None or df.empty or len(df) < 120:
@@ -121,6 +129,11 @@ async def get_walk_forward_metrics(
             "status": "INSUFFICIENT_DATA",
             "message": "At least 120 daily bars required for walk-forward validation.",
         }
+
+    nifty_df = df if clean_sym in ("NIFTY 50", "^NSEI") else ohlcv_map.get("^NSEI")
+    vix_df = ohlcv_map.get("^INDIAVIX")
+    bench_s = _align_benchmark_close(df, nifty_df)
+    vix_s = vix_df["close"] if (vix_df is not None and not vix_df.empty and "close" in vix_df.columns) else None
 
     import inspect
     bt_sig = inspect.signature(run_walk_forward_backtest)
@@ -131,6 +144,8 @@ async def get_walk_forward_metrics(
             n_splits=4,
             embargo_bars=5,
             forward_bars=3,
+            benchmark_close=bench_s if not bench_s.empty else None,
+            vix_series=vix_s,
             persist_summary=True,
             symbol=clean_sym,
         )

@@ -265,6 +265,39 @@ def load_validation_summary(symbol: Optional[str] = None) -> Optional[Dict[str, 
     return None
 
 
+def _simulate_barrier_exit(
+    work_df: pd.DataFrame,
+    pos: int,
+    forward_bars: int,
+    pred_class: int,
+    stop_loss: Optional[float],
+    expected_target: Optional[float],
+) -> tuple[float, str]:
+    """
+    Simulate realistic intrabar SL/Target barrier execution over [pos+1 .. pos+forward_bars]
+    with conservative same-bar SL-first ordering and opening-gap fill semantics.
+    """
+    end_idx = min(len(work_df) - 1, pos + max(1, int(forward_bars)))
+    for k in range(pos + 1, end_idx + 1):
+        bar = work_df.iloc[k]
+        bar_open = float(bar.get("open", bar["close"]))
+        bar_high = float(bar.get("high", bar["close"]))
+        bar_low = float(bar.get("low", bar["close"]))
+
+        if pred_class == 1:
+            if stop_loss is not None and stop_loss > 0 and (bar_open <= stop_loss or bar_low <= stop_loss):
+                return min(bar_open, float(stop_loss)), "STOP_LOSS"
+            if expected_target is not None and expected_target > 0 and (bar_open >= expected_target or bar_high >= expected_target):
+                return max(bar_open, float(expected_target)), "TARGET"
+        elif pred_class == -1:
+            if stop_loss is not None and stop_loss > 0 and (bar_open >= stop_loss or bar_high >= stop_loss):
+                return max(bar_open, float(stop_loss)), "STOP_LOSS"
+            if expected_target is not None and expected_target > 0 and (bar_open <= expected_target or bar_low <= expected_target):
+                return min(bar_open, float(expected_target)), "TARGET"
+
+    return float(work_df["close"].iloc[end_idx]), "TIME_EXIT"
+
+
 def run_walk_forward_backtest(
     df: pd.DataFrame,
     n_splits: int = 4,
@@ -435,6 +468,7 @@ def run_walk_forward_backtest(
                 supports=supports,
                 resistances=resistances,
                 vix_level=vix_val,
+                horizon_bars=forward_bars,
             )
 
             test_probs[i] = [p_up / 100.0, p_down / 100.0, p_side / 100.0]
@@ -459,19 +493,28 @@ def run_walk_forward_backtest(
                     correct_dir += 1
 
                 entry_p = c
-                # Full forward_bars exit (no fold-tail truncation; work_df has +forward_bars)
-                exit_p = float(work_df["close"].iloc[pos + forward_bars])
                 shares = 100
+                sl_lvl = range_res.get("stop_loss")
+                pred_target = float(range_res.get("expected_target") or entry_p)
+                exit_p, exit_reason = _simulate_barrier_exit(
+                    work_df,
+                    pos,
+                    forward_bars,
+                    pred_class,
+                    float(sl_lvl) if sl_lvl is not None else None,
+                    pred_target,
+                )
 
                 raw_pnl = (exit_p - entry_p) * shares if pred_class == 1 else (entry_p - exit_p) * shares
                 cost = calculate_indian_transaction_costs(entry_p, exit_p, shares=shares)["total_cost"]
                 net_pnl = raw_pnl - cost
-                pred_target = float(range_res.get("expected_target") or entry_p)
+                horizon_close = float(work_df["close"].iloc[min(len(work_df) - 1, pos + forward_bars)])
                 trades.append({
                     "raw_pnl": raw_pnl,
                     "net_pnl": net_pnl,
                     "win": 1 if net_pnl > 0 else 0,
-                    "error": abs(exit_p - pred_target),
+                    "error": abs(horizon_close - pred_target),
+                    "exit_reason": exit_reason,
                 })
 
         fold_brier = compute_multiclass_brier_score(test_probs, test_y)
@@ -530,3 +573,90 @@ def run_walk_forward_backtest(
     if persist_summary:
         save_validation_summary(summary, symbol=symbol)
     return summary
+
+
+_DEFAULT_VALIDATION_SYMBOLS = (
+    "NIFTY 50",
+    "RELIANCE",
+    "HDFCBANK",
+    "TCS",
+    "INFY",
+    "ICICIBANK",
+    "SBIN",
+    "BHARTIARTL",
+)
+
+
+def precompute_validation_summaries(
+    symbols: Optional[List[str]] = None,
+    *,
+    period: str = "1y",
+    n_splits: int = 4,
+    embargo_bars: int = 5,
+    forward_bars: int = 3,
+    fetch_batch_fn=None,
+) -> Dict[str, Any]:
+    """
+    Precompute and persist walk-forward validation summaries to Supabase (`prediction_validation_summary:v1`)
+    so LIGHTWEIGHT_API_MODE=true can serve real per-symbol OOS calibration metrics.
+    """
+    target_syms = [str(s).strip().upper().replace(".NS", "") for s in (symbols or list(_DEFAULT_VALIDATION_SYMBOLS)) if str(s).strip()]
+    if not target_syms:
+        return {"ok": True, "updated": 0, "symbols": []}
+
+    ohlcv_map: Dict[str, pd.DataFrame] = {}
+    if fetch_batch_fn is not None:
+        ohlcv_map = fetch_batch_fn(target_syms + ["^NSEI", "^INDIAVIX"]) or {}
+    else:
+        import asyncio
+        from data.providers.yahoo import YahooProvider
+
+        fetch_list = list(dict.fromkeys(target_syms + ["^NSEI", "^INDIAVIX"]))
+
+        async def _dl():
+            return await YahooProvider(timeout=12.0).get_batch_ohlcv(fetch_list, period=period, interval="1d")
+
+        try:
+            try:
+                asyncio.get_running_loop()
+                # Caller should avoid blocking running loop without to_thread
+                ohlcv_map = {}
+            except RuntimeError:
+                ohlcv_map = asyncio.run(_dl()) or {}
+        except Exception as exc:
+            logger.warning("[ValidationPrecompute] Batch download failed: %s", exc)
+            ohlcv_map = {}
+
+    nifty_df = ohlcv_map.get("^NSEI")
+    vix_df = ohlcv_map.get("^INDIAVIX")
+    bench_s = nifty_df["close"] if (nifty_df is not None and not nifty_df.empty and "close" in nifty_df.columns) else None
+    vix_s = vix_df["close"] if (vix_df is not None and not vix_df.empty and "close" in vix_df.columns) else None
+
+    updated_syms: List[str] = []
+    for sym in target_syms:
+        df = ohlcv_map.get(sym)
+        if (df is None or df.empty) and sym == "NIFTY 50":
+            df = nifty_df
+        if df is None or df.empty or len(df) < 120:
+            continue
+        try:
+            res = run_walk_forward_backtest(
+                df,
+                n_splits=n_splits,
+                embargo_bars=embargo_bars,
+                forward_bars=forward_bars,
+                benchmark_close=bench_s,
+                vix_series=vix_s,
+                persist_summary=True,
+                symbol=sym,
+            )
+            if res.get("status") == "VALIDATED":
+                updated_syms.append(sym)
+        except Exception as exc:
+            logger.debug("[ValidationPrecompute] Failed for %s: %s", sym, exc)
+
+    return {
+        "ok": True,
+        "updated": len(updated_syms),
+        "symbols": updated_syms,
+    }

@@ -406,20 +406,25 @@ class Backtester:
         gross_inrs = [t.gross_pnl_inr for t in trades]
         cost_inrs = [t.trade_cost_inr for t in trades]
 
-        wins = [p for p in pnls if p > 0]
-        losses = [p for p in pnls if p <= 0]
-        win_pcts = [p for p in pnl_pcts if p > 0]
-        loss_pcts = [p for p in pnl_pcts if p <= 0]
+        # Count winners strictly on net PnL (after brokerage, STT, GST, slippage)
+        net_pcts = [
+            (t.net_pnl_inr / (t.entry_price * max(t.shares, 1))) * 100.0 if t.entry_price > 0 else t.pnl_pct
+            for t in trades
+        ]
+        net_wins = [n for n in net_inrs if n > 0]
+        net_losses = [n for n in net_inrs if n <= 0]
+        win_pcts = [pct for pct, n in zip(net_pcts, net_inrs) if n > 0]
+        loss_pcts = [pct for pct, n in zip(net_pcts, net_inrs) if n <= 0]
 
-        result.winning_trades = len(wins)
-        result.losing_trades = len(losses)
-        result.win_rate = (result.winning_trades / result.total_trades) * 100.0
-        
+        result.winning_trades = len(net_wins)
+        result.losing_trades = len(net_losses)
+        result.win_rate = round((result.winning_trades / result.total_trades) * 100.0, 1)
+
         # Explicit points vs INR cash vs percentages
         result.points_pnl = round(sum(pnls), 2)
         result.total_pnl = result.points_pnl  # Backward-compatible alias
         result.total_pnl_pct = round(sum(pnl_pcts), 2)
-        
+
         result.net_pnl_inr = round(sum(net_inrs), 2)
         total_gross_inr = sum(gross_inrs)
         total_costs_inr = sum(cost_inrs)
@@ -437,19 +442,18 @@ class Backtester:
         result.stats_available = bool(result.total_trades >= 20)
         result.min_trades_for_stats = 20
 
-
         result.avg_win = float(np.mean(win_pcts)) if win_pcts else 0.0
         result.avg_loss = float(np.mean(loss_pcts)) if loss_pcts else 0.0
 
-        # Expectancy % per trade = (Win Rate * Avg Win) - (Loss Rate * |Avg Loss|)
+        # Net Expectancy % per trade = (Win Rate * Avg Net Win) - (Loss Rate * |Avg Net Loss|)
         win_prob = result.winning_trades / result.total_trades
         loss_prob = result.losing_trades / result.total_trades
         result.expectancy_pct = round((win_prob * result.avg_win) - (loss_prob * abs(result.avg_loss)), 2)
 
-        # Profit Factor = gross profit / gross loss
-        gross_profit = sum(wins) if wins else 0.0
-        gross_loss = abs(sum(losses)) if losses else 1.0  # Avoid div/0
-        result.profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else float("inf")
+        # Net Profit Factor = gross net profits / gross net losses (JSON-safe without inf)
+        gross_profit = sum(net_wins) if net_wins else 0.0
+        gross_loss = abs(sum(net_losses)) if net_losses else 0.0
+        result.profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (2.0 if gross_profit > 0 else 0.0)
 
         # Max Drawdown (from portfolio equity curve)
         equity = [self.initial_capital]
@@ -461,20 +465,30 @@ class Backtester:
         result.max_drawdown = float(round(drawdown.max(), 2))
         result.max_drawdown_pct = float(round((drawdown / peak).max() * 100.0, 1)) if peak.max() > 0 else 0.0
 
-        # Sharpe Ratio (annualized, assuming daily returns)
-        if len(pnl_pcts) > 1:
-            returns = np.array(pnl_pcts) / 100.0
+        # Holding-period-adjusted Sharpe Ratio (uses net trade returns & actual avg trade duration)
+        if len(net_pcts) > 1:
+            returns = np.array(net_pcts) / 100.0
             mean_ret = np.mean(returns)
             std_ret = np.std(returns, ddof=1)
-            result.sharpe_ratio = round(float((mean_ret / std_ret) * np.sqrt(252)), 2) if std_ret > 0 else 0.0
+            hold_days = []
+            for t in trades:
+                try:
+                    dt_s = (pd.Timestamp(t.exit_time) - pd.Timestamp(t.entry_time)).total_seconds()
+                    if dt_s > 0:
+                        hold_days.append(max(1.0, dt_s / 86400.0))
+                except Exception:
+                    pass
+            avg_hold = float(np.mean(hold_days)) if hold_days else 1.0
+            periods_per_year = min(252.0, max(12.0, 252.0 / max(avg_hold, 1.0)))
+            result.sharpe_ratio = round(float((mean_ret / std_ret) * np.sqrt(periods_per_year)), 2) if std_ret > 0 else 0.0
         else:
             result.sharpe_ratio = 0.0
 
-        # Max consecutive losses
+        # Max consecutive losses (net-basis)
         max_consec = 0
         current_consec = 0
-        for pnl in pnls:
-            if pnl <= 0:
+        for n_inr in net_inrs:
+            if n_inr <= 0:
                 current_consec += 1
                 max_consec = max(max_consec, current_consec)
             else:

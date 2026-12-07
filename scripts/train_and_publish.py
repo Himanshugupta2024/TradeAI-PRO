@@ -671,6 +671,13 @@ def main():
     if args.publish:
         if fractional_acc is None:
             raise RuntimeError("Cannot publish bundle without valid OOS/validation accuracy")
+        try:
+            from agents.ai_engine.backtest_validator import precompute_validation_summaries
+            val_pre = precompute_validation_summaries(symbols=["NIFTY 50"] + list(loaded_symbols)[:10])
+            log.info("Precomputed walk-forward validation summaries: %s", val_pre)
+            summary["validation_precompute"] = val_pre
+        except Exception as val_exc:
+            log.warning("Validation summary precompute skipped: %s", val_exc)
         log.info("Publishing trained models to database (source=%s)...", args.source)
         from api.model_sync import publish_models_dir
         publish_res = publish_models_dir(

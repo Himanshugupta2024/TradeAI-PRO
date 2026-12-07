@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 
 ML_SIDECAR_URL = os.environ.get("ML_SIDECAR_URL", "").rstrip("/")
 ML_INTERNAL_TOKEN = os.environ.get("ML_INTERNAL_TOKEN", "")
-# Tight timeout to protect caller threads from event loop starvation
-ML_SIDECAR_TIMEOUT_SEC = float(os.environ.get("ML_SIDECAR_TIMEOUT_SEC", "6.0"))
+# Allow sufficient headroom for Render Box B cross-region inference & model deserialization
+ML_SIDECAR_TIMEOUT_SEC = float(os.environ.get("ML_SIDECAR_TIMEOUT_SEC", "10.0"))
 ML_SIDECAR_COOLDOWN_SEC = float(os.environ.get("ML_SIDECAR_COOLDOWN_SEC", "60.0"))
 ML_SIDECAR_FAILURES_TO_TRIP = int(os.environ.get("ML_SIDECAR_FAILURES_TO_TRIP", "2"))
 
@@ -31,14 +31,28 @@ _async_client: Optional[httpx.AsyncClient] = None
 _last_warn_time: float = 0.0
 _consecutive_failures: int = 0
 _cooldown_until: float = 0.0
+_last_error: Optional[str] = None
 
 
 def reset_ml_sidecar_state() -> None:
     """Reset in-process ML sidecar circuit breaker and warn throttle state."""
-    global _last_warn_time, _consecutive_failures, _cooldown_until
+    global _last_warn_time, _consecutive_failures, _cooldown_until, _last_error
     _last_warn_time = 0.0
     _consecutive_failures = 0
     _cooldown_until = 0.0
+    _last_error = None
+
+
+def get_ml_sidecar_diagnostics() -> Dict[str, Any]:
+    """Return non-blocking in-process diagnostics for Box B sidecar health/errors."""
+    remaining = max(0.0, round(_cooldown_until - time.monotonic(), 1)) if _is_circuit_open() else 0.0
+    return {
+        "circuit_open": _is_circuit_open(),
+        "cooldown_remaining_sec": remaining,
+        "consecutive_failures": _consecutive_failures,
+        "timeout_sec": ML_SIDECAR_TIMEOUT_SEC,
+        "last_error": _last_error,
+    }
 
 
 def _is_circuit_open() -> bool:
@@ -46,14 +60,16 @@ def _is_circuit_open() -> bool:
 
 
 def _record_sidecar_success() -> None:
-    global _consecutive_failures, _cooldown_until
+    global _consecutive_failures, _cooldown_until, _last_error
     _consecutive_failures = 0
     _cooldown_until = 0.0
+    _last_error = None
 
 
 def _record_sidecar_failure(symbol: str, exc: Exception) -> None:
-    global _consecutive_failures, _cooldown_until
+    global _consecutive_failures, _cooldown_until, _last_error
     _consecutive_failures += 1
+    _last_error = f"{type(exc).__name__}: {exc}"[:160]
     threshold = max(1, ML_SIDECAR_FAILURES_TO_TRIP)
     if _consecutive_failures >= threshold:
         _cooldown_until = time.monotonic() + max(1.0, ML_SIDECAR_COOLDOWN_SEC)
@@ -124,6 +140,7 @@ def _build_infer_request(
 
 def _parse_infer_response(symbol: str, resp: httpx.Response) -> tuple[Optional[Dict[str, Any]], bool]:
     """Return (result_or_none, should_retry_transient)."""
+    global _last_error
     if resp.status_code == 200:
         data = resp.json()
         if isinstance(data, dict):
@@ -131,8 +148,11 @@ def _parse_infer_response(symbol: str, resp: httpx.Response) -> tuple[Optional[D
             _record_sidecar_success()
             return data, False
     if resp.status_code in (502, 503):
+        _last_error = f"HTTP {resp.status_code} (transient wake/unavailable)"
         return None, True
-    logger.debug("ML sidecar responded %s for %s: %s", resp.status_code, symbol, resp.text)
+    err_detail = (resp.text or "")[:120].strip()
+    _last_error = f"HTTP {resp.status_code}: {err_detail}"
+    _log_sidecar_failure(symbol, RuntimeError(f"HTTP {resp.status_code}: {err_detail}"))
     if resp.status_code >= 500:
         _record_sidecar_failure(symbol, RuntimeError(f"HTTP {resp.status_code}"))
     return None, False

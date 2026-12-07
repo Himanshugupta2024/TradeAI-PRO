@@ -15281,7 +15281,7 @@ async function loadModalBacktest(symbol) {
         const perTradeCost = Number(data.per_trade_cost_pct ?? (tradeCount > 0 ? estCosts / tradeCount : 0));
         const costDrag = Number(data.cost_drag_pct ?? (grossRet > 0 ? (estCosts / Math.abs(grossRet)) * 100 : 0));
 
-        const dataWindow = `Data: ${data.bars || data.bars_used || 0} bars (${data.timeframe || '15m'}) · ${data.window_days || 5}d`;
+        const dataWindow = `Data: ${data.bars || data.bars_used || 0} bars (${data.timeframe || '1h'}) · ${data.window_days || 30}d`;
 
         section.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;gap:6px;">

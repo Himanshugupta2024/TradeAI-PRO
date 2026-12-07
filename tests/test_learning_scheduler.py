@@ -105,6 +105,11 @@ def test_eod_feeds_freshness_dispatches_stale_nightly_swing(monkeypatch):
     monkeypatch.setattr("db.swing_store.load_latest_scan", lambda: {"scan_date": "2026-12-03"})
     monkeypatch.setattr(cycle_scheduler, "dispatch_workflow", _fake_dispatch)
     monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k: {"source_session_date": "2026-12-07"})
+    val_calls = []
+    monkeypatch.setattr(
+        "agents.ai_engine.backtest_validator.precompute_validation_summaries",
+        lambda *a, **kw: (val_calls.append(True) or {"ok": True, "updated": 8, "symbols": ["RELIANCE"]}),
+    )
 
     state = {}
     now = _ist(2026, 12, 7, 16, 15)
@@ -112,4 +117,6 @@ def test_eod_feeds_freshness_dispatches_stale_nightly_swing(monkeypatch):
     assert changed is True
     assert dispatched == [("nightly_swing_scan.yml", {"universe": "nifty500", "ignore_holiday": "false"})]
     assert state["last_swing_dispatch_date"] == "2026-12-07"
+    assert state["last_validation_precompute_date"] == "2026-12-07"
+    assert val_calls == [True]
 

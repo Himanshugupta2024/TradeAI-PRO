@@ -217,3 +217,26 @@ class TestSignalGenerator:
         result = signal_generator_for_backtest(train, test)
         assert "signal" in result.columns
         assert len(result) == len(test)
+
+
+def test_backtester_counts_winners_on_net_pnl_after_costs():
+    """Marginally positive gross price moves eroded by transaction costs must count as losses."""
+    ts = pd.date_range("2026-11-02 09:15", periods=4, freq="D")
+    # Enter at bar 1 open=1000.0, TP=1000.5 -> +0.05% gross, well below ~0.29% delivery roundtrip cost
+    df = pd.DataFrame({
+        "timestamp": ts,
+        "open": [1000.0, 1000.0, 1000.2, 1000.3],
+        "high": [1000.1, 1000.5, 1000.4, 1000.4],
+        "low": [999.0, 999.5, 999.5, 999.5],
+        "close": [1000.0, 1000.4, 1000.3, 1000.3],
+        "volume": [10000.0] * 4,
+        "signal": ["LONG", "HOLD", "HOLD", "HOLD"],
+        "stop_loss": [990.0, np.nan, np.nan, np.nan],
+        "target": [1000.5, np.nan, np.nan, np.nan],
+    })
+    res = Backtester(initial_capital=100_000.0, slippage_pct=0.0, cost_profile="delivery").run(df)
+    assert res.total_trades == 1
+    assert res.trades[0].gross_pnl_inr > 0
+    assert res.trades[0].net_pnl_inr < 0
+    assert res.winning_trades == 0
+    assert res.win_rate == 0.0
