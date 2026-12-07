@@ -1350,21 +1350,33 @@ async def run_backtest(
                             timeout=8.0
                         )
                 else:
+                    from data.providers.yahoo import YahooProvider
                     from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol, NSE_SYMBOLS
                     target = NSE_SYMBOLS.get(clean_base, f"{clean_base}.NS")
                     period_str = "1mo" if days <= 25 else ("3mo" if days <= 60 else "1y")
-                    ext_df = await asyncio.wait_for(
-                        asyncio.to_thread(fetch_arbitrary_symbol, target, period_str, interval_str),
-                        timeout=8.0
-                    )
+                    ext_df = None
+                    try:
+                        yp_map = await asyncio.wait_for(
+                            YahooProvider(timeout=10.0).get_batch_ohlcv([clean_base], period=period_str, interval=interval_str),
+                            timeout=12.0,
+                        )
+                        ext_df = yp_map.get(clean_base) if isinstance(yp_map, dict) else None
+                    except Exception:
+                        ext_df = None
+                    if ext_df is None or ext_df.empty:
+                        ext_df = await asyncio.wait_for(
+                            asyncio.to_thread(fetch_arbitrary_symbol, target, period_str, interval_str),
+                            timeout=10.0,
+                        )
                     if ext_df is None or ext_df.empty:
                         ext_df = await asyncio.wait_for(
                             asyncio.to_thread(fetch_arbitrary_symbol, f"{clean_base}.NS", period_str, interval_str),
-                            timeout=8.0
+                            timeout=10.0,
                         )
 
                 if ext_df is not None and not ext_df.empty and len(ext_df) >= 20:
-                    bars_to_use = min(len(ext_df), max(350, days * 25 + 60))
+                    bars_cap = 220 if days <= 60 else 250
+                    bars_to_use = min(len(ext_df), bars_cap)
                     slice_df = ext_df.tail(bars_to_use).copy()
                     def _compute_backtest_pipeline(s_df):
                         s_df = calculate_indicators(s_df)
@@ -1372,7 +1384,14 @@ async def run_backtest(
                         # Fit regime strictly on causal prefix so signals avoid full-window regime lookahead
                         prefix_end = max(20, len(s_df) // 2)
                         regime = detect_regime(s_df.iloc[:prefix_end])
-                        return generate_signals(s_df, regime=regime, symbol=clean_sym, offline=True)
+                        neutral_ai = pd.Series(50.0, index=s_df.index, dtype=float)
+                        return generate_signals(
+                            s_df,
+                            ai_confidence=neutral_ai,
+                            regime=regime,
+                            symbol=clean_sym,
+                            offline=True,
+                        )
                     df = await asyncio.to_thread(_compute_backtest_pipeline, slice_df)
             except Exception as exc:
                 logger.error("Backtest on-demand fetch failed for %s (%sd): %s", clean_sym, days, exc)

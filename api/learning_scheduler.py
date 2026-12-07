@@ -328,11 +328,13 @@ async def ensure_post_close_eod_feeds_fresh(now_ist: datetime, state: dict) -> b
 
                 stored = get_runtime_state(VALIDATION_SUMMARY_KEY)
                 latest_eval = ""
+                sym_count = 0
                 if isinstance(stored, dict):
+                    sym_count = len(stored.get("by_symbol") or {}) if isinstance(stored.get("by_symbol"), dict) else 0
                     latest = stored.get("latest")
                     if isinstance(latest, dict):
                         latest_eval = str(latest.get("evaluated_at") or "")[:10]
-                if latest_eval == today_ist:
+                if latest_eval == today_ist and sym_count >= 6:
                     return "already_fresh"
                 res = precompute_validation_summaries()
                 return f"updated:{int((res or {}).get('updated') or 0)}"

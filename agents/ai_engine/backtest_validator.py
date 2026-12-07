@@ -35,7 +35,7 @@ _EOD_IST = datetime(2026, 1, 1, 16, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 def label_3class_swing(
     df: pd.DataFrame,
     forward_bars: int = 3,
-    atr_multiplier: float = 1.5,
+    atr_multiplier: float = 0.75,
 ) -> pd.Series:
     """
     Labels each bar into 3 swing classes based on forward N-bar return vs ATR:
@@ -623,6 +623,14 @@ def precompute_validation_summaries(
                 ohlcv_map = {}
             except RuntimeError:
                 ohlcv_map = asyncio.run(_dl()) or {}
+                missing = [s for s in target_syms if s not in ohlcv_map and not (s == "NIFTY 50" and "^NSEI" in ohlcv_map)]
+                for msym in missing[:4]:
+                    try:
+                        m_res = asyncio.run(YahooProvider(timeout=8.0).get_batch_ohlcv([msym], period=period, interval="1d")) or {}
+                        if msym in m_res and not getattr(m_res[msym], "empty", True):
+                            ohlcv_map[msym] = m_res[msym]
+                    except Exception:
+                        pass
         except Exception as exc:
             logger.warning("[ValidationPrecompute] Batch download failed: %s", exc)
             ohlcv_map = {}
