@@ -94,10 +94,12 @@ def is_verified_fno_symbol(symbol: str) -> bool:
     return False
 
 
-def _resolve_research_universe(limit: int = 40) -> List[str]:
+def _resolve_research_universe(limit: int = 50) -> List[str]:
     """
-    Resolve liquid NSE equity research universe dynamically via resolve_dynamic_nse_universe(),
-    prioritizing Tier-1 large/mid-caps and excluding demerged tickers (TATAMOTORS).
+    Resolve liquid NSE equity research universe dynamically:
+      1. Active NIFTY 500 Dynamic Selector rankings (Swing + Intraday) & today's Swing scan
+      2. Liquid Tier-1 large/mid-caps
+      3. Remaining NIFTY 500 constituents (excluding demerged TATAMOTORS)
     """
     ordered: List[str] = []
     seen: set[str] = set()
@@ -105,17 +107,50 @@ def _resolve_research_universe(limit: int = 40) -> List[str]:
 
     def _add(sym: str) -> None:
         clean = (sym or "").strip().upper().replace(".NS", "")
-        if not clean or clean == "TATAMOTORS" or "/" in clean or clean in seen:
+        if not clean or clean == "TATAMOTORS" or "/" in clean or clean in seen or clean in {"NIFTY 50", "BANKNIFTY", "SENSEX"}:
             return
         seen.add(clean)
         ordered.append(clean)
 
+    # 1. Prioritize active NIFTY 500 Dynamic Selector candidates so daily movers aren't crowded out by Tier-1
+    try:
+        from agents.selector.reselector import load_daily_selection_snapshot
+
+        snap = load_daily_selection_snapshot()
+        if isinstance(snap, dict):
+            for key in ("swing_rankings", "intraday_rankings", "top_selections", "stage_b_preview"):
+                for item in snap.get(key) or []:
+                    if len(ordered) >= limit:
+                        break
+                    if isinstance(item, dict) and item.get("symbol"):
+                        _add(str(item["symbol"]))
+    except Exception as exc:
+        logger.debug("Next-Day dynamic selector snapshot load skipped: %s", exc)
+
+    # 2. Include today's fresh SwingSpectrum database candidates if present
+    try:
+        from db import swing_store
+
+        today_str = datetime.now(_IST).date().isoformat()
+        latest_sw = swing_store.load_latest_scan()
+        if isinstance(latest_sw, dict) and str(latest_sw.get("scan_date") or "")[:10] == today_str:
+            for item in (latest_sw.get("setups") or [])[:15]:
+                if len(ordered) >= limit:
+                    break
+                if isinstance(item, dict) and item.get("symbol"):
+                    _add(str(item["symbol"]))
+    except Exception:
+        pass
+
+    # 3. Broaden with NIFTY 500 + Tier-1 liquid equities
     try:
         from agents.selector.universe import resolve_dynamic_nse_universe
         dyn_syms, _ = resolve_dynamic_nse_universe()
         if dyn_syms:
             dyn_set = {s.strip().upper().replace(".NS", "") for s in dyn_syms}
             for s in TIER1_RESEARCH_UNIVERSE:
+                if len(ordered) >= limit:
+                    break
                 if s in dyn_set:
                     _add(s)
             for s in dyn_syms:
@@ -1299,7 +1334,8 @@ def _get_daily_candles_for_symbol(
         today_real = datetime.now(_IST).date()
         is_recent_source = source_date <= today_real and (today_real - source_date).days <= 7
         if sanitized is None or (is_recent_source and last_bar is not None and last_bar < source_date):
-            direct_df = fetch_arbitrary_symbol(f"{symbol}.NS", period="100d", interval="1d")
+            direct_sym = symbol if (symbol.startswith("^") or symbol.endswith((".NS", ".BO"))) else f"{symbol}.NS"
+            direct_df = fetch_arbitrary_symbol(direct_sym, period="100d", interval="1d")
             direct_san = _sanitize_daily_bars(direct_df, symbol, ref_dt=ref_dt, completed_only=completed_only) if direct_df is not None and len(direct_df) >= 15 else None
             direct_bar = _extract_last_bar_date(direct_san) if direct_san is not None else None
             if direct_san is not None and (last_bar is None or (direct_bar is not None and direct_bar > last_bar)):
@@ -1332,19 +1368,46 @@ def _detect_benchmark_trend(
     """
     Evaluate NIFTY 50 (^NSEI) daily candle trend to determine overall market regime.
     Returns (regime: "BULLISH" | "BEARISH" | "NEUTRAL", summary: str).
-    Uses genuine completed exchange bars with outlier protection.
+    Uses genuine completed exchange bars with post-close live quote sync & outlier protection.
     """
     try:
-        from agents.market_intelligence.nse_fetcher import fetch_arbitrary_symbol
-        raw_df = fetch_arbitrary_symbol("^NSEI", period="60d", interval="1d")
-        df = _sanitize_daily_bars(raw_df, "^NSEI", ref_dt=ref_dt, completed_only=True) if raw_df is not None else None
+        now_ist = _to_ist(ref_dt)
+        eff_src_date = source_date or now_ist.date()
+        df = _get_daily_candles_for_symbol("^NSEI", eff_src_date, ref_dt=ref_dt, completed_only=True)
         if df is not None and len(df) >= 20:
-            closes = df["close"].dropna()
+            closes = df["close"].dropna().astype(float).tolist()
+            last_bar_dt = _extract_last_bar_date(df)
+            today_real = datetime.now(_IST).date()
+            if (
+                now_ist.time() >= _MARKET_CLOSE_IST
+                and (today_real - eff_src_date).days <= 2
+                and (last_bar_dt is None or last_bar_dt < eff_src_date)
+                and closes
+            ):
+                try:
+                    import asyncio as _aio
+                    from data.providers.tradingview import TradingViewProvider
+
+                    async def _fetch_tv_nifty():
+                        return await TradingViewProvider(timeout=2.5).get_quote("NIFTY 50")
+
+                    try:
+                        _aio.get_running_loop()
+                        tv_q = None
+                    except RuntimeError:
+                        tv_q = _aio.run(_fetch_tv_nifty())
+
+                    if tv_q and tv_q.is_valid() and tv_q.price > 0 and abs(tv_q.price / closes[-1] - 1.0) <= 0.15:
+                        closes.append(float(tv_q.price))
+                except Exception:
+                    pass
+
             if len(closes) >= 20:
-                c = float(closes.iloc[-1])
-                ema20 = float(closes.ewm(span=20, adjust=False).mean().iloc[-1])
-                ema50 = float(closes.ewm(span=min(50, len(closes)), adjust=False).mean().iloc[-1])
-                chg5d = float((c - closes.iloc[-5]) / closes.iloc[-5] * 100) if len(closes) >= 5 else 0.0
+                c_series = pd.Series(closes, dtype=float)
+                c = float(c_series.iloc[-1])
+                ema20 = float(c_series.ewm(span=20, adjust=False).mean().iloc[-1])
+                ema50 = float(c_series.ewm(span=min(50, len(c_series)), adjust=False).mean().iloc[-1])
+                chg5d = float((c - c_series.iloc[-5]) / c_series.iloc[-5] * 100) if len(c_series) >= 5 else 0.0
 
                 if c > ema20 and ema20 > ema50 and chg5d > 0.2:
                     return (

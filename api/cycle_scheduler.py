@@ -149,10 +149,8 @@ def local_cycle_allowed(env: Optional[dict] = None) -> tuple[bool, str]:
     return True, ""
 
 
-async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
-    """POST a workflow_dispatch to the autonomous cycle workflow."""
-    if not universe:
-        universe = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip() or "dynamic"
+async def dispatch_workflow(workflow_file: str, inputs: Optional[dict[str, Any]] = None) -> dict:
+    """POST a workflow_dispatch event to any workflow on the configured GitHub repository."""
     token = _github_token()
     repo = _github_repo()
     if not token:
@@ -160,7 +158,7 @@ async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
 
     import httpx
 
-    url = f"https://api.github.com/repos/{repo}/actions/workflows/{_WORKFLOW_FILE}/dispatches"
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_file}/dispatches"
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -169,13 +167,13 @@ async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
     }
     body = {
         "ref": "main",
-        "inputs": {"universe": universe, "force_scan": "false", "dry_run": "false"},
+        "inputs": inputs or {},
     }
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.post(url, headers=headers, json=body)
         if res.status_code in (201, 204):
-            return {"ok": True, "status": res.status_code, "repo": repo}
+            return {"ok": True, "status": res.status_code, "repo": repo, "workflow": workflow_file}
         return {
             "ok": False,
             "status": res.status_code,
@@ -183,6 +181,16 @@ async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
         }
     except Exception as exc:  # network/HTTP failure must never kill the loop
         return {"ok": False, "error": str(exc)}
+
+
+async def dispatch_cycle(*, universe: Optional[str] = None) -> dict:
+    """POST a workflow_dispatch to the autonomous cycle workflow."""
+    if not universe:
+        universe = os.getenv("AUTONOMOUS_DEFAULT_UNIVERSE", "dynamic").strip() or "dynamic"
+    return await dispatch_workflow(
+        _WORKFLOW_FILE,
+        {"universe": universe, "force_scan": "false", "dry_run": "false"},
+    )
 
 
 def _read_state() -> dict:

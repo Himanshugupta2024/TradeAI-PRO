@@ -4454,6 +4454,107 @@ def _assign_setup_percentiles(setups: list[dict]) -> None:
         setup["setup_percentile"] = pct[idx]
 
 
+def _is_recent_trading_date(date_str: str | None) -> bool:
+    if not date_str:
+        return False
+    try:
+        now_ist = datetime.now(_IST)
+        today_ist = now_ist.date()
+        d_date = datetime.strptime(str(date_str)[:10], "%Y-%m-%d").date()
+        calendar_days = (today_ist - d_date).days
+        if now_ist.weekday() < 5:
+            return calendar_days <= 1 and calendar_days >= 0
+        return calendar_days <= 2 and calendar_days >= 0
+    except Exception:
+        return False
+
+
+def _build_dynamic_selector_top_setups(dyn_sel: Any, *, max_items: int = 5) -> list[dict]:
+    """Convert fresh NIFTY 500 Dynamic Selector rankings into Overview top_setups cards."""
+    if not isinstance(dyn_sel, dict):
+        return []
+    sel_date = dyn_sel.get("selection_date") or dyn_sel.get("generated_at")
+    if sel_date and not _is_recent_trading_date(str(sel_date)):
+        return []
+
+    try:
+        from agents.data_ingestion.nse_live_quote import is_nse_market_open
+        mkt_live = bool(is_nse_market_open())
+    except Exception:
+        mkt_live = False
+
+    # Off-hours highlights Swing candidates first; intraday hours highlight Intraday first
+    key_order = (
+        ("swing_rankings", "intraday_rankings", "top_selections")
+        if not mkt_live
+        else ("intraday_rankings", "top_selections", "swing_rankings")
+    )
+    raw_items: list[dict] = []
+    seen: set[str] = set()
+    for key in key_order:
+        for item in dyn_sel.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("symbol") or "").strip().upper()
+            if not sym or sym in seen:
+                continue
+            seen.add(sym)
+            raw_items.append(item)
+            if len(raw_items) >= max_items:
+                break
+        if len(raw_items) >= max_items:
+            break
+
+    if not raw_items:
+        return []
+
+    setups: list[dict] = []
+    for item in raw_items:
+        entry_p = float(item.get("entry_ref") or item.get("ltp") or 0.0)
+        sl_p = float(item.get("stop_loss") or 0.0)
+        tp_p = float(item.get("target") or 0.0)
+        sig_dir = str(item.get("direction") or "LONG").upper()
+        if sig_dir not in ("LONG", "SHORT") or entry_p <= 0 or sl_p <= 0 or tp_p <= 0:
+            continue
+        r_d = abs(entry_p - sl_p)
+        rw_d = abs(tp_p - entry_p)
+        rr_val = round(float(item.get("risk_reward") or (rw_d / max(r_d, 0.01))), 2) if r_d > 0 and rw_d > 0 else 1.5
+        if rr_val < 1.5:
+            continue
+        qs = round(float(item.get("opportunity_score") or 70.0), 1)
+        q_grade = "A" if qs >= 80 else ("B" if qs >= 68 else "C")
+        horizon = str(item.get("horizon") or "INTRADAY").upper()
+        setups.append({
+            "symbol": str(item.get("symbol", "")).upper(),
+            "signal": sig_dir,
+            "quality_score": qs,
+            "quality_grade": q_grade,
+            "quality_source": "DYNAMIC_SELECTOR",
+            "confidence": qs,
+            "confidence_source": "DYNAMIC_SELECTOR",
+            "composite_rank": qs,
+            "confluence_score": int(min(100, qs)),
+            "entry": round(entry_p, 2),
+            "stop_loss": round(sl_p, 2),
+            "target": round(tp_p, 2),
+            "rr": f"{rr_val:.1f}x",
+            "risk_reward": rr_val,
+            "thesis": str(item.get("selection_explanation") or item.get("strategy_name") or "NIFTY 500 Dynamic Setup"),
+            "trend": "TRENDING",
+            "regime": f"NIFTY500_{horizon}",
+            "blockers": [],
+            "session_badge": "DYNAMIC SWING" if horizon == "SWING" else "DYNAMIC INTRADAY",
+            "is_off_hours_fallback": not mkt_live,
+        })
+
+    if not setups:
+        return []
+    _assign_setup_percentiles(setups)
+    from api.data_honesty import filter_valid_setups
+    valid_setups, _ = filter_valid_setups(setups)
+    return valid_setups
+
+
 def _ensure_top_setups_fallback(payload: dict) -> dict:
     """If top_setups is empty in an intelligence payload, populate with top candidates from swing cache."""
     if not isinstance(payload, dict):
@@ -4485,6 +4586,20 @@ def _ensure_top_setups_fallback(payload: dict) -> dict:
             is_stale_scan = True
 
     if is_stale_scan:
+        dyn_setups = _build_dynamic_selector_top_setups(payload.get("dynamic_selector"))
+        if dyn_setups:
+            payload["top_setups"] = dyn_setups
+            meta = payload.get("ranking_meta") or {}
+            meta["actionable"] = sum(1 for t in dyn_setups if not t.get("is_off_hours_fallback"))
+            meta["carried_over"] = len(dyn_setups) - meta["actionable"]
+            meta["total_tracked"] = max(meta.get("total_tracked", 0), len(dyn_setups))
+            meta["fallback_applied"] = True
+            meta["fallback_source"] = "dynamic_selector"
+            meta["stale_scan_rejected"] = False
+            meta["message"] = f"Populated {len(dyn_setups)} fresh NIFTY 500 dynamic setup(s) while nightly swing scan catches up."
+            payload["ranking_meta"] = meta
+            return payload
+
         logger.info(
             "Rejecting swing shortlist fallback: scan date %s is expired relative to %s",
             scan_date_str,
@@ -4579,6 +4694,17 @@ def _ensure_top_setups_fallback(payload: dict) -> dict:
         meta["fallback_applied"] = True
         meta["fallback_source"] = "swing_shortlist"
         payload["ranking_meta"] = meta
+    else:
+        dyn_setups = _build_dynamic_selector_top_setups(payload.get("dynamic_selector"))
+        if dyn_setups:
+            payload["top_setups"] = dyn_setups
+            meta = payload.get("ranking_meta") or {}
+            meta["actionable"] = sum(1 for t in dyn_setups if not t.get("is_off_hours_fallback"))
+            meta["carried_over"] = len(dyn_setups) - meta["actionable"]
+            meta["total_tracked"] = max(meta.get("total_tracked", 0), len(dyn_setups))
+            meta["fallback_applied"] = True
+            meta["fallback_source"] = "dynamic_selector"
+            payload["ranking_meta"] = meta
     return payload
 
 
@@ -4614,6 +4740,13 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
                     current_feed = _get_feed_status()
                     if "market_guardrails" in db_snap and isinstance(db_snap["market_guardrails"], dict):
                         db_snap["market_guardrails"]["feed_status"] = current_feed
+                except Exception:
+                    pass
+                # Attach latest dynamic daily stock selection snapshot BEFORE fallback checks
+                try:
+                    dyn_sel = get_runtime_state("daily_selection:v1")
+                    if isinstance(dyn_sel, dict) and dyn_sel:
+                        db_snap["dynamic_selector"] = dyn_sel
                 except Exception:
                     pass
                 has_off_hours_fallback = any(
@@ -5182,6 +5315,17 @@ def _compute_overview_intelligence(force_refresh: bool = False) -> dict:
         if top_setups:
             fallback_applied = True
             fallback_source = "swing_shortlist"
+
+    if not top_setups:
+        try:
+            dyn_sel_live = get_runtime_state("daily_selection:v1")
+            dyn_top = _build_dynamic_selector_top_setups(dyn_sel_live)
+            if dyn_top:
+                top_setups = dyn_top
+                fallback_applied = True
+                fallback_source = "dynamic_selector"
+        except Exception:
+            pass
 
     if not top_setups and _persisted_signals_snapshot:
         for s in _persisted_signals_snapshot[:5]:

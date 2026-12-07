@@ -264,6 +264,61 @@ def run_post_close_learning_cycle(
     }
 
 
+async def ensure_post_close_eod_feeds_fresh(now_ist: datetime, state: dict) -> bool:
+    """After 16:05 IST on weekdays, dispatch stale Nightly Swing Scan and refresh Next-Day Picks."""
+    if now_ist.weekday() >= 5 or (now_ist.hour * 60 + now_ist.minute) < (16 * 60 + 5):
+        return False
+
+    today_ist = now_ist.date().isoformat()
+    changed = False
+
+    # 1. Dispatch nightly_swing_scan.yml via GitHub API if SwingSpectrum DB scan is stale
+    if state.get("last_swing_dispatch_date") != today_ist:
+        try:
+            def _load_swing_date() -> str:
+                from db import swing_store
+                latest = swing_store.load_latest_scan()
+                return str((latest or {}).get("scan_date") or "")[:10]
+
+            swing_date = await asyncio.to_thread(_load_swing_date)
+            if swing_date == today_ist:
+                state["last_swing_dispatch_date"] = today_ist
+                changed = True
+            else:
+                from api.cycle_scheduler import dispatch_workflow
+                res = await dispatch_workflow("nightly_swing_scan.yml", {"universe": "nifty500", "ignore_holiday": "false"})
+                if res.get("ok"):
+                    state["last_swing_dispatch_date"] = today_ist
+                    state["last_swing_dispatch_at"] = datetime.now(timezone.utc).isoformat()
+                    changed = True
+                    log.info("[eod-review] dispatched stale nightly_swing_scan.yml for %s (was %s)", today_ist, swing_date or "none")
+        except Exception as exc:
+            log.debug("[eod-review] nightly swing dispatch check skipped: %s", exc)
+
+    # 2. Refresh Next-Day Picks snapshot cleanly if source_session_date is behind today_ist
+    if state.get("last_picks_refresh_date") != today_ist:
+        try:
+            def _check_or_gen_picks() -> str:
+                from db.runtime_state import get_runtime_state
+                from agents.market_intelligence.next_day_picks import STATE_KEY_LATEST, generate_next_day_picks
+
+                latest_ndp = get_runtime_state(STATE_KEY_LATEST)
+                src_dt = str((latest_ndp or {}).get("source_session_date") or "")[:10] if isinstance(latest_ndp, dict) else ""
+                if src_dt == today_ist:
+                    return "already_fresh"
+                rep = generate_next_day_picks(now_ist=now_ist, force_refresh=True)
+                return str((rep or {}).get("status") or "generated")
+
+            picks_stat = await asyncio.to_thread(_check_or_gen_picks)
+            state["last_picks_refresh_date"] = today_ist
+            state["last_picks_refresh_status"] = picks_stat
+            changed = True
+        except Exception as exc:
+            log.debug("[eod-review] next-day picks auto-refresh skipped: %s", exc)
+
+    return changed
+
+
 async def run_review_scheduler_loop() -> None:
     """Check the review window every few minutes for the life of the process."""
     await asyncio.sleep(45)  # let startup hydration settle
@@ -313,6 +368,9 @@ async def run_review_scheduler_loop() -> None:
                     state["prediction_resolution"] = pred_res
                     state["picks_resolution"] = picks_res
                     await asyncio.to_thread(_write_state, state)
+
+            if await ensure_post_close_eod_feeds_fresh(now_ist, state):
+                await asyncio.to_thread(_write_state, state)
             # Outside the window there is nothing to persist: a write every tick
             # would just churn the runtime_state table.
         except asyncio.CancelledError:
