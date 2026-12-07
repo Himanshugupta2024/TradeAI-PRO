@@ -240,3 +240,23 @@ def test_backtester_counts_winners_on_net_pnl_after_costs():
     assert res.trades[0].net_pnl_inr < 0
     assert res.winning_trades == 0
     assert res.win_rate == 0.0
+
+
+def test_backtest_endpoint_marks_error_no_store(monkeypatch):
+    """Error responses from /api/backtest/{symbol} must emit no-store so edge proxies never cache them."""
+    from fastapi.testclient import TestClient
+    from server import app
+    from data.providers.yahoo import YahooProvider
+    import agents.market_intelligence.nse_fetcher as nf
+
+    async def _empty_yahoo(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(YahooProvider, "get_batch_ohlcv", _empty_yahoo)
+    monkeypatch.setattr(nf, "fetch_arbitrary_symbol", lambda *a, **kw: None)
+
+    client = TestClient(app)
+    resp = client.get("/api/backtest/MISSING_SYM_NO_CACHE")
+    assert resp.status_code == 200
+    assert "error" in resp.json()
+    assert "no-store" in resp.headers.get("cache-control", "").lower()

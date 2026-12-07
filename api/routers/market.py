@@ -1285,6 +1285,7 @@ _SYMBOL_NEWS_CACHE_TTL = 600  # 10 minutes
 @router.get("/api/backtest/{symbol}")
 async def run_backtest(
     symbol: str,
+    response: Response,
     days: int = Query(
         default=30, ge=5, le=180, description="Backtest window in days (5-180, default 30)"
     ),
@@ -1397,6 +1398,7 @@ async def run_backtest(
                 logger.error("Backtest on-demand fetch failed for %s (%sd): %s", clean_sym, days, exc)
 
         if df is None or df.empty:
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             return {"error": f"Symbol {symbol} not found or no historical data available"}
 
         if "timestamp" in df.columns:
@@ -1407,6 +1409,7 @@ async def run_backtest(
                 df = df_window
 
         if df.empty or len(df) < 5:
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             return {"error": f"No backtest data available for last {days} days"}
 
         start_at = str(df["timestamp"].iloc[0]) if "timestamp" in df.columns else ""
