@@ -361,9 +361,45 @@ def calculate_forex_position(
         return {"lot_size": 0.01, "sl_pips": 0.0, "risk_amount_inr": 0.0}
 
     risk_amount = account_balance * risk_pct
-    # Approximate pip value per lot: 10 INR for INR pairs, ~840 INR for non-INR (1 pip ≈ $10 ≈ ₹840)
-    inr_pairs = {"USD/INR", "EUR/INR", "GBP/INR", "JPY/INR"}
-    pip_value_inr = 10.0 if symbol in inr_pairs else 840.0
+    # Multi-currency pip value per standard lot (100k units) in INR using cached FX rates
+    # (never blocks on HTTP inside sizing; falls back cleanly to conservative baseline).
+    from decimal import Decimal
+    from agents.data_ingestion.forex_fetcher import _rate_cache
+
+    sym_u = symbol.strip().upper().replace("_", "/")
+    parts = sym_u.split("/")
+    base_ccy = parts[0] if len(parts) == 2 else ""
+    quote_ccy = parts[1] if len(parts) == 2 else ""
+
+    def _cached_fx(pair: str, default: float) -> float:
+        entry_c = _rate_cache.get(pair)
+        val = float(entry_c.get("rate", 0.0)) if isinstance(entry_c, dict) else 0.0
+        return val if val > 0 else default
+
+    usd_inr = _cached_fx("USD/INR", 84.0)
+    if quote_ccy == "INR":
+        pip_value_inr = 10.0  # NSE Currency Derivatives standard 1,000-unit lot * 0.01/0.0001
+    else:
+        lot_units = Decimal("100000")
+        pip_quote = lot_units * Decimal(str(pip_value))
+        if quote_ccy == "USD":
+            quote_to_inr = Decimal(str(usd_inr))
+        elif quote_ccy == "JPY":
+            jpy_inr = _cached_fx("JPY/INR", usd_inr / max(1.0, _cached_fx("USD/JPY", 150.0)))
+            quote_to_inr = Decimal(str(jpy_inr))
+        elif quote_ccy == "GBP":
+            quote_to_inr = Decimal(str(_cached_fx("GBP/INR", usd_inr * _cached_fx("GBP/USD", 1.27))))
+        elif quote_ccy == "EUR":
+            quote_to_inr = Decimal(str(_cached_fx("EUR/INR", usd_inr * _cached_fx("EUR/USD", 1.08))))
+        elif quote_ccy == "CAD":
+            quote_to_inr = Decimal(str(usd_inr / max(0.5, _cached_fx("USD/CAD", 1.38))))
+        elif quote_ccy == "CHF":
+            quote_to_inr = Decimal(str(usd_inr / max(0.5, _cached_fx("USD/CHF", 0.88))))
+        else:
+            quote_to_inr = Decimal(str(usd_inr))
+        pip_value_inr = float(pip_quote * quote_to_inr)
+        if base_ccy == "" or pip_value_inr <= 0:
+            pip_value_inr = usd_inr * 10.0
 
     lot_size = risk_amount / (sl_pips * pip_value_inr)
     lot_size = min(lot_size, settings.FOREX_MAX_LOT_SIZE)

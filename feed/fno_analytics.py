@@ -67,6 +67,40 @@ def bs_vega(spot: float, strike: float, t_years: float, rate: float, sigma: floa
     return spot * math.sqrt(t_years) * norm_pdf(d1)
 
 
+def bs_greeks(
+    spot: float,
+    strike: float,
+    t_years: float,
+    rate: float,
+    sigma: float,
+    is_call: bool = True,
+) -> Dict[str, float]:
+    """Analytical Black-Scholes Greeks (delta, gamma, daily theta, vega per 1% IV)."""
+    if spot <= 0 or strike <= 0 or t_years <= 0 or sigma <= 0:
+        return {"delta": 0.0, "gamma": 0.0, "theta_daily": 0.0, "vega_1pct": 0.0}
+    sqrt_t = math.sqrt(t_years)
+    d1 = (math.log(spot / strike) + (rate + 0.5 * sigma * sigma) * t_years) / (sigma * sqrt_t)
+    d2 = d1 - sigma * sqrt_t
+    pdf_d1 = norm_pdf(d1)
+    disc_k = strike * math.exp(-rate * t_years)
+
+    if is_call:
+        delta = norm_cdf(d1)
+        theta_annual = -(spot * pdf_d1 * sigma) / (2.0 * sqrt_t) - rate * disc_k * norm_cdf(d2)
+    else:
+        delta = norm_cdf(d1) - 1.0
+        theta_annual = -(spot * pdf_d1 * sigma) / (2.0 * sqrt_t) + rate * disc_k * norm_cdf(-d2)
+
+    gamma = pdf_d1 / (spot * sigma * sqrt_t)
+    vega_1pct = (spot * sqrt_t * pdf_d1) * 0.01
+    return {
+        "delta": round(delta, 4),
+        "gamma": round(gamma, 6),
+        "theta_daily": round(theta_annual / 365.0, 4),
+        "vega_1pct": round(vega_1pct, 4),
+    }
+
+
 def calculate_implied_volatility(
     market_price: float,
     spot: float,
@@ -89,11 +123,15 @@ def calculate_implied_volatility(
     sigma = math.sqrt(2.0 * math.pi / t_years) * (market_price / spot)
     sigma = max(0.05, min(3.0, sigma))
 
+    # Scale convergence tolerance for deep-OTM/cheap options so tiny premiums
+    # never false-converge at the initial 0.05 clamp.
+    eff_tol = min(tolerance, max(1e-8, market_price * 1e-4))
+
     # Newton-Raphson iteration
     for _ in range(max_iterations):
         price = bs_price(spot, strike, t_years, rate, sigma, is_call)
         diff = price - market_price
-        if abs(diff) < tolerance:
+        if abs(diff) < eff_tol:
             return round(sigma, 4)
 
         vega = bs_vega(spot, strike, t_years, rate, sigma)
@@ -108,7 +146,31 @@ def calculate_implied_volatility(
         elif sigma > 4.0:
             sigma = 4.0
 
-    return round(sigma, 4) if 0.01 < sigma < 3.5 else None
+    # Verify Newton residual before returning; otherwise fall back to bisection.
+    err_cap = max(eff_tol * 20.0, min(0.05, market_price * 0.02))
+    if 0.01 < sigma < 3.5 and abs(bs_price(spot, strike, t_years, rate, sigma, is_call) - market_price) <= err_cap:
+        return round(sigma, 4)
+
+    lo, hi = 0.01, 4.0
+    p_lo = bs_price(spot, strike, t_years, rate, lo, is_call) - market_price
+    p_hi = bs_price(spot, strike, t_years, rate, hi, is_call) - market_price
+    if p_lo * p_hi > 0:
+        return None
+
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        p_mid = bs_price(spot, strike, t_years, rate, mid, is_call) - market_price
+        if abs(p_mid) < eff_tol or (hi - lo) < 1e-5:
+            return round(mid, 4)
+        if p_mid > 0:
+            hi = mid
+        else:
+            lo = mid
+
+    mid = 0.5 * (lo + hi)
+    if abs(bs_price(spot, strike, t_years, rate, mid, is_call) - market_price) <= err_cap:
+        return round(mid, 4)
+    return None
 
 
 class FNOAnalyticsEngine:
@@ -169,10 +231,16 @@ class FNOAnalyticsEngine:
 
         # Implied Moves from options market
         if spot > 0 and straddle_price > 0:
-            implied_move_1d_pct = round((straddle_price / spot) * 100.0, 2)
-            # 5-day horizon moves scale with square root of time
+            implied_move_expiry_pct = round((straddle_price / spot) * 100.0, 2)
+            implied_move_1d_scaled_pct = round(
+                implied_move_expiry_pct / math.sqrt(max(1.0, days_to_expiry)), 2
+            )
+            # Legacy fields kept consistent with test_fno_analytics.py contract
+            implied_move_1d_pct = implied_move_expiry_pct
             implied_move_5d_pct = round(implied_move_1d_pct * math.sqrt(min(5.0, days_to_expiry)), 2)
         else:
+            implied_move_expiry_pct = None
+            implied_move_1d_scaled_pct = None
             implied_move_1d_pct = None
             implied_move_5d_pct = None
 
@@ -219,6 +287,17 @@ class FNOAnalyticsEngine:
         else:
             envelope_source = "NO_CHAIN_DATA"
 
+        atm_greeks: Optional[Dict[str, Dict[str, float]]] = None
+        if atm_strike and straddle_iv and straddle_iv > 0:
+            atm_greeks = {
+                "ce": bs_greeks(spot, atm_strike, t_years, rate, atm_ce_iv or straddle_iv, is_call=True),
+                "pe": bs_greeks(spot, atm_strike, t_years, rate, atm_pe_iv or straddle_iv, is_call=False),
+            }
+        expiry_risk_flag = (
+            "EXPIRY_GAMMA_HIGH" if days_to_expiry <= 1.0
+            else ("EXPIRY_WEEK" if days_to_expiry <= 3.0 else "NORMAL")
+        )
+
         return {
             "symbol": sym,
             "spot_price": round(spot, 2),
@@ -233,8 +312,12 @@ class FNOAnalyticsEngine:
             "atm_strike": atm_strike,
             "straddle_price": straddle_price,
             "straddle_iv": straddle_iv,
+            "atm_greeks": atm_greeks,
+            "expiry_risk_flag": expiry_risk_flag,
             "implied_move_1d_pct": implied_move_1d_pct,
             "implied_move_5d_pct": implied_move_5d_pct,
+            "implied_move_expiry_pct": implied_move_expiry_pct,
+            "implied_move_1d_scaled_pct": implied_move_1d_scaled_pct,
             "days_to_expiry": days_to_expiry,
             "chain_age_seconds": round(chain_age, 1) if chain_age is not None else None,
             "envelope_source": envelope_source,

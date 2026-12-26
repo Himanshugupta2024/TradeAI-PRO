@@ -1,0 +1,526 @@
+/* ============================================================================
+   TradeAI PRO — Shared TradingView-Inspired Terminal Shell & Primitives
+   Loaded after tokens.css across index.html, crypto.html, admin.html,
+   track-record.html, landing.html, and legal.html.
+   ========================================================================== */
+
+/* ── Thin Theme-Aware Scrollbars (eliminates harsh Windows 15px bars) ───── */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--scroll-track);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ── Reusable Terminal Primitives ───────────────────────────────────────── */
+.tv-panel {
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.tv-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  border: 0;
+}
+.tv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.tv-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+.tv-btn-primary {
+  background: var(--accent-brand);
+  border-color: var(--accent-brand);
+  color: var(--accent-brand-ink);
+}
+.tv-btn-primary:hover {
+  background: var(--accent-brand-strong);
+  border-color: var(--accent-brand-strong);
+}
+.tv-btn-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.tv-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.tv-badge.bull { color: var(--bull-text); background: var(--bull-soft); border-color: rgba(22, 163, 74, 0.30); }
+.tv-badge.bear { color: var(--bear-text); background: var(--bear-soft); border-color: rgba(239, 68, 68, 0.30); }
+.tv-badge.warn { color: var(--warn-text); background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.32); }
+.tv-badge.accent { color: var(--accent-brand-light); background: var(--accent-brand-soft); border-color: var(--border-accent); }
+
+/* ── Topbar Market Switcher (NSE / SMC / F&O / Crypto / Forex / Commodities) */
+.tv-market-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.tv-mkt-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.tv-mkt-btn:hover {
+  color: var(--text-1);
+  background: var(--surface-3);
+}
+.tv-mkt-btn.is-active {
+  background: var(--accent-brand);
+  color: var(--accent-brand-ink);
+}
+@media (max-width: 1580px) {
+  #topMarketSwitcher { display: none !important; }
+}
+@media (max-width: 1220px) {
+  .header.cx-header .tv-market-switcher { display: none !important; }
+}
+@media (max-width: 1180px) {
+  .tv-market-switcher .tv-mkt-label-opt { display: none; }
+}
+@media (max-width: 960px) {
+  .tv-market-switcher { display: none !important; }
+}
+
+/* ── Command Palette (Ctrl+K) ───────────────────────────────────────────── */
+.cmdk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh 16px 16px;
+  background: rgba(5, 10, 20, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.cmdk-overlay.is-open { display: flex; }
+[data-theme="light"] .cmdk-overlay { background: rgba(15, 23, 42, 0.35); }
+.cmdk-dialog {
+  width: 100%;
+  max-width: 560px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 70vh;
+}
+.cmdk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+}
+.cmdk-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  outline: none;
+}
+.cmdk-input::placeholder { color: var(--text-2); }
+.cmdk-esc {
+  font-family: var(--font-num);
+  font-size: 0.66rem;
+  color: var(--text-2);
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--surface-1);
+  cursor: pointer;
+}
+.cmdk-list {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cmdk-group-lbl {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-2);
+  padding: 8px 10px 3px;
+}
+.cmdk-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.cmdk-item:hover,
+.cmdk-item.is-selected {
+  background: var(--accent-brand-soft);
+  border-color: var(--border-accent);
+  color: var(--text-1);
+}
+.cmdk-item-meta {
+  font-family: var(--font-num);
+  font-size: 0.68rem;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.cmdk-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  font-size: 0.68rem;
+  color: var(--text-2);
+}
+.cmdk-empty {
+  padding: 20px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+
+/* ── Global Terminal Shell Alignment Overrides (index.html) ─────────────── */
+.sidebar {
+  background: var(--surface-1) !important;
+  border-right-color: var(--border-subtle) !important;
+  padding: 0.3rem 0 0.5rem !important;
+}
+.sidebar-header-action {
+  border-bottom-color: var(--border-subtle) !important;
+  padding: 0.15rem 0.8rem 0.35rem !important;
+  margin-bottom: 0.2rem !important;
+}
+.sidebar-group {
+  margin-bottom: 0.15rem !important;
+}
+.sidebar-group-label {
+  color: var(--text-2) !important;
+  font-size: 0.62rem !important;
+  letter-spacing: 0.08em !important;
+  padding: 0.36rem 0.85rem 0.14rem !important;
+}
+.sidebar-item {
+  color: var(--text-2) !important;
+  font-size: 0.76rem !important;
+  padding: 0.28rem 0.72rem !important;
+  margin: 0.06rem 0.4rem !important;
+  border-radius: var(--radius-sm) !important;
+  gap: 0.55rem !important;
+  min-height: 27px;
+}
+.sidebar-item:hover {
+  color: var(--text-1) !important;
+  background: var(--surface-3) !important;
+  border-color: var(--border-subtle) !important;
+}
+.sidebar-item.active {
+  color: var(--accent-brand-ink) !important;
+  background: var(--accent-brand) !important;
+  border-color: var(--accent-brand) !important;
+  font-weight: 600 !important;
+}
+[data-theme="dark"] .sidebar-item.active {
+  color: #FFFFFF !important;
+  background: rgba(41, 98, 255, 0.22) !important;
+  border-color: rgba(41, 98, 255, 0.55) !important;
+}
+/* Tone down featured-setup so it doesn't compete with active tab */
+.sidebar-item.featured-setup {
+  color: var(--warn-text) !important;
+  background: transparent !important;
+  border-color: transparent !important;
+}
+.sidebar-item.featured-setup:hover {
+  background: var(--warn-soft) !important;
+  border-color: rgba(245, 158, 11, 0.30) !important;
+}
+.sidebar-item.featured-setup.active {
+  color: #FFFFFF !important;
+  background: var(--warn) !important;
+  border-color: var(--warn) !important;
+}
+[data-theme="dark"] .sidebar-item.featured-setup.active {
+  color: #FBBF24 !important;
+  background: rgba(245, 158, 11, 0.18) !important;
+  border-color: rgba(245, 158, 11, 0.50) !important;
+}
+.market-control-card {
+  margin: 0.3rem 0.45rem 0.25rem !important;
+  padding: 0.45rem 0.6rem !important;
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+}
+.market-control-mode-badge {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+.sidebar-status-box {
+  margin: 0.2rem 0.45rem 0.15rem !important;
+  padding: 0.38rem 0.6rem !important;
+  background: var(--surface-2) !important;
+  border-color: var(--border-subtle) !important;
+}
+.bmc-float-btn:hover { opacity: 1 !important; border-color: var(--accent-brand) !important; color: var(--text-1) !important; }
+.bmc-float-btn svg { stroke: currentColor !important; width: 16px !important; height: 16px !important; }
+[data-theme="light"] .bmc-float-btn { background: var(--surface-1) !important; border-color: var(--border-strong) !important; color: var(--text-2) !important; }
+.sidebar-status-title { color: var(--text-1) !important; }
+.sidebar-status-sub { color: var(--bull-text) !important; }
+.sidebar-collapse-btn {
+  background: var(--surface-2) !important;
+  border-color: var(--border-subtle) !important;
+  color: var(--text-2) !important;
+}
+.sidebar-collapse-btn:hover {
+  color: var(--text-1) !important;
+  background: var(--surface-3) !important;
+  border-color: var(--border-strong) !important;
+}
+
+/* Light Theme Safety for Sidebar & Inline Legacy Controls */
+[data-theme="light"] .sidebar-item.active .sidebar-icon svg { stroke: #FFFFFF; }
+[data-theme="light"] .market-control-card {
+  background: var(--surface-2) !important;
+  border-color: var(--border-subtle) !important;
+}
+[data-theme="light"] .market-control-heading,
+[data-theme="light"] .market-control-label { color: var(--text-1) !important; }
+
+/* Card & Surface Restraint */
+.terminal-hero-strip,
+.terminal-macro-cockpit,
+.kpi-card,
+.chart-card,
+.ee-header,
+.ee-scanner-card,
+.ee-metric-card,
+.card {
+  background: var(--surface-2);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Crisp Table Headers & Numeric Columns */
+.table-wrap table,
+.ee-table,
+.ob-table {
+  font-variant-numeric: tabular-nums;
+}
+.table-wrap thead th,
+.ee-table thead th,
+.ob-table thead th {
+  background: var(--surface-1);
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Mobile Dock & Bottom Nav Overflow Guard */
+.bottom-nav {
+  background: var(--surface-1) !important;
+  border-top: 1px solid var(--border-subtle) !important;
+}
+
+/* Prevent browser click focus ring from mimicking active tab on sidebar */
+.sidebar-item:focus:not(:focus-visible) { outline: none; }
+html[data-theme="light"] .sidebar-item.active,
+[data-theme="light"] .sidebar-item.active {
+  color: #FFFFFF !important;
+  background: #2563EB !important;
+  border-color: #1D4ED8 !important;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.22) !important;
+  font-weight: 600 !important;
+}
+html[data-theme="light"] .sidebar-item.active .sidebar-badge {
+  background: rgba(255, 255, 255, 0.20) !important;
+  color: #FFFFFF !important;
+  border-color: rgba(255, 255, 255, 0.35) !important;
+}
+/* Tone down Top Setups amber badge so active tab remains dominant */
+.sidebar-item.featured-setup {
+  color: var(--text-1) !important;
+  background: transparent !important;
+  border-color: transparent !important;
+  font-weight: 500 !important;
+}
+.sidebar-badge.gold {
+  background: var(--warn-soft) !important;
+  color: var(--warn-text) !important;
+  border: 1px solid rgba(245, 158, 11, 0.28) !important;
+}
+
+/* Light Mode Parity for Active Paper Positions (.pos-ticket) & Journal */
+html[data-theme="light"] .pos-ticket {
+  background: #FFFFFF !important;
+  border: 1px solid #E2E8F0 !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important;
+}
+html[data-theme="light"] .pos-metrics-grid {
+  background: #F8FAFC !important;
+  border: 1px solid #E2E8F0 !important;
+}
+html[data-theme="light"] .pos-metric-label,
+html[data-theme="light"] .pos-live-lbl,
+html[data-theme="light"] .pos-dist-hint {
+  color: #475569 !important;
+}
+html[data-theme="light"] .pos-metric-number,
+html[data-theme="light"] .pos-live-price,
+html[data-theme="light"] .pos-symbol-name {
+  color: #0F172A !important;
+}
+html[data-theme="light"] .pos-metric-number.text-loss { color: #B91C1C !important; }
+html[data-theme="light"] .pos-metric-number.text-profit { color: #15803D !important; }
+html[data-theme="light"] .pos-horizon-bar {
+  background: #EFF6FF !important;
+  border-color: #BFDBFE !important;
+}
+html[data-theme="light"] .pos-horizon-bar span:first-child { color: #1D4ED8 !important; }
+html[data-theme="light"] .pos-horizon-bar span:last-child { color: #334155 !important; }
+
+/* Responsive Macro Grid & Full-Width Empty States (1024px / Journal) */
+.macro-ticker-strip {
+  display: grid !important;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+.macro-stat-card { min-width: 0 !important; }
+@media (max-width: 1180px) {
+  .macro-ticker-strip { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 640px) {
+  .macro-ticker-strip { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+#journalHeatmapGrid .ob-empty {
+  grid-column: 1 / -1 !important;
+  text-align: center;
+  padding: 16px;
+}
+
+/* OrderBlock Gatekeeper wide symbol input on desktop */
+@media (min-width: 769px) {
+  #ptgSymbol { grid-column: span 2; }
+}
+
+/* Phone topbar overflow guard (fits 360px and 390px cleanly) */
+@media (max-width: 640px) {
+  #cmdkTriggerBtn { display: none !important; }
+  .mood-strip { gap: 4px !important; padding: 0 6px !important; }
+  .mood-strip-right { gap: 4px !important; }
+  .mood-strip-logo .logo-badge { display: none !important; }
+  #btnShoonyaFeed span:last-child { display: none !important; }
+  #btnShoonyaFeed { padding: 0 7px !important; width: 28px; justify-content: center; }
+  .mood-pill { padding: 0 6px !important; font-size: 0.62rem !important; }
+}
+
+/* Prevent .pos-ticket-top badges from clipping the Exit button on 1280px/1024px */
+.pos-ticket-top {
+  gap: 6px !important;
+  flex-wrap: wrap !important;
+}
+.pos-symbol-group {
+  flex-wrap: wrap !important;
+  min-width: 0 !important;
+  gap: 4px !important;
+}
+.pos-exit-btn {
+  margin-left: auto !important;
+  flex-shrink: 0 !important;
+}
+
+/* Remove unintended outer gaps & duplicate chrome on main dashboard */
+.app-main {
+  padding: 0.75rem 0.9rem 4.25rem !important;
+}
+@media (max-width: 768px) {
+  .app-main { padding: 0.55rem 0.55rem 4.5rem !important; }
+}
+/* Ensure bottom mobile nav active dot never touches label text */
+.bottom-nav .bnav-btn,
+.bottom-nav button {
+  padding-bottom: 6px !important;
+}
+/* Subtle horizontal fade cue helper for mobile tab strips */
+.tv-scroll-fade {
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 22px), transparent 100%);
+}

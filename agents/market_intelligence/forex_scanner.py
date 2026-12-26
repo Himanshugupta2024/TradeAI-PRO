@@ -138,12 +138,12 @@ def _adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     close = df["close"]
     plus_dm = high.diff().clip(lower=0)
     minus_dm = -low.diff().clip(upper=0)
-    plus_dm[plus_dm < minus_dm] = 0
-    minus_dm[minus_dm < plus_dm] = 0
+    plus_dm_clean = plus_dm.where(plus_dm >= minus_dm, 0.0)
+    minus_dm_clean = minus_dm.where(minus_dm >= plus_dm, 0.0)
     tr = pd.concat([high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
     atr_val = tr.ewm(com=period - 1, adjust=False).mean()
-    plus_di = 100 * (plus_dm.ewm(com=period - 1, adjust=False).mean() / (atr_val + 1e-10))
-    minus_di = 100 * (minus_dm.ewm(com=period - 1, adjust=False).mean() / (atr_val + 1e-10))
+    plus_di = 100 * (plus_dm_clean.ewm(com=period - 1, adjust=False).mean() / (atr_val + 1e-10))
+    minus_di = 100 * (minus_dm_clean.ewm(com=period - 1, adjust=False).mean() / (atr_val + 1e-10))
     dx = 100 * (plus_di - minus_di).abs() / ((plus_di + minus_di) + 1e-10)
     return dx.ewm(com=period - 1, adjust=False).mean()
 
@@ -227,14 +227,17 @@ def _detect_pattern(
 
     # RSI_DIVERGENCE: price lower high but RSI higher high
     if "RSI_DIVERGENCE" in allowed and len(rsi) > 5:
-        rsi_rising = rsi.iloc[-1] > rsi.iloc[-3]
-        price_falling = last < float(close.iloc[-3])
-        if rsi_rising and price_falling:
-            return "RSI_DIVERGENCE", "LONG"
-        rsi_falling = rsi.iloc[-1] < rsi.iloc[-3]
-        price_rising = last > float(close.iloc[-3])
-        if rsi_falling and price_rising:
-            return "RSI_DIVERGENCE", "SHORT"
+        r_now = rsi.iloc[-1]
+        r_prev3 = rsi.iloc[-3]
+        if pd.notna(r_now) and pd.notna(r_prev3) and pd.notna(close.iloc[-3]):
+            rsi_rising = float(r_now) > float(r_prev3)
+            price_falling = last < float(close.iloc[-3])
+            if rsi_rising and price_falling:
+                return "RSI_DIVERGENCE", "LONG"
+            rsi_falling = float(r_now) < float(r_prev3)
+            price_rising = last > float(close.iloc[-3])
+            if rsi_falling and price_rising:
+                return "RSI_DIVERGENCE", "SHORT"
 
     return "NONE", "NONE"
 
@@ -513,7 +516,7 @@ def scan_forex_setup(
         "macd": "BULLISH" if macd_last > 0 else "BEARISH",
         "adx": round(adx_last, 1),
         "atr": round(current_atr, 5),
-        "spread_status": "NORMAL",
+        "spread_status": "UNAVAILABLE",
     }
 
     return ForexSetup(
@@ -598,6 +601,18 @@ def scan_all_forex(force_refresh: bool = False) -> list[ForexSetup]:
         # Sort: QUALIFIED setups first (by strength_score descending), then SKIP setups
         setups.sort(key=lambda s: (1 if s.status == "QUALIFIED" else 0, s.strength_score), reverse=True)
         _scan_cache = {"setups": setups, "fetched_at": time.time()}
+        try:
+            from db.runtime_state import set_runtime_state
+            set_runtime_state(
+                "latest_forex_scan:v1",
+                {
+                    "setups": [s.to_dict() for s in setups],
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "qualified_count": sum(1 for s in setups if s.status == "QUALIFIED"),
+                },
+            )
+        except Exception as persist_exc:
+            logger.debug("[FOREX] Persisting latest_forex_scan:v1 skipped: %s", persist_exc)
         logger.info("[FOREX] Scan complete: %d setups evaluated (%d QUALIFIED)",
                     len(setups), sum(1 for s in setups if s.status == "QUALIFIED"))
         return setups

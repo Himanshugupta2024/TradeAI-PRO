@@ -150,6 +150,7 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/forex/rates",
   "/api/forex/intelligence",
   "/api/forex/sessions",
+  "/api/commodity/overview",
   "/api/macro/intelligence",
   "/api/macro/sector-impact",
   "/api/edge/top-setups",
@@ -176,6 +177,8 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/section-6b/picks",
   "/api/selector/daily",
   "/api/selector/walkforward",
+  "/api/orderblock/board",
+  "/api/orderblock/xray",
 ]);
 
 const HEAVY_ANALYTICS_PATHS = new Set([
@@ -192,6 +195,7 @@ const HEAVY_ANALYTICS_PATHS = new Set([
   "/api/macro/intelligence",
   "/api/macro/sector-impact",
   "/api/forex/intelligence",
+  "/api/commodity/overview",
   "/api/fno/overview",
   "/api/regime/all",
   "/api/analytics/scorecard",
@@ -247,6 +251,11 @@ function isPrivateStatePath(pathname) {
     pathname.startsWith("/api/positions") ||
     pathname.startsWith("/api/orders") ||
     pathname.startsWith("/api/journal") ||
+    pathname.startsWith("/api/checklist") ||
+    pathname.startsWith("/api/paper-alerts") ||
+    pathname.startsWith("/api/analytics/quant-validation") ||
+    pathname.startsWith("/api/crypto/mtf-setups") ||
+    pathname.startsWith("/api/commodity/mtf-setups") ||
     pathname.startsWith("/api/capital") ||
     pathname.startsWith("/api/risk") ||
     pathname === "/api/admin" ||
@@ -277,6 +286,9 @@ export function isPathCacheable(pathname) {
     pathname.startsWith("/api/watchlist/quotes") ||
     pathname.startsWith("/api/prediction/") ||
     pathname.startsWith("/api/index-mover/") ||
+    pathname.startsWith("/api/orderblock/chart/") ||
+    pathname.startsWith("/api/crypto/derivatives/") ||
+    pathname.startsWith("/api/crypto/orderflow/") ||
     pathname.startsWith("/api/edge/score/") ||
     pathname.startsWith("/api/edge/research/") ||
     pathname.startsWith("/api/fno/symbol/") ||
@@ -291,7 +303,12 @@ export function isPathCacheable(pathname) {
 }
 
 export function getCachePolicy(pathname) {
-  if (pathname.startsWith("/api/index-mover/")) {
+  if (
+    pathname.startsWith("/api/index-mover/") ||
+    pathname.startsWith("/api/orderblock/chart/") ||
+    pathname.startsWith("/api/crypto/derivatives/") ||
+    pathname.startsWith("/api/crypto/orderflow/")
+  ) {
     return INDEX_MOVER_CACHE_POLICY;
   }
   if (

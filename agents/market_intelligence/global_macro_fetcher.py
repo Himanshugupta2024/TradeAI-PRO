@@ -400,7 +400,7 @@ class GlobalMacroFetcher:
             nasdaq=CommodityQuote("^IXIC", "Nasdaq Composite", 18500.0, 0.6, "pts", "BULLISH"),
             gold=CommodityQuote("GC=F", "Gold", 2740.0, 0.2, "$/oz", "NEUTRAL"),
             macro_regime="NEUTRAL",
-            macro_cue_summary="Global cues stable (Brent $74.50/bbl, US S&P 500 steady) — Domestic setup focus",
+            macro_cue_summary="Global macro feed unavailable — standby mode (not used for directional trade gating)",
             active_sector_alerts=[],
             breaking_news=[],
             feed_source="FALLBACK",
@@ -409,10 +409,13 @@ class GlobalMacroFetcher:
     def evaluate_macro_sector_gate(self, symbol: str, direction: str) -> Tuple[bool, Optional[str]]:
         """
         Evaluate if a proposed trade violates severe macro sector headwinds.
-        Returns: (is_allowed, optional_block_reason)
+        Returns: (is_allowed, optional_block_reason).
+        Never blocks trades using static FALLBACK quotes.
         """
         clean_sym = symbol.replace(".NS", "").replace(".BO", "").strip().upper()
         intel = self.get_intelligence()
+        if str(getattr(intel, "feed_source", "FALLBACK")).upper() != "LIVE":
+            return True, None
         brent_chg = intel.brent_crude.change_pct
         brent_price = intel.brent_crude.price
 

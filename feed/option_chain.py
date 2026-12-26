@@ -74,6 +74,7 @@ class OptionChain:
         if ltp is not None and ltp > 0:
             slot["ltp"] = round(float(ltp), 2)
         if oi is not None and oi >= 0:
+            slot["prev_oi"] = slot["oi"]
             slot["oi"] = int(oi)
         if volume is not None and volume >= 0:
             slot["volume"] = int(volume)
@@ -81,14 +82,14 @@ class OptionChain:
     def get_walls(self) -> Tuple[Optional[float], Optional[float]]:
         """
         Identify Call OI Wall (resistance) and Put OI Wall (support).
-        Returns (ce_wall, pe_wall).
+        Returns (ce_wall, pe_wall); ignores zero-OI placeholder strikes.
         """
         if not self.strikes:
             return None, None
 
-        max_ce_oi = -1
+        max_ce_oi = 0
         ce_wall = None
-        max_pe_oi = -1
+        max_pe_oi = 0
         pe_wall = None
 
         for k, data in self.strikes.items():
@@ -103,15 +104,26 @@ class OptionChain:
 
         return ce_wall, pe_wall
 
-    def get_pcr(self) -> Dict[str, float]:
-        """Compute Put-Call Ratio for Open Interest and Volume."""
+    def get_pcr(self) -> Dict[str, Optional[float] | int]:
+        """Compute Put-Call Ratio for Open Interest and Volume (None when CE denominator is 0 and PE > 0)."""
         total_ce_oi = sum(s["ce"]["oi"] for s in self.strikes.values())
         total_pe_oi = sum(s["pe"]["oi"] for s in self.strikes.values())
         total_ce_vol = sum(s["ce"]["volume"] for s in self.strikes.values())
         total_pe_vol = sum(s["pe"]["volume"] for s in self.strikes.values())
 
-        pcr_oi = round(total_pe_oi / max(1, total_ce_oi), 2)
-        pcr_vol = round(total_pe_vol / max(1, total_ce_vol), 2)
+        if total_ce_oi > 0:
+            pcr_oi: Optional[float] = round(total_pe_oi / total_ce_oi, 2)
+        elif total_pe_oi == 0:
+            pcr_oi = 0.0
+        else:
+            pcr_oi = None
+
+        if total_ce_vol > 0:
+            pcr_vol: Optional[float] = round(total_pe_vol / total_ce_vol, 2)
+        elif total_pe_vol == 0:
+            pcr_vol = 0.0
+        else:
+            pcr_vol = None
 
         return {
             "pcr_oi": pcr_oi,
@@ -124,8 +136,15 @@ class OptionChain:
         """
         Calculate Max Pain strike: the strike price at which total payout
         to option buyers across all calls and puts is minimized.
+        Returns None when fewer than 3 strikes or zero total OI exist.
         """
         if len(self.strikes) < 3:
+            return None
+        total_oi = sum(
+            int(s["ce"]["oi"]) + int(s["pe"]["oi"])
+            for s in self.strikes.values()
+        )
+        if total_oi <= 0:
             return None
 
         strike_keys = sorted(self.strikes.keys())
@@ -175,6 +194,91 @@ class OptionChain:
             "ce_ltp": ce_ltp,
             "pe_ltp": pe_ltp,
             "straddle_price": straddle_price,
+        }
+
+    def build_matrix(
+        self,
+        spot: float,
+        atm_strike: Optional[float] = None,
+        *,
+        t_years: float = 5.0 / 365.0,
+        rate: float = 0.068,
+        wings: int = 10,
+    ) -> Dict[str, Any]:
+        """
+        Build a symmetric Call <-> Strike <-> Put option-chain matrix centered on
+        ATM ± `wings` strikes with OI change and analytical Black-Scholes Greeks.
+        """
+        if not self.strikes:
+            return {"symbol": self.symbol, "atm_strike": atm_strike, "rows": [], "max_oi": 0}
+
+        from feed.fno_analytics import bs_greeks, calculate_implied_volatility
+
+        sorted_k = sorted(self.strikes.keys())
+        eff_atm = atm_strike
+        if eff_atm is None or eff_atm not in self.strikes:
+            eff_atm = min(sorted_k, key=lambda k: abs(k - (spot if spot > 0 else sorted_k[len(sorted_k) // 2])))
+
+        idx = sorted_k.index(eff_atm)
+        w = max(1, min(25, int(wings)))
+        sliced_k = sorted_k[max(0, idx - w) : min(len(sorted_k), idx + w + 1)]
+
+        max_oi = 0
+        max_vol = 0
+        rows: List[Dict[str, Any]] = []
+        for k in sliced_k:
+            slot = self.strikes[k]
+            ce = slot["ce"]
+            pe = slot["pe"]
+            ce_oi = int(ce.get("oi") or 0)
+            pe_oi = int(pe.get("oi") or 0)
+            ce_vol = int(ce.get("volume") or 0)
+            pe_vol = int(pe.get("volume") or 0)
+            max_oi = max(max_oi, ce_oi, pe_oi)
+            max_vol = max(max_vol, ce_vol, pe_vol)
+
+            ce_ltp = float(ce.get("ltp") or 0.0)
+            pe_ltp = float(pe.get("ltp") or 0.0)
+            ce_iv = (
+                calculate_implied_volatility(ce_ltp, spot, k, t_years, rate=rate, is_call=True)
+                if (spot > 0 and ce_ltp > 0 and t_years > 0)
+                else None
+            )
+            pe_iv = (
+                calculate_implied_volatility(pe_ltp, spot, k, t_years, rate=rate, is_call=False)
+                if (spot > 0 and pe_ltp > 0 and t_years > 0)
+                else None
+            )
+            ce_g = bs_greeks(spot, k, t_years, rate, ce_iv, is_call=True) if ce_iv else None
+            pe_g = bs_greeks(spot, k, t_years, rate, pe_iv, is_call=False) if pe_iv else None
+
+            rows.append({
+                "strike": k,
+                "is_atm": k == eff_atm,
+                "ce": {
+                    "ltp": round(ce_ltp, 2),
+                    "oi": ce_oi,
+                    "oi_chg": ce_oi - int(ce.get("prev_oi") or 0),
+                    "volume": ce_vol,
+                    "iv_pct": round(ce_iv * 100.0, 2) if ce_iv is not None else None,
+                    "greeks": ce_g,
+                },
+                "pe": {
+                    "ltp": round(pe_ltp, 2),
+                    "oi": pe_oi,
+                    "oi_chg": pe_oi - int(pe.get("prev_oi") or 0),
+                    "volume": pe_vol,
+                    "iv_pct": round(pe_iv * 100.0, 2) if pe_iv is not None else None,
+                    "greeks": pe_g,
+                },
+            })
+
+        return {
+            "symbol": self.symbol,
+            "atm_strike": eff_atm,
+            "rows": rows,
+            "max_oi": max_oi,
+            "max_vol": max_vol,
         }
 
     def to_dict(self) -> Dict[str, Any]:

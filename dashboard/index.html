@@ -29,7 +29,7 @@
 
         content="AI-powered autonomous trading dashboard with signals, portfolio, sectoral heatmap and institutional trade flow">
 
-    <meta name="theme-color" content="#080a0f">
+    <meta name="theme-color" content="#0B1220">
 
     <link rel="canonical" href="https://tradeai-pro.tradingpro.workers.dev/">
 
@@ -114,17 +114,21 @@
 
     <script src="/static/vendor/chart.umd.min.js"></script>
 
-    <link rel="stylesheet" href="/static/tokens.css?v=1">
+    <link rel="stylesheet" href="/static/tokens.css?v=2">
 
-    <link rel="stylesheet" href="/static/styles.css?v=mw_19">
+    <link rel="stylesheet" href="/static/styles.css?v=mw_20">
 
-    <link rel="stylesheet" href="/static/glass.css?v=2">
+    <link rel="stylesheet" href="/static/glass.css?v=3">
 
-    <link rel="stylesheet" href="/static/topbar.css?v=5">
+    <link rel="stylesheet" href="/static/topbar.css?v=6">
+
+    <link rel="stylesheet" href="/static/terminal-shell.css?v=4">
 
     <script src="/static/skin.js?v=2"></script>
 
     <script src="/static/glass-charts.js?v=2" defer></script>
+
+    <script src="/static/command-palette.js?v=1" defer></script>
 
     <style>
 
@@ -3555,6 +3559,15 @@
 
         </div>
 
+        <nav class="tv-market-switcher" id="topMarketSwitcher" aria-label="Market terminals">
+            <button type="button" class="tv-mkt-btn is-active" data-mkt-tab="overview" onclick="if(window.switchTab)switchTab('overview')">NSE</button>
+            <button type="button" class="tv-mkt-btn" data-mkt-tab="orderblock" onclick="if(window.switchTab)switchTab('orderblock')">SMC</button>
+            <button type="button" class="tv-mkt-btn" data-mkt-tab="fno" onclick="if(window.switchTab)switchTab('fno')">F&amp;O</button>
+            <a class="tv-mkt-btn" href="/crypto">Crypto</a>
+            <button type="button" class="tv-mkt-btn" data-mkt-tab="forex" onclick="if(window.switchTab)switchTab('forex')">Forex</button>
+            <button type="button" class="tv-mkt-btn tv-mkt-label-opt" data-mkt-tab="commodity" onclick="if(window.switchTab)switchTab('commodity')">MCX*</button>
+        </nav>
+
         <div class="mood-ticker">
 
             <div class="mood-ticker-item">
@@ -3629,7 +3642,7 @@
 
                         <input class="mood-search-input global-search-input" id="globalSearchInput" type="text" aria-label="Search stock symbol"
 
-                            placeholder="Search stock... (/)"
+                            placeholder="Search stock..."
 
                             autocomplete="off" spellcheck="false">
 
@@ -3646,6 +3659,8 @@
                 </div>
 
             </div>
+
+            <button class="theme-toggle" id="cmdkTriggerBtn" type="button" onclick="if(window.openTradeAICommandPalette)window.openTradeAICommandPalette();" title="Command palette (Ctrl+K)" aria-label="Open command palette" style="width:auto !important;padding:0 7px;font-family:var(--font-num);font-size:0.68rem !important;font-weight:700;">⌘K</button>
 
             <button class="theme-toggle" id="themeToggle" title="Toggle theme">
 
@@ -3714,262 +3729,190 @@
 
 
 
-        <!-- Standalone Top Item: Overview -->
-
-        <button class="sidebar-item active tab-btn" data-tab="overview" id="tabOverview" title="Overview">
-
-            <span class="sidebar-icon">
-
-                <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
-
-            </span>
-
-            <span class="sidebar-label">Overview</span>
-
-        </button>
-
-        <button class="sidebar-item tab-btn" data-tab="watchlist" id="tabWatchlist" title="Priority Watchlist">
-            <span class="sidebar-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-            </span>
-            <span class="sidebar-label">Watchlist</span>
-            <span class="sidebar-badge" id="watchlistSidebarBadge" style="margin-left:auto;font-size: 0.70rem;background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.3);padding:1px 6px;border-radius:10px;font-weight:700;">5</span>
-        </button>
-
-
-
-        <!-- Category 1: MARKETS -->
-
+        <!-- Zone 1: COMMAND CENTER -->
         <div class="sidebar-group">
-
-            <div class="sidebar-group-label">Markets</div>
-
+            <div class="sidebar-group-label">Command Center</div>
+            <button class="sidebar-item active tab-btn" data-tab="overview" id="tabOverview" title="Overview">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+                </span>
+                <span class="sidebar-label">Overview</span>
+            </button>
             <button class="sidebar-item tab-btn" data-tab="market" id="tabMarket" title="Market">
-
                 <span class="sidebar-icon">
-
                     <svg viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
-
                 </span>
-
                 <span class="sidebar-label">Market</span>
-
             </button>
-
-            <a class="sidebar-item" href="/crypto" id="tabCryptoMain" title="Crypto">
-
+            <button class="sidebar-item tab-btn" data-tab="watchlist" id="tabWatchlist" title="Priority Watchlist">
                 <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M10 8h3a2 2 0 0 1 0 4h-3"></path><path d="M10 12h3.5a2 2 0 0 1 0 4H10"></path><line x1="10" y1="6" x2="10" y2="18"></line><line x1="12" y1="6" x2="12" y2="8"></line><line x1="12" y1="16" x2="12" y2="18"></line></svg>
-
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                 </span>
-
-                <span class="sidebar-label">Crypto</span>
-
-            </a>
-
-            <button class="sidebar-item tab-btn" data-tab="forex" id="tabForex" title="Forex">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><path d="M7 10h14l-4-4"></path><path d="M17 14H3l4 4"></path></svg>
-
-                </span>
-
-                <span class="sidebar-label">Forex</span>
-
+                <span class="sidebar-label">Watchlist</span>
+                <span class="sidebar-badge" id="watchlistSidebarBadge" style="margin-left:auto;font-size: 0.70rem;background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.3);padding:1px 6px;border-radius:10px;font-weight:700;">5</span>
             </button>
-
         </div>
 
-
-
-        <!-- Category 2: TRADING -->
-
+        <!-- Zone 2: MARKET TERMINALS -->
         <div class="sidebar-group">
-
-            <div class="sidebar-group-label">Trading</div>
-
-            <button class="sidebar-item tab-btn" data-tab="tradeflow" id="tabTradeflow" title="Trade Flow">
-
+            <div class="sidebar-group-label">Market Terminals</div>
+            <button class="sidebar-item tab-btn" data-tab="orderblock" id="tabOrderBlock" title="OrderBlock">
                 <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
-
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1"></rect><rect x="3" y="14" width="12" height="6" rx="1"></rect></svg>
                 </span>
-
-                <span class="sidebar-label">Trade Flow</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="portfolio" id="tabPortfolio" title="Portfolio">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
-
-                </span>
-
-                <span class="sidebar-label">Portfolio</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="performance" id="tabPerformance" title="Performance">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-
-                </span>
-
-                <span class="sidebar-label">Performance</span>
-
-            </button>
-
-        </div>
-
-
-
-        <!-- Category 3: SCANNERS -->
-
-        <div class="sidebar-group">
-
-            <div class="sidebar-group-label">Scanners</div>
-
-            <button class="sidebar-item featured-setup tab-btn" data-tab="edge-top-setups" id="tabEdgeTopSetups" title="Top Setups">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24" fill="rgba(245, 158, 11, 0.25)"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-
-                </span>
-
-                <span class="sidebar-label">Top Setups</span>
-
-                <span class="sidebar-badge gold">★ EDGE</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="intraday" id="tabIntraday" title="Intraday">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-
-                </span>
-
-                <span class="sidebar-label">Intraday</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="swing" id="tabSwing" title="Swing">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-
-                </span>
-
-                <span class="sidebar-label">Swing</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="breakouts" id="tabBreakouts" title="Breakouts">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-
-                </span>
-
-                <span class="sidebar-label">Breakouts</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="indexmover" id="tabIndexMover" title="Index Movers">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-
-                </span>
-
-                <span class="sidebar-label">Index Movers</span>
-
-            </button>
-
-        </div>
-
-
-
-        <!-- Category 4: INTELLIGENCE -->
-
-        <div class="sidebar-group">
-
-            <div class="sidebar-group-label">Intelligence</div>
-
-            <button class="sidebar-item tab-btn" data-tab="scorecard" id="tabScorecard" title="Scorecard">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-
-                </span>
-
-                <span class="sidebar-label">Scorecard</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="learning" id="tabLearning" title="AI Learning">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
-
-                </span>
-
-                <span class="sidebar-label">AI Learning</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="edge-macro-heatmap" id="tabEdgeMacroHeatmap" title="Macro Heatmap">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-
-                </span>
-
-                <span class="sidebar-label">Macro Heatmap</span>
-
-            </button>
-
-            <button class="sidebar-item tab-btn" data-tab="edge-risk-gauge" id="tabEdgeRiskGauge" title="Risk Gauge">
-
-                <span class="sidebar-icon">
-
-                    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
-
-                </span>
-
-                <span class="sidebar-label">Risk Gauge</span>
-
-            </button>
-            <button class="sidebar-item tab-btn" data-tab="next-day-picks" id="tabNextDayPicks" title="Next-Day Research Picks">
-                <span class="sidebar-icon">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                </span>
-                <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">Next-Day Picks</span>
-                <span class="status-pill status-pill-active" style="font-size:9.5px;margin-left:auto;padding:2px 5px;flex-shrink:0;">RESEARCH</span>
+                <span class="sidebar-label">OrderBlock</span>
+                <span class="sidebar-badge">SMC</span>
             </button>
             <button class="sidebar-item tab-btn" data-tab="fno" id="tabFno" title="F&O Derivatives Intelligence">
                 <span class="sidebar-icon">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M16 8l-4 4-4-4"></path><path d="M12 12v6"></path></svg>
                 </span>
-                <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">F&O Derivatives</span>
-                <span class="status-pill status-pill-active" style="font-size:9.5px;margin-left:auto;padding:2px 5px;flex-shrink:0;background:rgba(99,102,241,0.15);color:#818cf8;border:1px solid rgba(99,102,241,0.3);">OI WALLS</span>
+                <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">F&amp;O Desk</span>
+                <span class="status-pill status-pill-active" style="font-size:9px;margin-left:auto;padding:2px 5px;flex-shrink:0;background:rgba(99,102,241,0.15);color:#818cf8;border:1px solid rgba(99,102,241,0.3);">OI</span>
             </button>
+            <a class="sidebar-item" href="/crypto" id="tabCryptoMain" title="Crypto">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M10 8h3a2 2 0 0 1 0 4h-3"></path><path d="M10 12h3.5a2 2 0 0 1 0 4H10"></path><line x1="10" y1="6" x2="10" y2="18"></line><line x1="12" y1="6" x2="12" y2="8"></line><line x1="12" y1="16" x2="12" y2="18"></line></svg>
+                </span>
+                <span class="sidebar-label">Crypto</span>
+            </a>
+            <button class="sidebar-item tab-btn" data-tab="forex" id="tabForex" title="Forex">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M7 10h14l-4-4"></path><path d="M17 14H3l4 4"></path></svg>
+                </span>
+                <span class="sidebar-label">Forex</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="commodity" id="tabCommodity" title="Commodities (Paper-Only Proxy)">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                </span>
+                <span class="sidebar-label">Commodities</span>
+                <span class="sidebar-badge">MCX*</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="indexmover" id="tabIndexMover" title="Index Movers">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+                </span>
+                <span class="sidebar-label">Index Movers</span>
+            </button>
+        </div>
 
+        <!-- Zone 3: AI RESEARCH -->
+        <div class="sidebar-group">
+            <div class="sidebar-group-label">AI Research</div>
+            <button class="sidebar-item tab-btn" data-tab="nseprediction" id="tabNsePrediction" title="AI Forecast">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                </span>
+                <span class="sidebar-label">AI Forecast</span>
+            </button>
+            <button class="sidebar-item featured-setup tab-btn" data-tab="edge-top-setups" id="tabEdgeTopSetups" title="Top Setups">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24" fill="rgba(245, 158, 11, 0.25)"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                </span>
+                <span class="sidebar-label">Top Setups</span>
+                <span class="sidebar-badge gold">★ EDGE</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="next-day-picks" id="tabNextDayPicks" title="Next-Day Research Picks">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+                </span>
+                <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">Next-Day</span>
+                <span class="status-pill status-pill-active" style="font-size:9px;margin-left:auto;padding:2px 5px;flex-shrink:0;">PICKS</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="intraday" id="tabIntraday" title="Intraday">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                </span>
+                <span class="sidebar-label">Intraday</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="swing" id="tabSwing" title="Swing">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                </span>
+                <span class="sidebar-label">Swing</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="breakouts" id="tabBreakouts" title="Breakouts">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                </span>
+                <span class="sidebar-label">Breakouts</span>
+            </button>
+        </div>
+
+        <!-- Zone 4: RISK & PAPER TRADING -->
+        <div class="sidebar-group">
+            <div class="sidebar-group-label">Risk &amp; Paper Trading</div>
+            <button class="sidebar-item tab-btn" data-tab="portfolio" id="tabPortfolio" title="Portfolio">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
+                </span>
+                <span class="sidebar-label">Portfolio</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="tradeflow" id="tabTradeflow" title="Trade Flow">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+                </span>
+                <span class="sidebar-label">Trade Flow</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="edge-risk-gauge" id="tabEdgeRiskGauge" title="Risk Gauge">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+                </span>
+                <span class="sidebar-label">Risk Gauge</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="edge-macro-heatmap" id="tabEdgeMacroHeatmap" title="Macro Heatmap">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+                </span>
+                <span class="sidebar-label">Macro Heatmap</span>
+            </button>
+        </div>
+
+        <!-- Zone 5: PERFORMANCE LAB -->
+        <div class="sidebar-group">
+            <div class="sidebar-group-label">Performance Lab</div>
+            <button class="sidebar-item tab-btn" data-tab="performance" id="tabPerformance" title="Performance">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+                </span>
+                <span class="sidebar-label">Performance</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="scorecard" id="tabScorecard" title="Scorecard">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                </span>
+                <span class="sidebar-label">Scorecard</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="learning" id="tabLearning" title="AI Learning">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+                </span>
+                <span class="sidebar-label">AI Learning</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="journal" id="tabJournal" title="Trading Journal">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+                </span>
+                <span class="sidebar-label">Journal</span>
+            </button>
+            <a class="sidebar-item" href="/static/track-record.html" id="tabTrackRecord" title="Track Record">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M3 3v18h18"></path><path d="M7 14l4-4 4 3 5-6"></path></svg>
+                </span>
+                <span class="sidebar-label">Track Record</span>
+            </a>
+        </div>
+
+        <!-- Zone 6: SYSTEM ADMINISTRATION -->
+        <div class="sidebar-group">
+            <div class="sidebar-group-label">System Administration</div>
+            <a class="sidebar-item" href="/admin.html" id="tabAdminPanel" title="System Administration">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                </span>
+                <span class="sidebar-label">Admin Console</span>
+            </a>
         </div>
 
 
@@ -4643,6 +4586,8 @@
                     <h2>Shortcuts</h2>
 
                     <dl>
+
+                        <dt>Ctrl+K</dt><dd>Open command palette (jump to any terminal, tab, or action)</dd>
 
                         <dt>r</dt><dd>Reload dashboard data (same as refresh, without forcing backend ingest)</dd>
 
@@ -6135,6 +6080,256 @@
 
 
 
+        <!-- ════════ ORDERBLOCK & LIQUIDITY TAB ════════ -->
+        <section class="tab-content" id="orderblockTab">
+          <style>
+            .ob-wrap{display:flex;flex-direction:column;gap:1rem;padding-bottom:2rem}
+            .ob-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem}
+            .ob-badges{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+            .ob-badge{font-size:.7rem;font-weight:700;padding:3px 9px;border-radius:999px;border:1px solid var(--border-subtle);background:var(--surface-2);color:var(--text-2);font-family:var(--font-num)}
+            .ob-badge.bull{color:var(--bull);border-color:var(--bull);background:rgba(16,185,129,.12)}
+            .ob-badge.bear{color:var(--bear);border-color:var(--bear);background:rgba(244,63,94,.12)}
+            .ob-badge.warn{color:var(--warn);border-color:var(--warn);background:rgba(245,158,11,.12)}
+            .ob-card{background:var(--surface-1);border:1px solid var(--border-subtle);border-radius:10px;padding:1rem;min-width:0;overflow:hidden}
+            .ob-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+            .ob-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+            .ob-featured-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.6rem}
+            .ob-pick-card{text-align:left;background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:.65rem .75rem;color:var(--text-1);cursor:pointer;transition:border-color .15s}
+            .ob-pick-card.bull{border-left:3px solid var(--bull)}
+            .ob-pick-card.bear{border-left:3px solid var(--bear)}
+            .ob-pick-card:hover{border-color:var(--accent-brand)}
+            .ob-pick-top,.ob-pick-meta{display:flex;align-items:center;justify-content:space-between;gap:.4rem;font-size:.78rem}
+            .ob-pick-meta{margin-top:.3rem;color:var(--text-2);font-size:.72rem}
+            .ob-num{font-family:var(--font-num);font-variant-numeric:tabular-nums}
+            .ob-bull{color:var(--bull)}
+            .ob-bear{color:var(--bear)}
+            .ob-delta-up{color:var(--bull);font-size:.7rem;font-family:var(--font-num);font-weight:700}
+            .ob-delta-dn{color:var(--bear);font-size:.7rem;font-family:var(--font-num);font-weight:700}
+            .ob-delta-flat{color:var(--text-3);font-size:.7rem}
+            .ob-delta-pill{font-size:.64rem;padding:1px 5px;border-radius:4px;background:rgba(34,211,238,.15);color:var(--accent-brand);font-weight:700}
+            .ob-scroll{max-height:430px;overflow:auto}
+            .ob-table{width:100%;border-collapse:collapse;font-size:.76rem}
+            .ob-table th,.ob-table td{padding:.48rem .45rem;border-bottom:1px solid var(--border-subtle);text-align:left}
+            .ob-table th{position:sticky;top:0;background:var(--surface-1);color:var(--text-2);font-size:.68rem;text-transform:uppercase;letter-spacing:.04em}
+            .ob-table .r{text-align:right}
+            .ob-row{cursor:pointer}
+            .ob-row:hover{background:var(--surface-2)}
+            .ob-sym-cell small{display:block;color:var(--text-2);font-size:.66rem}
+            .ob-sector-row{display:grid;grid-template-columns:130px 1fr 64px;gap:.5rem;align-items:center;font-size:.74rem;margin-bottom:.35rem}
+            .ob-sector-track{height:7px;background:var(--surface-2);border-radius:999px;overflow:hidden}
+            .ob-sector-fill.bull{height:100%;background:var(--bull)}
+            .ob-sector-fill.bear{height:100%;background:var(--bear)}
+            .ob-empty{color:var(--text-2);font-size:.78rem;padding:.75rem;text-align:center}
+            .ob-modal{position:fixed;inset:0;background:rgba(4,7,12,.82);z-index:9990;display:none;align-items:center;justify-content:center;padding:1rem;backdrop-filter:blur(6px)}
+            .ob-modal-card{background:var(--surface-1);border:1px solid var(--border-subtle);border-radius:12px;width:min(760px,100%);max-height:92vh;overflow:auto;padding:1rem;color:var(--text-1)}
+            .ob-metrics-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem;margin:.75rem 0}
+            .ob-metric-box{background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:6px;padding:.45rem .55rem}
+            .ob-metric-box span{display:block;font-size:.62rem;color:var(--text-2);letter-spacing:.04em}
+            .ob-metric-box strong{font-size:.82rem}
+            .ob-hm-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.4rem}
+            .ob-hm-cell{border-radius:6px;padding:.45rem .35rem;text-align:center;color:#fff;font-size:.7rem;border:1px solid rgba(255,255,255,.08)}
+            .ob-hm-cell small{display:block;opacity:.85;font-size:.62rem}
+            .ob-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.5rem;min-width:0}
+            .ob-input{width:100%;min-width:0;box-sizing:border-box;background:var(--surface-input,var(--surface-2));border:1px solid var(--border-subtle);border-radius:6px;color:var(--text-1);padding:.42rem .55rem;font-size:.78rem}
+            [data-theme="dark"] .ob-input[type="date"]{color-scheme:dark}
+            [data-theme="light"] .ob-input[type="date"]{color-scheme:light}
+            .ob-mini-btn{background:var(--surface-2);border:1px solid var(--border-subtle);color:var(--text-2);border-radius:4px;padding:2px 7px;cursor:pointer}
+            @media(max-width:768px){
+              .ob-grid-2,.ob-grid-3{grid-template-columns:1fr}
+              .ob-metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+              .ob-modal{align-items:flex-end;padding:0}
+              .ob-modal-card{border-radius:14px 14px 0 0;max-height:88vh}
+              .ob-hm-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+              #masterConvictionCard{grid-template-columns:1fr !important}
+            }
+            @media(max-width:640px){
+              .ob-form-grid{grid-template-columns:1fr}
+            }
+          </style>
+          <div class="ob-wrap">
+            <div class="ob-head">
+              <div>
+                <h2 class="section-title" style="margin:0;">OrderBlock &amp; Liquidity Terminal</h2>
+                <div class="ob-badges" style="margin-top:.35rem;">
+                  <span id="obSessionBadge" class="ob-badge">STANDBY</span>
+                  <span id="obOiModeBadge" class="ob-badge">OI: Unavailable (Price-Volume Mode)</span>
+                  <span id="obBoardMeta" style="font-size:.74rem;color:var(--text-2);">Analytics only — not investment advice</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
+                <input id="obSearchInput" class="ob-input" style="width:160px;" placeholder="Filter symbol / sector" />
+                <button type="button" class="toggle-btn" onclick="toggleObPlaybook(true)">10s Guide</button>
+                <button type="button" id="obRefreshBtn" class="toggle-btn" onclick="refreshOrderBlockBoard()">↺ Refresh Board</button>
+              </div>
+            </div>
+
+            <div class="ob-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;margin-bottom:.4rem;">
+                <strong style="font-size:.82rem;">Market X-Ray (F&amp;O Breadth Dot Matrix)</strong>
+                <span id="obXrayCounts" style="font-size:.75rem;color:var(--text-2);">—</span>
+              </div>
+              <canvas id="obMarketXrayCanvas" style="width:100%;height:120px;display:block;"></canvas>
+              <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-top:.45rem;font-size:.72rem;color:var(--text-2);">
+                <span>Leading: <strong id="obLeadingSectors" class="ob-bull">—</strong></span>
+                <span>Lagging: <strong id="obLaggingSectors" class="ob-bear">—</strong></span>
+              </div>
+            </div>
+
+            <div class="ob-grid-2">
+              <div class="ob-card">
+                <strong style="font-size:.78rem;color:var(--bull);display:block;margin-bottom:.5rem;">★ Featured Bullish Picks (max 2/sector)</strong>
+                <div id="obFeaturedBull" class="ob-featured-grid"></div>
+              </div>
+              <div class="ob-card">
+                <strong style="font-size:.78rem;color:var(--bear);display:block;margin-bottom:.5rem;">★ Featured Bearish Picks (max 2/sector)</strong>
+                <div id="obFeaturedBear" class="ob-featured-grid"></div>
+              </div>
+            </div>
+
+            <div class="ob-grid-2">
+              <div class="ob-card">
+                <strong style="font-size:.82rem;color:var(--bull);display:block;margin-bottom:.5rem;">Bullish Strength Board (Top 20)</strong>
+                <div id="obBullBoard" class="ob-scroll"><div class="ob-empty">Loading board…</div></div>
+              </div>
+              <div class="ob-card">
+                <strong style="font-size:.82rem;color:var(--bear);display:block;margin-bottom:.5rem;">Bearish Strength Board (Top 20)</strong>
+                <div id="obBearBoard" class="ob-scroll"><div class="ob-empty">Loading board…</div></div>
+              </div>
+            </div>
+
+            <div class="ob-card">
+              <strong style="font-size:.82rem;display:block;margin-bottom:.5rem;">Sector Flow (Avg Directional Strength)</strong>
+              <div id="obSectorFlowList"><div class="ob-empty">Loading sectors…</div></div>
+            </div>
+
+            <div class="ob-card" id="pretradeGatekeeperCard">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.55rem;">
+                <div>
+                  <strong style="font-size:.85rem;">7-Step Pre-Trade Gatekeeper (Paper Only)</strong>
+                  <span style="font-size:.72rem;color:var(--text-2);display:block;">Crypto · Forex (paper-only) · Futures/F&amp;O — enforces R:R, positions cap, loss halt, funding/event gates, and NO_TRADE default.</span>
+                </div>
+                <span id="ptgVerdictBadge" class="ob-badge muted">READY</span>
+              </div>
+              <form onsubmit="evaluatePretradeChecklistUi(event)">
+                <div class="ob-form-grid">
+                  <input id="ptgSymbol" class="ob-input" placeholder="Symbol (RELIANCE / BTC / USD)" required />
+                  <select id="ptgMarket" class="ob-input">
+                    <option value="FUTURES">FUTURES / F&amp;O</option>
+                    <option value="NSE">NSE CASH</option>
+                    <option value="CRYPTO">CRYPTO</option>
+                    <option value="FOREX">FOREX (PAPER)</option>
+                    <option value="COMMODITY">COMMODITY (PAPER)</option>
+                  </select>
+                  <select id="ptgDirection" class="ob-input"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select>
+                  <select id="ptgStrategyMode" class="ob-input">
+                    <option value="INTRADAY">INTRADAY (≥1.5x)</option>
+                    <option value="SWING">SWING (≥1.5x)</option>
+                    <option value="COMBINED">COMBINED (≥2.0x)</option>
+                  </select>
+                  <select id="ptgRegime" class="ob-input">
+                    <option value="UNKNOWN">Regime: Auto/Unknown</option>
+                    <option value="BULLISH">BULLISH</option>
+                    <option value="BEARISH">BEARISH</option>
+                    <option value="SIDEWAYS">SIDEWAYS</option>
+                    <option value="EVENT_BLACKOUT">EVENT_BLACKOUT</option>
+                  </select>
+                  <select id="ptgHtfTrend" class="ob-input">
+                    <option value="UNKNOWN">HTF: Unknown</option>
+                    <option value="BULLISH">HTF: BULLISH</option>
+                    <option value="BEARISH">HTF: BEARISH</option>
+                    <option value="SIDEWAYS">HTF: SIDEWAYS</option>
+                  </select>
+                  <select id="ptgLtfStruct" class="ob-input">
+                    <option value="NONE">LTF: NONE</option>
+                    <option value="BOS">LTF: BOS</option>
+                    <option value="CHOCH">LTF: CHoCH</option>
+                  </select>
+                  <input id="ptgEntry" class="ob-input ob-num" type="number" step="any" placeholder="Entry" required />
+                  <input id="ptgSl" class="ob-input ob-num" type="number" step="any" placeholder="Stop Loss" required />
+                  <input id="ptgTarget" class="ob-input ob-num" type="number" step="any" placeholder="Target" required />
+                  <input id="ptgCapital" class="ob-input ob-num" type="number" step="any" placeholder="Capital ₹ (opt)" />
+                  <input id="ptgFees" class="ob-input ob-num" type="number" step="any" min="0" placeholder="Est. Fees ₹" />
+                  <input id="ptgSlip" class="ob-input ob-num" type="number" step="any" min="0" placeholder="Est. Slip ₹" />
+                  <input id="ptgSetupTag" class="ob-input" placeholder="Setup tag" />
+                  <input id="ptgHabitTag" class="ob-input" placeholder="Habit tag" />
+                </div>
+                <div style="display:flex;gap:.9rem;flex-wrap:wrap;align-items:center;margin:.55rem 0;font-size:.76rem;color:var(--text-2);">
+                  <label><input type="checkbox" id="ptgOb" /> OB Zone</label>
+                  <label><input type="checkbox" id="ptgFvg" /> FVG</label>
+                  <label><input type="checkbox" id="ptgSweep" /> Liquidity Sweep</label>
+                  <label><input type="checkbox" id="ptgVol" /> Volume Confirmed</label>
+                  <label><input type="checkbox" id="ptgFresh" checked /> Quote Fresh</label>
+                  <button type="submit" class="toggle-btn active">Evaluate 7-Step Gate</button>
+                </div>
+              </form>
+              <div id="ptgResultBox" style="font-size:.76rem;color:var(--text-2);"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════ MANUAL TRADING JOURNAL TAB ════════ -->
+        <section class="tab-content" id="journalTab">
+          <div class="ob-wrap">
+            <div class="ob-head">
+              <div>
+                <h2 class="section-title" style="margin:0;">Trading Journal &amp; P&amp;L Heatmap</h2>
+                <span id="journalSummaryLine" style="font-size:.76rem;color:var(--text-2);">Loading entries…</span>
+              </div>
+              <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
+                <button type="button" class="toggle-btn" onclick="importPaperTradesUi()">↓ Import Paper Trades</button>
+                <button type="button" class="toggle-btn" onclick="loadJournalTab()">↺ Refresh</button>
+              </div>
+            </div>
+
+            <form class="ob-card" onsubmit="submitJournalEntry(event)">
+              <strong style="font-size:.8rem;display:block;margin-bottom:.5rem;">Log Trade (Admin Key Protected Writes)</strong>
+              <div class="ob-form-grid">
+                <input id="jSymbol" class="ob-input" placeholder="Symbol (RELIANCE)" required />
+                <select id="jDirection" class="ob-input"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select>
+                <input id="jQty" class="ob-input ob-num" type="number" step="any" placeholder="Qty" required />
+                <input id="jEntry" class="ob-input ob-num" type="number" step="any" placeholder="Entry ₹" required />
+                <input id="jExit" class="ob-input ob-num" type="number" step="any" placeholder="Exit ₹" required />
+                <input id="jFromDate" class="ob-input" type="date" title="From Date" />
+                <input id="jToDate" class="ob-input" type="date" title="To Date" />
+                <input id="jSetupTag" class="ob-input" placeholder="Setup tag" />
+                <input id="jHabitTag" class="ob-input" placeholder="Habit tag" />
+                <input id="jMistakeTag" class="ob-input" placeholder="Mistake tag" />
+                <input id="jFeesInr" class="ob-input ob-num" type="number" step="any" min="0" placeholder="Fees ₹" />
+                <input id="jSlippageInr" class="ob-input ob-num" type="number" step="any" min="0" placeholder="Slippage ₹" />
+                <input id="jNotes" class="ob-input" placeholder="Notes" />
+                <button type="submit" class="toggle-btn active">Save Entry</button>
+              </div>
+              <div id="jFormStatus" style="font-size:.72rem;color:var(--text-2);margin-top:.4rem;"></div>
+            </form>
+
+            <div class="ob-card">
+              <div style="display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.6rem;align-items:center;">
+                <strong style="font-size:.8rem;">P&amp;L Calendar Heatmap</strong>
+                <input id="jFilterFrom" class="ob-input" type="date" style="width:140px;" onchange="loadJournalTab()" />
+                <input id="jFilterTo" class="ob-input" type="date" style="width:140px;" onchange="loadJournalTab()" />
+                <input id="jFilterSetup" class="ob-input" placeholder="Filter setup" style="width:130px;" onchange="loadJournalTab()" />
+                <input id="jFilterHabit" class="ob-input" placeholder="Filter habit" style="width:130px;" onchange="loadJournalTab()" />
+                <input id="jFilterMistake" class="ob-input" placeholder="Filter mistake" style="width:130px;" onchange="loadJournalTab()" />
+              </div>
+              <div id="journalHeatmapGrid" class="ob-hm-grid"></div>
+            </div>
+
+            <div class="ob-grid-3">
+              <div class="ob-card"><strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">P&amp;L by Setup</strong><div id="journalSetupTable"></div></div>
+              <div class="ob-card"><strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">P&amp;L by Habit</strong><div id="journalHabitTable"></div></div>
+              <div class="ob-card"><strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">P&amp;L by Mistake</strong><div id="journalMistakeTable"></div></div>
+            </div>
+
+            <div class="ob-card" style="overflow:auto;">
+              <strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">Recorded Trades</strong>
+              <table class="ob-table">
+                <thead><tr><th>Symbol</th><th>Side</th><th>From → To</th><th class="r">Qty</th><th class="r">Entry → Exit</th><th class="r">Fees / Slip</th><th class="r">Net P&amp;L</th><th>Tags</th><th></th></tr></thead>
+                <tbody id="journalEntriesBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <!-- ════════ FOREX TAB ════════ -->
 
         <section class="tab-content" id="forexTab">
@@ -6199,6 +6394,21 @@
                         <div style="font-size:0.78rem;color:var(--text-muted);">Syncing strengths…</div>
                     </div>
                 </div>
+            </div>
+
+            <!-- #4 Institutional FX Macro, VaR/CVaR & Correlation Terminal -->
+            <div class="ob-card" id="fxMacroTerminalCard" style="margin-bottom:1.5rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.65rem;">
+                    <div>
+                        <strong style="font-size:0.84rem;">Global Macro Cross-Asset · Tail Risk (VaR/CVaR) &amp; Correlation Matrix</strong>
+                        <span style="display:block;font-size:0.7rem;color:var(--text-2);">DXY · US 10Y · Gold · WTI/Brent · S&amp;P 500 · Nasdaq · Historical 95% VaR/CVaR · Pair Correlations</span>
+                    </div>
+                    <div style="display:flex;gap:0.4rem;align-items:center;">
+                        <span id="fxMacroSourceBadge" class="ob-badge muted">SYNCING</span>
+                        <button type="button" class="toggle-btn" onclick="window.loadFxMacroTerminal && window.loadFxMacroTerminal()" style="font-size:0.72rem;padding:0.25rem 0.65rem;">↺ Refresh</button>
+                    </div>
+                </div>
+                <div id="fxMacroTerminalBody"><div class="ob-empty">Loading macro cross-asset cues, VaR/CVaR &amp; correlations…</div></div>
             </div>
 
             <!-- INR Pair Strip -->
@@ -7664,6 +7874,59 @@
             </div>
         </section>
         
+        <!-- ── Commodities Terminal Tab (Paper-Only Proxy) ────────────────── -->
+        <section class="tab-content" id="commodityTab">
+            <div class="ee-workspace">
+                <div class="ee-header" style="flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between;">
+                    <div class="ee-title-group">
+                        <div class="ee-badge-row" style="flex-wrap:wrap;gap:.45rem;">
+                            <h2 class="ee-main-title">COMMODITIES TERMINAL</h2>
+                            <span class="ob-badge warn" id="commSourceBadge">COMEX/NYMEX PROXY · PAPER ONLY</span>
+                            <span class="ob-badge" id="commSessionBadge">MCX HOURS REF</span>
+                        </div>
+                        <p id="commDisclaimerLine" style="font-size:.74rem;color:var(--text-2);margin:.3rem 0 0;">
+                            Delayed COMEX/NYMEX/ICE proxy via yFinance. Estimated MCX parity INR excludes import duty, GST, and local MCX basis spread. MCX live OI offline (PRICE_VOLUME_ONLY).
+                        </p>
+                    </div>
+                    <button type="button" id="commRefreshBtn" style="background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;padding:.34rem .72rem;font-size:.74rem;font-weight:600;cursor:pointer;" onclick="window.loadCommodityTerminal && window.loadCommodityTerminal(true)">↺ Refresh</button>
+                </div>
+
+                <div id="commSpreadStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.65rem;margin-bottom:.85rem;">
+                    <div class="ob-card"><div class="ob-empty">Loading macro spreads…</div></div>
+                </div>
+
+                <div class="ob-card" style="margin-bottom:.85rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem;">
+                        <strong>BENCHMARK COMMODITIES (USD &amp; EST. MCX PARITY INR)</strong>
+                        <span class="ob-badge" id="commOiBadge">PRICE_VOLUME_ONLY</span>
+                    </div>
+                    <div id="commodityGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:.65rem;">
+                        <div class="ob-empty">Loading commodity quotes…</div>
+                    </div>
+                </div>
+
+                <div class="ob-card" style="margin-bottom:.85rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem;">
+                        <strong>🧭 MULTI-TIMEFRAME 7-STEP SETUP EVALUATOR (1D / 4H / 15m · PAPER ONLY)</strong>
+                        <span class="ob-badge" id="commMtfSummaryBadge">—</span>
+                    </div>
+                    <div id="commodityMtfGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:.65rem;">
+                        <div class="ob-empty">Evaluating 1D / 4H / 15m structures + 7-Step Gate…</div>
+                    </div>
+                </div>
+
+                <div class="ob-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.4rem;margin-bottom:.55rem;">
+                        <strong>RISK &amp; DXY CORRELATION (HISTORICAL 1D OHLCV)</strong>
+                        <span style="font-size:.7rem;color:var(--text-2);">Min 30 observations · — when unavailable</span>
+                    </div>
+                    <div id="commodityRiskBody" style="overflow-x:auto;">
+                        <div class="ob-empty">Loading historical VaR/CVaR &amp; DXY correlation…</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- ── F&O Derivatives Intelligence Tab ────────────────────────────── -->
         <section class="tab-content" id="fnoTab">
             <div class="ee-workspace">
@@ -7763,6 +8026,21 @@
                             <div id="fnoLadderCeDist" class="fno-ladder-sub">--% above Spot</div>
                         </div>
                     </div>
+                </div>
+
+                <!-- #2 Symmetric Option Chain Matrix (Box C Live or Honest Empty Shell) -->
+                <div class="ob-card" id="fnoOptionChainCard" style="margin-top:1.25rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.65rem;">
+                        <div>
+                            <strong style="font-size:0.84rem;letter-spacing:0.03em;">SYMMETRIC OPTION CHAIN MATRIX (ATM &plusmn; 10)</strong>
+                            <span id="fnoChainMeta" style="font-size:0.72rem;color:var(--text-2);margin-left:0.5rem;">Resolving spot &amp; basis…</span>
+                        </div>
+                        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                            <label style="font-size:0.72rem;color:var(--text-2);display:flex;align-items:center;gap:4px;"><input type="checkbox" id="fnoShowGreeksToggle" onchange="window.loadFnoOptionChain && window.loadFnoOptionChain()" /> Greeks (&Delta;/&theta;)</label>
+                            <span id="fnoChainStatusBadge" class="ob-badge warn">OI UNAVAILABLE</span>
+                        </div>
+                    </div>
+                    <div id="fnoOptionChainBody"><div class="ob-empty">Loading option chain matrix…</div></div>
                 </div>
 
                 <!-- Derivatives Overview Table -->
@@ -8319,6 +8597,28 @@
                         </div>
                         <span class="more-card-arrow">›</span>
                     </button>
+                    <button class="more-menu-card more-menu-item" data-tab="orderblock">
+                        <div class="more-card-icon icon-cyan"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1"></rect><rect x="3" y="14" width="12" height="6" rx="1"></rect></svg></div>
+                        <div class="more-card-body">
+                            <div class="more-card-header-row">
+                                <span class="more-card-title">OrderBlock &amp; SMC</span>
+                                <span class="more-card-pill pill-cyan">7-STEP GATE</span>
+                            </div>
+                            <span class="more-card-desc">Strength board, Market X-Ray, 5m OB/FVG &amp; Pre-Trade Gate</span>
+                        </div>
+                        <span class="more-card-arrow">›</span>
+                    </button>
+                    <button class="more-menu-card more-menu-item" data-tab="commodity">
+                        <div class="more-card-icon icon-teal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg></div>
+                        <div class="more-card-body">
+                            <div class="more-card-header-row">
+                                <span class="more-card-title">Commodities</span>
+                                <span class="more-card-pill pill-teal">PROXY</span>
+                            </div>
+                            <span class="more-card-desc">Gold, Silver, Crude, Gas, Copper parity &amp; 7-Step Gate</span>
+                        </div>
+                        <span class="more-card-arrow">›</span>
+                    </button>
                     <button class="more-menu-card more-menu-item" data-tab="fno">
                         <div class="more-card-icon icon-cyan"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M16 8l-4 4-4-4"></path><path d="M12 12v6"></path></svg></div>
                         <div class="more-card-body">
@@ -8379,6 +8679,17 @@
                         </div>
                         <span class="more-card-arrow">›</span>
                     </button>
+                    <button class="more-menu-card more-menu-item" data-tab="journal">
+                        <div class="more-card-icon icon-blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg></div>
+                        <div class="more-card-body">
+                            <div class="more-card-header-row">
+                                <span class="more-card-title">Trading Journal</span>
+                                <span class="more-card-pill pill-blue">NET P&amp;L</span>
+                            </div>
+                            <span class="more-card-desc">Multi-day log, fees/slippage, mistake tags &amp; heatmap</span>
+                        </div>
+                        <span class="more-card-arrow">›</span>
+                    </button>
                     <button class="more-menu-card more-menu-item" data-tab="performance">
                         <div class="more-card-icon icon-blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg></div>
                         <div class="more-card-body">
@@ -8399,7 +8710,7 @@
                         <a href="/legal#terms" style="color:var(--text-muted);text-decoration:underline;">Terms</a>
                         <a href="/legal#privacy" style="color:var(--text-muted);text-decoration:underline;">Privacy</a>
                         <a href="/legal#disclaimer" style="color:var(--text-muted);text-decoration:underline;">Disclaimer</a>
-                        <a href="/track-record" style="color:var(--text-muted);text-decoration:underline;">Track record</a>
+                        <a href="/static/track-record.html" style="color:var(--text-muted);text-decoration:underline;">Track record</a>
                         <a href="/admin" style="color:var(--accent);text-decoration:none;font-weight:600;font-size:0.75rem;">🔒 Operator Console</a>
                     </div>
                 </div>
@@ -8409,7 +8720,7 @@
 
     <!-- Floating Buy Me a Coffee Trigger Button (Image 1) -->
 
-    <button id="bmcFloatBtn" class="bmc-float-btn" type="button" aria-label="Support Creator" style="position:fixed;bottom:14px;right:14px;width:42px;height:42px;border-radius:50%;z-index:1000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;">
+    <button id="bmcFloatBtn" class="bmc-float-btn" type="button" aria-label="Support Creator" title="Support TradeAI PRO" style="position:fixed;bottom:10px;right:10px;width:32px;height:32px;border-radius:50%;z-index:900;display:flex;align-items:center;justify-content:center;box-sizing:border-box;opacity:0.70;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--text-2);box-shadow:var(--shadow-sm);">
 
         <svg id="bmcCoffeeSvg" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;max-width:20px;max-height:20px;display:block;pointer-events:none;stroke:#ffffff;stroke-width:2;fill:none;">
 
@@ -8549,32 +8860,72 @@
 
     <script src="/static/tradeflow_helper.js"></script>
 
-    <script src="/static/app.js?v=mw_48"></script>
+    <script src="/static/app.js?v=mw_49"></script>
+
+    <script src="/static/orderblock.js?v=6"></script>
+
+    <script src="/static/terminals.js?v=3"></script>
 
     <script src="/static/shoonya_modal.js?v=1"></script>
+
+    <!-- 10-Second OrderBlock Popup / Mobile Bottom Sheet -->
+    <div id="orderBlockPopup" class="ob-modal" onclick="if(event.target===this) closeOrderBlockPopup();">
+      <div class="ob-modal-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;">
+          <strong id="obPopupTitle" style="font-size:.95rem;">OrderBlock Chart</strong>
+          <div style="display:flex;gap:.35rem;">
+            <button type="button" class="ob-mini-btn" onclick="prefillGatekeeperFromPopup()" title="Send to 7-Step Gatekeeper">→ 7-Step Gate</button>
+            <button type="button" class="ob-mini-btn" onclick="stepOrderBlockPopup(-1)" title="Previous">←</button>
+            <button type="button" class="ob-mini-btn" onclick="stepOrderBlockPopup(1)" title="Next">→</button>
+            <button type="button" class="ob-mini-btn" onclick="closeOrderBlockPopup()" title="Close">✕</button>
+          </div>
+        </div>
+        <div id="obPopupMetrics" class="ob-metrics-grid"></div>
+        <canvas id="obPopupCanvas" style="width:100%;height:260px;display:block;background:var(--surface-2);border-radius:8px;border:1px solid var(--border-subtle);"></canvas>
+        <div style="font-size:.68rem;color:var(--text-2);margin-top:.45rem;">Completed 5-minute bars only (forming bar excluded). Shaded boxes = historical session Order Blocks; dashed lines = up to 3 secondary levels behind active setup.</div>
+      </div>
+    </div>
+
+    <!-- Static 10-Second Playbook / Guide Modal (Phase 1 zero-hosting alternative to video) -->
+    <div id="obPlaybookModal" class="ob-modal" onclick="if(event.target===this) toggleObPlaybook(false);">
+      <div class="ob-modal-card" style="max-width:520px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.6rem;">
+          <strong>How to Read an OrderBlock Popup (10 Seconds)</strong>
+          <button type="button" class="ob-mini-btn" onclick="toggleObPlaybook(false)">✕</button>
+        </div>
+        <ul style="font-size:.8rem;color:var(--text-2);line-height:1.55;margin:0;padding-left:1.1rem;">
+          <li><strong>Strength Score</strong>: <code>|LTP - Open| / 50d Avg Range</code> — non-zero only when one side of open exceeds 2× the opposite side (choppy = 0).</li>
+          <li><strong>OB Zone</strong>: Last opposite-colored completed 5m candle before a displacement break of swing structure.</li>
+          <li><strong>Z Level</strong>: Zone equilibrium reference price.</li>
+          <li><strong>S1 / R1 (Invalidation)</strong>: Setup invalidation boundary below bullish OB / above bearish OB.</li>
+          <li><strong>R:R &amp; VWAP</strong>: Distance to liquidity/S-R target vs risk; confirms institutional price alignment.</li>
+          <li><strong>OI Mode</strong>: Shows <em>Price-Volume Only</em> whenever live Box C NFO OI is offline (never fabricated).</li>
+        </ul>
+      </div>
+    </div>
 
     <script src="/static/honesty.js" defer></script>
 
     <!-- Section 6A: Market Control Password Verification Modal -->
     <div id="marketControlPasswordModal" style="display: none; position: fixed; inset: 0; background: rgba(4, 7, 12, 0.80); z-index: 10000; align-items: center; justify-content: center; backdrop-filter: blur(6px);">
-        <div style="background: var(--surface-1, #0e1118); border: 1px solid var(--border-strong, rgba(148,163,184,0.24)); border-radius: 10px; padding: 1.5rem; max-width: 420px; width: 90%; box-shadow: var(--shadow-lg); color: var(--text-1, #f1f5f9);">
+        <div style="background: var(--surface-1, #111827); border: 1px solid var(--border-strong, #334155); border-radius: 10px; padding: 1.5rem; max-width: 420px; width: 90%; box-shadow: var(--shadow-lg); color: var(--text-1, #E5E7EB);">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.75rem;">
-                <h3 style="margin:0; color:var(--text-1, #f1f5f9); font-size:1.05rem; display:flex; align-items:center; gap:8px;">
+                <h3 style="margin:0; color:var(--text-1, #E5E7EB); font-size:1.05rem; display:flex; align-items:center; gap:8px;">
                     <span>🔒</span> Operator Authorization Required
                 </h3>
-                <button type="button" onclick="closeMarketControlModal()" style="background:none; border:none; color:var(--text-2, #94a3b8); font-size:1.2rem; cursor:pointer;">&times;</button>
+                <button type="button" onclick="closeMarketControlModal()" style="background:none; border:none; color:var(--text-2, #94A3B8); font-size:1.2rem; cursor:pointer;">&times;</button>
             </div>
-            <p style="color:var(--text-2, #94a3b8); font-size:0.82rem; line-height:1.45; margin:0 0 1rem 0;">
+            <p style="color:var(--text-2, #94A3B8); font-size:0.82rem; line-height:1.45; margin:0 0 1rem 0;">
                 Enabling Crypto & Forex processing initiates 24/7 background market feeds, indicator calculation, and provider polling. Enter the operator password to confirm override:
             </p>
             <form autocomplete="off" onsubmit="event.preventDefault(); submitMarketControlPassword();">
                 <div style="margin-bottom: 1rem;">
-                    <input type="password" id="marketControlPasswordInput" aria-label="Enter operator password to toggle crypto forex mode" autocomplete="off" placeholder="Operator Password" style="width: 100%; box-sizing: border-box; padding: 0.6rem 0.8rem; background: var(--surface-input, #0b0e14); border: 1px solid var(--border-strong, rgba(148,163,184,0.24)); border-radius: 6px; color: var(--text-1, #f1f5f9); font-size: 0.88rem; outline: none;" />
-                    <div id="marketControlErrorMsg" style="color: var(--bear, #f43f5e); font-size: 0.75rem; margin-top: 0.4rem; display: none;"></div>
+                    <input type="password" id="marketControlPasswordInput" aria-label="Enter operator password to toggle crypto forex mode" autocomplete="off" placeholder="Operator Password" style="width: 100%; box-sizing: border-box; padding: 0.6rem 0.8rem; background: var(--surface-input, #0D1526); border: 1px solid var(--border-strong, #334155); border-radius: 6px; color: var(--text-1, #E5E7EB); font-size: 0.88rem; outline: none;" />
+                    <div id="marketControlErrorMsg" style="color: var(--bear, #EF4444); font-size: 0.75rem; margin-top: 0.4rem; display: none;"></div>
                 </div>
                 <div style="display:flex; justify-content:flex-end; gap: 0.6rem;">
-                    <button type="button" onclick="closeMarketControlModal()" style="padding: 0.5rem 0.9rem; background: var(--surface-3, #1b2230); color: var(--text-2, #94a3b8); border: 1px solid var(--border-subtle, rgba(148,163,184,0.12)); border-radius: 6px; cursor: pointer; font-size: 0.82rem; font-weight: 500;">Cancel</button>
-                    <button id="marketControlSubmitBtn" type="submit" style="padding: 0.5rem 1.1rem; background: var(--accent-brand, #22d3ee); color: var(--accent-brand-ink, #080a0f); border: none; border-radius: 6px; cursor: pointer; font-weight: 700; font-size: 0.82rem;">Authorize & Enable</button>
+                    <button type="button" onclick="closeMarketControlModal()" style="padding: 0.5rem 0.9rem; background: var(--surface-3, #1C273A); color: var(--text-2, #94A3B8); border: 1px solid var(--border-subtle, #263244); border-radius: 6px; cursor: pointer; font-size: 0.82rem; font-weight: 500;">Cancel</button>
+                    <button id="marketControlSubmitBtn" type="submit" style="padding: 0.5rem 1.1rem; background: var(--accent-brand, #2962FF); color: var(--accent-brand-ink, #FFFFFF); border: none; border-radius: 6px; cursor: pointer; font-weight: 700; font-size: 0.82rem;">Authorize & Enable</button>
                 </div>
             </form>
         </div>

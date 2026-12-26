@@ -8,28 +8,29 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/tokens.css?v=1">
+  <link rel="stylesheet" href="/static/tokens.css?v=2">
+  <link rel="stylesheet" href="/static/terminal-shell.css?v=1">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --bg: var(--canvas, #080a0f);
-      --bg2: var(--surface-1, #0e1118);
-      --card: var(--surface-2, #141923);
-      --card-hover: var(--surface-3, #1b2230);
-      --border: var(--border-subtle, rgba(148, 163, 184, 0.12));
-      --border-accent: rgba(34, 211, 238, 0.35);
-      --accent: var(--accent-brand, #22d3ee);
-      --accent-glow: var(--accent-brand-soft, rgba(34, 211, 238, 0.12));
-      --green: var(--bull, #10b981);
-      --green-glow: var(--bull-soft, rgba(16, 185, 129, 0.12));
-      --red: var(--bear, #f43f5e);
-      --red-glow: var(--bear-soft, rgba(244, 63, 94, 0.12));
-      --yellow: var(--warn, #f59e0b);
-      --yellow-glow: var(--warn-soft, rgba(245, 158, 11, 0.12));
-      --cyan: var(--accent-brand, #22d3ee);
-      --text: var(--text-1, #f1f5f9);
-      --text-muted: var(--text-2, #94a3b8);
-      --text-subtle: var(--text-3, #64748b);
+      --bg: var(--canvas, #0B1220);
+      --bg2: var(--surface-1, #111827);
+      --card: var(--surface-2, #151E2D);
+      --card-hover: var(--surface-3, #1C273A);
+      --border: var(--border-subtle, #263244);
+      --border-accent: rgba(41, 98, 255, 0.45);
+      --accent: var(--accent-brand, #2962FF);
+      --accent-glow: var(--accent-brand-soft, rgba(41, 98, 255, 0.14));
+      --green: var(--bull-text, #4ADE80);
+      --green-glow: var(--bull-soft, rgba(22, 163, 74, 0.14));
+      --red: var(--bear-text, #F87171);
+      --red-glow: var(--bear-soft, rgba(239, 68, 68, 0.14));
+      --yellow: var(--warn, #F59E0B);
+      --yellow-glow: var(--warn-soft, rgba(245, 158, 11, 0.14));
+      --cyan: var(--accent-brand-light, #5B8DEF);
+      --text: var(--text-1, #E5E7EB);
+      --text-muted: var(--text-2, #94A3B8);
+      --text-subtle: var(--text-3, #6B7B93);
       --mono: var(--font-num, 'JetBrains Mono', monospace);
       --sans: var(--font-sans, 'Inter', sans-serif);
       --radius: var(--radius-lg, 10px);
@@ -52,8 +53,8 @@
       align-items: center;
       justify-content: space-between;
       padding: 0 1.5rem;
-      height: 60px;
-      background: rgba(16, 19, 29, 0.95);
+      height: 48px;
+      background: var(--surface-glass, rgba(17, 24, 39, 0.94));
       border-bottom: 1px solid var(--border);
       backdrop-filter: blur(12px);
       position: sticky;

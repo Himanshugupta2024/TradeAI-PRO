@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Optional, List, Dict, Any
@@ -29,10 +30,16 @@ from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_r
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["forex"])
+_FOREX_PAIR_RE = re.compile(r"^[A-Z]{3}[/_][A-Z]{3}$")
+_FOREX_ALLOWED_INTERVALS = frozenset({"1h", "4h", "1day"})
 
 # Fallback definitions if fetcher is missing
 try:
-    from agents.data_ingestion.forex_fetcher import get_all_forex_rates, get_forex_ohlcv
+    from agents.data_ingestion.forex_fetcher import (
+        get_all_forex_rates,
+        get_forex_ohlcv,
+        get_last_rates_source,
+    )
     from agents.market_intelligence.forex_scanner import (
         is_forex_scanning,
         scan_all_forex,
@@ -42,6 +49,8 @@ try:
 except ImportError:
     def get_all_forex_rates():
         return {}
+    def get_last_rates_source():
+        return "unavailable"
     def get_forex_ohlcv(*args, **kwargs):
         import pandas as pd
         return pd.DataFrame()
@@ -73,9 +82,11 @@ async def get_forex_rates():
 
             "rates": rates,
 
-            "updated_at": datetime.now().isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
 
-            "source": "twelve_data",
+            "source": get_last_rates_source(),
+
+            "paper_only": True,
 
         }
 
@@ -118,7 +129,12 @@ async def get_forex_signals():
                 all_dicts = [dict(row) for row in db_fx["setups"]]
             else:
                 if not is_forex_scanning():
-                    asyncio.create_task(asyncio.to_thread(scan_all_forex))
+                    def _run_bg_scan():
+                        try:
+                            scan_all_forex()
+                        except Exception as bg_exc:
+                            logger.warning("Background forex scan failed: %s", bg_exc)
+                    asyncio.create_task(asyncio.to_thread(_run_bg_scan))
                 all_dicts = []
 
         qualified = [s for s in all_dicts if s.get("status") == "QUALIFIED"]
@@ -167,11 +183,70 @@ async def get_forex_intelligence():
 
     try:
 
-        from agents.data_ingestion.forex_fetcher import compute_currency_strengths, compute_session_intelligence
+        from agents.data_ingestion.forex_fetcher import (
+            _ohlcv_cache,
+            compute_currency_strengths,
+            compute_session_intelligence,
+        )
+        from agents.market_intelligence.forex_correlation import compute_pair_correlation_matrix
+        from agents.market_intelligence.forex_event_gate import assess_forex_event_blackout
+        from agents.market_intelligence.forex_risk import compute_historical_var_cvar
 
         sess = await asyncio.to_thread(compute_session_intelligence)
 
         cs = await asyncio.to_thread(compute_currency_strengths)
+
+        event_gate = await asyncio.to_thread(assess_forex_event_blackout, "USD/INR")
+
+        def _corr_and_var_from_cache():
+            closes_by_pair = {}
+            iv_by_pair = {}
+            for (pair, iv), entry in list((_ohlcv_cache or {}).items()):
+                if iv not in ("1day", "4h") or not isinstance(entry, dict):
+                    continue
+                df = entry.get("df")
+                if df is not None and hasattr(df, "empty") and not df.empty and "close" in df.columns:
+                    # Prefer 1day over 4h when both cached
+                    if pair not in closes_by_pair or iv == "1day":
+                        closes_by_pair[pair] = df["close"]
+                        iv_by_pair[pair] = iv
+            var_metrics = {}
+            for pair, ser in closes_by_pair.items():
+                vm = compute_historical_var_cvar(ser, confidence=0.95, min_periods=30, window_label=iv_by_pair.get(pair, "1d"))
+                if vm is not None:
+                    var_metrics[pair] = vm
+            if len(closes_by_pair) < 2:
+                return {}, "unavailable", var_metrics
+            mat = compute_pair_correlation_matrix(closes_by_pair, min_periods=15)
+            return mat, ("cached_ohlcv" if mat else "unavailable"), var_metrics
+
+        corr_matrix, corr_source, var_metrics = await asyncio.to_thread(_corr_and_var_from_cache)
+
+        def _macro_snapshot_sync():
+            try:
+                from dataclasses import asdict
+                from agents.market_intelligence.global_macro_fetcher import get_global_macro_fetcher
+                intel = get_global_macro_fetcher().get_intelligence(force_refresh=False)
+                return {
+                    "feed_source": str(getattr(intel, "feed_source", "FALLBACK")),
+                    "macro_regime": str(getattr(intel, "macro_regime", "NEUTRAL")),
+                    "macro_cue_summary": str(getattr(intel, "macro_cue_summary", "")),
+                    "timestamp": getattr(intel, "timestamp", None),
+                    "quotes": {
+                        "dxy": asdict(intel.dxy_dollar_index),
+                        "us_10y": asdict(intel.us_10y_yield),
+                        "brent": asdict(intel.brent_crude),
+                        "wti": asdict(intel.wti_crude),
+                        "gold": asdict(intel.gold),
+                        "sp500": asdict(intel.sp500),
+                        "nasdaq": asdict(intel.nasdaq),
+                    },
+                }
+            except Exception as m_exc:
+                logger.debug("[Forex] Macro snapshot unavailable: %s", m_exc)
+                return {"feed_source": "UNAVAILABLE", "macro_regime": "UNKNOWN", "quotes": {}}
+
+        macro_snapshot = await asyncio.to_thread(_macro_snapshot_sync)
 
         return {
 
@@ -184,6 +259,18 @@ async def get_forex_intelligence():
             "growth_score": cs.get("growth_score", 0.0),
 
             "safe_haven_score": cs.get("safe_haven_score", 0.0),
+
+            "event_gate": event_gate,
+
+            "correlation_matrix": corr_matrix,
+
+            "correlation_source": corr_source,
+
+            "var_metrics": var_metrics,
+
+            "macro_snapshot": macro_snapshot,
+
+            "paper_only": True,
 
             "updated_at": datetime.now().isoformat(),
 
@@ -198,6 +285,11 @@ async def get_forex_intelligence():
 @router.get("/api/forex/signal/{symbol}")
 
 async def get_forex_signal(symbol: str):
+    if not is_crypto_forex_enabled():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+        )
 
     """
 
@@ -209,7 +301,10 @@ async def get_forex_signal(symbol: str):
 
     try:
 
-        display_symbol = symbol.replace("_", "/")
+        norm = symbol.strip().upper()
+        if not _FOREX_PAIR_RE.match(norm):
+            raise HTTPException(status_code=400, detail=f"Invalid forex symbol format: {symbol}")
+        display_symbol = norm.replace("_", "/")
 
         df_4h = await asyncio.to_thread(get_forex_ohlcv, display_symbol, "4h", 200)
 
@@ -221,6 +316,10 @@ async def get_forex_signal(symbol: str):
 
         )
 
+        from agents.market_intelligence.forex_event_gate import assess_forex_event_blackout
+
+        event_gate = await asyncio.to_thread(assess_forex_event_blackout, display_symbol)
+
         if setup is None:
 
             return {
@@ -229,12 +328,23 @@ async def get_forex_signal(symbol: str):
 
                 "setup": None,
 
+                "event_gate": event_gate,
+
+                "paper_only": True,
+
                 "message": "No valid setup found",
 
             }
 
-        return {"symbol": display_symbol, "setup": setup.to_dict()}
+        return {
+            "symbol": display_symbol,
+            "setup": setup.to_dict(),
+            "event_gate": event_gate,
+            "paper_only": True,
+        }
 
+    except HTTPException:
+        raise
     except Exception as e:
 
         logger.error("Forex single signal error for %s: %s", symbol, e)
@@ -295,13 +405,17 @@ async def get_forex_sessions():
 
             return current >= start or current < end
 
+        is_weekend_global = now_ist.weekday() == 5 or (now_ist.weekday() == 6 and now_ist.hour < 23)
+        is_weekend_nse = now_ist.weekday() >= 5
+
         for sess_name, sess_data in _s.FOREX_SESSIONS.items():
 
             start = sess_data["start"]
 
             end = sess_data["end"]
 
-            active = _in_session(start, end, now_time)
+            closed_wknd = is_weekend_nse if sess_name == "NSE_INR" else is_weekend_global
+            active = False if closed_wknd else _in_session(start, end, now_time)
 
             minutes_to_open = 0 if active else _minutes_until(start)
 
@@ -325,6 +439,8 @@ async def get_forex_sessions():
 
             "current_ist": now_time,
 
+            "is_weekend": is_weekend_global,
+
             "updated_at": now_ist.isoformat(),
 
         }
@@ -346,6 +462,11 @@ async def get_forex_ohlcv_endpoint(
     bars: int = Query(100, ge=10, le=500, description="Number of candles to return"),
 
 ):
+    if not is_crypto_forex_enabled():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+        )
 
     """
 
@@ -357,13 +478,19 @@ async def get_forex_ohlcv_endpoint(
 
     try:
 
-        display_symbol = symbol.replace("_", "/")
+        norm = symbol.strip().upper()
+        if not _FOREX_PAIR_RE.match(norm):
+            raise HTTPException(status_code=400, detail=f"Invalid forex symbol format: {symbol}")
+        iv = interval.strip()
+        if iv not in _FOREX_ALLOWED_INTERVALS:
+            raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}. Allowed: 1h, 4h, 1day")
+        display_symbol = norm.replace("_", "/")
 
-        df = await asyncio.to_thread(get_forex_ohlcv, display_symbol, interval, bars)
+        df = await asyncio.to_thread(get_forex_ohlcv, display_symbol, iv, bars)
 
         if df.empty:
 
-            return {"symbol": display_symbol, "interval": interval, "candles": []}
+            return {"symbol": display_symbol, "interval": iv, "candles": []}
 
         records = df.assign(
 
@@ -375,7 +502,7 @@ async def get_forex_ohlcv_endpoint(
 
             "symbol": display_symbol,
 
-            "interval": interval,
+            "interval": iv,
 
             "candles": records,
 
@@ -383,6 +510,8 @@ async def get_forex_ohlcv_endpoint(
 
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
 
         logger.error("Forex OHLCV error for %s: %s", symbol, e)

@@ -227,3 +227,29 @@ def send_meme_season_alert(index: float, status: str) -> bool:
 
     _log_sent("GLOBAL", "MEME_SEASON", message, delivered)
     return delivered
+
+
+def send_paper_lifecycle_text(symbol: str, event_tag: str, message: str) -> dict:
+    """
+    Send a formatted paper signal/TP1/TP2 card via Telegram Bot API.
+    Returns honest status dict — silently no-ops when env vars are unset.
+    """
+    if not is_configured():
+        return {"sent": False, "reason": "not_configured"}
+    if not _ENABLED:
+        return {"sent": False, "reason": "disabled"}
+
+    url = f"{_API_BASE}{_BOT_TOKEN}/sendMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={"chat_id": _CHAT_ID, "text": str(message)[:3800]},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        _log_sent(symbol, event_tag, message, True)
+        return {"sent": True, "reason": "sent"}
+    except Exception as exc:
+        logger.warning("Telegram lifecycle alert failed (%s %s): %s", symbol, event_tag, exc)
+        _log_sent(symbol, event_tag, message, False)
+        return {"sent": False, "reason": str(exc)[:140]}

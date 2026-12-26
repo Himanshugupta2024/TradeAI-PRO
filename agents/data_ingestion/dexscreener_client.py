@@ -7,11 +7,16 @@ to filter out new, illiquid, or wash-traded meme coins before execution.
 
 import httpx
 import logging
+import time
 from typing import Optional, Dict, Any
+from urllib.parse import quote_plus
 
 logger = logging.getLogger(__name__)
 
 DEXSCREENER_API_URL = "https://api.dexscreener.com/latest/dex/search"
+_ALLOWED_QUOTE_TOKENS = frozenset({
+    "USDT", "USDC", "DAI", "USD1", "WETH", "ETH", "WSOL", "SOL", "WBNB", "BNB", "BUSD",
+})
 
 async def fetch_dex_pair_data(symbol_base: str) -> Optional[Dict[str, Any]]:
     """
@@ -24,31 +29,34 @@ async def fetch_dex_pair_data(symbol_base: str) -> Optional[Dict[str, Any]]:
         The top pair data dictionary or None if not found.
     """
     try:
-        # Search by symbol (e.g., PEPE)
-        url = f"{DEXSCREENER_API_URL}?q={symbol_base}"
+        # Search by symbol (URL-encoded)
+        clean_base = str(symbol_base or "").strip().upper()
+        if not clean_base:
+            return None
+        url = f"{DEXSCREENER_API_URL}?q={quote_plus(clean_base)}"
         
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(url)
             
             if response.status_code != 200:
-                logger.warning(f"DexScreener API returned status {response.status_code} for {symbol_base}")
+                logger.warning(f"DexScreener API returned status {response.status_code} for {clean_base}")
                 return None
                 
             data = response.json()
             pairs = data.get("pairs", [])
             
             if not pairs:
-                logger.debug(f"No on-chain pairs found for {symbol_base}")
+                logger.debug(f"No on-chain pairs found for {clean_base}")
                 return None
                 
             # Filter for pairs where our symbol is the base token
-            # and it's trading against a major stablecoin or native asset (USDT, USDC, WETH, SOL)
+            # and it's trading against a major stablecoin or native asset
             valid_pairs = []
             for pair in pairs:
                 base_token = pair.get("baseToken", {}).get("symbol", "").upper()
                 quote_token = pair.get("quoteToken", {}).get("symbol", "").upper()
                 
-                if base_token == symbol_base.upper():
+                if base_token == clean_base and quote_token in _ALLOWED_QUOTE_TOKENS:
                     valid_pairs.append(pair)
                     
             if not valid_pairs:
@@ -110,9 +118,21 @@ async def analyze_meme_coin_risk(symbol_base: str) -> dict:
             warnings.append("Elevated Wash Trading risk (Volume > 5x Liquidity).")
             score -= 20
             
-    # Check 3: Age / Trust (DexScreener age is based on pair creation)
-    # We use pair creation timestamp if available, but as a fallback we check FDV/Liquidity
-    # Extremely high FDV with low liquidity is a massive red flag for newly minted rugs.
+    # Check 3: Age / Trust (use pairCreatedAt when provided, plus FDV/Liquidity ratio)
+    pair_age_hours = None
+    created_at_ms = pair_data.get("pairCreatedAt")
+    if created_at_ms:
+        try:
+            pair_age_hours = max(0.0, (time.time() * 1000.0 - float(created_at_ms)) / 3_600_000.0)
+            if pair_age_hours < 24.0:
+                warnings.append(f"Very new liquidity pool ({pair_age_hours:.1f}h old). High rug-pull risk.")
+                score -= 30
+            elif pair_age_hours < 168.0:
+                warnings.append(f"Young liquidity pool ({pair_age_hours / 24.0:.1f}d old). Exercise caution.")
+                score -= 10
+        except (TypeError, ValueError):
+            pair_age_hours = None
+
     fdv = float(pair_data.get("fdv", 0) or 0)
     if liquidity_usd > 0 and fdv > 0:
         fdv_liq_ratio = fdv / liquidity_usd
@@ -128,6 +148,7 @@ async def analyze_meme_coin_risk(symbol_base: str) -> dict:
         "warnings": warnings,
         "liquidity_usd": liquidity_usd,
         "volume_24h": volume_24h,
+        "pair_age_hours": round(pair_age_hours, 1) if pair_age_hours is not None else None,
         "dex": pair_data.get("dexId", "unknown"),
         "network": pair_data.get("chainId", "unknown")
     }

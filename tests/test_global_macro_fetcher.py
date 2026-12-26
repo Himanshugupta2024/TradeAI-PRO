@@ -59,6 +59,7 @@ def test_macro_sector_gate_blocks_asian_paints_on_high_crude(monkeypatch):
     fetcher = GlobalMacroFetcher()
     # Mock high crude ($105/bbl, +4%)
     mock_intel = fetcher._build_fallback_intel()
+    mock_intel.feed_source = "LIVE"
     mock_intel.brent_crude.price = 105.0
     mock_intel.brent_crude.change_pct = 4.2
 
@@ -81,6 +82,7 @@ def test_macro_sector_gate_blocks_asian_paints_on_high_crude(monkeypatch):
 def test_macro_sector_gate_blocks_it_on_yield_surge(monkeypatch):
     fetcher = GlobalMacroFetcher()
     mock_intel = fetcher._build_fallback_intel()
+    mock_intel.feed_source = "LIVE"
     mock_intel.brent_crude.price = 70.0
     mock_intel.brent_crude.change_pct = -1.0
     mock_intel.us_10y_yield.price = 4.85

@@ -2605,12 +2605,15 @@ function switchTab(tab) {
         if (tab === 'learning') loadLearningStats();
         if (tab === 'breakouts') loadBreakouts();
         if (tab === 'nseprediction') loadNsePredictionTab();
-        if (tab === 'forex') loadForexData();
+        if (tab === 'forex') { loadForexData(); if (typeof window.loadFxMacroTerminal === 'function') window.loadFxMacroTerminal(); }
+        if (tab === 'commodity' && typeof window.loadCommodityTerminal === 'function') window.loadCommodityTerminal();
         if (tab === 'edge-top-setups') loadEdgeTopSetups();
         if (tab === 'edge-macro-heatmap') loadEdgeMacroHeatmap();
         if (tab === 'edge-risk-gauge') loadEdgeRiskGauge();
         if (tab === 'next-day-picks') loadNextDayPicks();
-        if (tab === 'fno') loadFnoAnalyticsTab();
+        if (tab === 'fno') { loadFnoAnalyticsTab(); if (typeof window.loadFnoOptionChain === 'function') window.loadFnoOptionChain(); }
+        if (tab === 'orderblock' && typeof window.loadOrderBlockTab === 'function') window.loadOrderBlockTab();
+        if (tab === 'journal' && typeof window.loadJournalTab === 'function') window.loadJournalTab();
     }
 
 
@@ -8840,7 +8843,7 @@ function renderOverviewActiveTrades(openTrades, summary) {
         const isEodQuote = t.quote_status === 'LAST_SESSION_EOD';
         const isStale = Boolean(t.is_stale_quote || t.zombie);
         const fallbackBadge = isFallback
-            ? `<span class="pos-fallback-badge" style="font-size: 0.72rem;font-weight:700;color:#f59e0b;background:rgba(245,158,11,0.15);padding:1px 5px;border-radius:4px;border:1px solid rgba(245,158,11,0.3);margin-left:6px;" title="Real-time quote unavailable. Entry price used as reference.">⚠️ Unquoted Ref</span>`
+            ? `<span class="pos-fallback-badge" style="font-size: 0.68rem;font-weight:700;color:#f59e0b;background:rgba(245,158,11,0.15);padding:1px 5px;border-radius:4px;border:1px solid rgba(245,158,11,0.3);margin-left:6px;white-space:nowrap;flex-shrink:0;" title="Real-time quote unavailable. Entry price used as reference.">⚠️ Unquoted Ref</span>`
             : (isEodQuote
                 ? `<span class="pos-fallback-badge" style="font-size: 0.72rem;font-weight:700;color:#38bdf8;background:rgba(56,189,248,0.15);padding:1px 5px;border-radius:4px;border:1px solid rgba(56,189,248,0.3);margin-left:6px;" title="Previous session EOD settlement quote">🌙 EOD</span>`
                 : '');
@@ -25484,6 +25487,15 @@ function filterForexPairs(category) {
 
 
 
+function _fmtFxPrice(symbol, value) {
+    if (value == null || !(Number(value) > 0)) return '—';
+    const sym = String(symbol || '').toUpperCase();
+    const num = Number(value);
+    if (sym.endsWith('/INR')) return num.toFixed(4);
+    if (sym.includes('JPY')) return num.toFixed(3);
+    return num.toFixed(5);
+}
+
 function renderForexSignals(setups, filter = 'all') {
 
     const grid = document.getElementById('forexSignalGrid');
@@ -25554,13 +25566,13 @@ function renderForexSignals(setups, filter = 'all') {
 
 
 
-        const price = s.current_price != null && s.current_price > 0 ? Number(s.current_price).toFixed(4) : '—';
+        const price = _fmtFxPrice(s.symbol, s.current_price);
 
-        const entry = (s.entry || s.entry_price) != null && (s.entry || s.entry_price) > 0 ? Number(s.entry || s.entry_price).toFixed(4) : '—';
+        const entry = _fmtFxPrice(s.symbol, s.entry || s.entry_price);
 
-        const sl = (s.sl || s.stop_loss) != null && (s.sl || s.stop_loss) > 0 ? Number(s.sl || s.stop_loss).toFixed(4) : '—';
+        const sl = _fmtFxPrice(s.symbol, s.sl || s.stop_loss);
 
-        const tgt = (s.tp1 || s.take_profit) != null && (s.tp1 || s.take_profit) > 0 ? Number(s.tp1 || s.take_profit).toFixed(4) : '—';
+        const tgt = _fmtFxPrice(s.symbol, s.tp1 || s.take_profit);
 
         const rr = s.rr_ratio != null && s.rr_ratio > 0 ? `${Number(s.rr_ratio).toFixed(2)}x` : '—';
 

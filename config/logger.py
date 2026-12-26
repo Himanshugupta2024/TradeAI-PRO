@@ -97,19 +97,21 @@ def _build_shared_handlers() -> tuple[logging.Handler, ...]:
     console.setLevel(logging.INFO)
     console.setFormatter(ConsoleFormatter())
 
-    file_handler = logging.handlers.RotatingFileHandler(
-        LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(JsonFormatter())
+    handlers: list[logging.Handler] = [console]
+    for path, level in ((LOG_FILE, logging.DEBUG), (ERROR_LOG, logging.ERROR)):
+        max_bytes = 5 * 1024 * 1024 if path == LOG_FILE else 2 * 1024 * 1024
+        backups = 5 if path == LOG_FILE else 3
+        try:
+            fh = logging.handlers.RotatingFileHandler(
+                path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8"
+            )
+            fh.setLevel(level)
+            fh.setFormatter(JsonFormatter())
+            handlers.append(fh)
+        except OSError as exc:
+            sys.stderr.write(f"[logger] File handler unavailable for {path}: {exc}; continuing with console logging.\n")
 
-    error_handler = logging.handlers.RotatingFileHandler(
-        ERROR_LOG, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
-    )
-    error_handler.setLevel(logging.ERROR)
-    error_handler.setFormatter(JsonFormatter())
-
-    return (console, file_handler, error_handler)
+    return tuple(handlers)
 
 
 def _get_shared_handlers() -> tuple[logging.Handler, ...]:

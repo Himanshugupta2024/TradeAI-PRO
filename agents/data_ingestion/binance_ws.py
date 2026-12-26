@@ -20,7 +20,11 @@ from config.logger import get_logger
 
 log = get_logger(__name__)
 
-WS_BASE_URL = "wss://stream.binance.com:9443/ws"
+WS_BASE_URLS: tuple[str, ...] = (
+    "wss://data-stream.binance.vision",
+    "wss://stream.binance.com:9443",
+)
+WS_BASE_URL = f"{WS_BASE_URLS[0]}/ws"
 
 # Map our timeframes to Binance kline intervals
 _TF_MAP = {
@@ -72,7 +76,7 @@ class BinanceWebSocket:
         # Latest candle per symbol/timeframe
         self._current_candles: dict[str, dict[str, dict]] = defaultdict(dict)
 
-    def _build_stream_url(self) -> str:
+    def _build_stream_url(self, base_url: str | None = None) -> str:
         """Build the combined stream URL for all symbol/timeframe pairs."""
         streams = []
         for symbol in self.symbols:
@@ -83,7 +87,8 @@ class BinanceWebSocket:
                 streams.append(f"{ws_symbol}@kline_{binance_tf}")
 
         stream_path = "/".join(streams)
-        return f"wss://stream.binance.com:9443/stream?streams={stream_path}"
+        base = (base_url or WS_BASE_URLS[0]).rstrip("/")
+        return f"{base}/stream?streams={stream_path}"
 
     def _parse_kline(self, data: dict) -> dict | None:
         """Parse a Binance kline WebSocket message into our candle format."""
@@ -131,15 +136,17 @@ class BinanceWebSocket:
             return
 
         self._running = True
-        url = self._build_stream_url()
+        endpoint_idx = 0
         log.info("Connecting to Binance WebSocket: %d streams", len(self.symbols) * len(self.timeframes))
 
         while self._running and self._reconnect_count < self.max_reconnect_attempts:
+            base_url = WS_BASE_URLS[endpoint_idx % len(WS_BASE_URLS)]
+            url = self._build_stream_url(base_url)
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=10) as ws:
                     self._ws = ws
                     self._reconnect_count = 0
-                    log.info("WebSocket connected successfully")
+                    log.info("WebSocket connected successfully (%s)", base_url)
 
                     async for message in ws:
                         if not self._running:
@@ -174,10 +181,11 @@ class BinanceWebSocket:
 
             except Exception as e:
                 self._reconnect_count += 1
+                endpoint_idx += 1
                 backoff = min(2 ** self._reconnect_count, 60)
                 log.warning(
-                    "WebSocket disconnected (attempt %d/%d): %s. Reconnecting in %ds...",
-                    self._reconnect_count, self.max_reconnect_attempts, e, backoff
+                    "WebSocket disconnected (%s, attempt %d/%d): %s. Failing over in %ds...",
+                    base_url, self._reconnect_count, self.max_reconnect_attempts, e, backoff
                 )
                 await asyncio.sleep(backoff)
 

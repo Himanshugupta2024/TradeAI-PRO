@@ -5694,8 +5694,18 @@ def _fetch_binance_futures_context(symbols: list[str]) -> dict[str, dict]:
                 raw = _json.loads(resp.read().decode())
             if isinstance(raw, dict):
                 oi_data[bsym] = raw
-        except Exception:
-            pass  # silently skip; spot signal still works
+        except Exception as exc:
+            status = extract_http_status(exc)
+            if status in (403, 418, 429, 451):
+                mark_host_geo_blocked(_BINANCE_FAPI_BASE, status_code=status)
+                log_geo_cooldown_once(
+                    logger,
+                    f"binance_fapi_oi_{status}",
+                    "Binance FAPI openInterest geo/rate limited (HTTP %s); pausing futures context calls for 1h.",
+                    status,
+                )
+                break
+            # silently skip individual symbol failures; spot signal still works
 
     for sym in symbols:
         bsym = _to_binance(sym)
@@ -5711,12 +5721,17 @@ def _fetch_binance_futures_context(symbols: list[str]) -> dict[str, dict]:
             oi_val = 0.0
 
         # Basis: mark price - index price (positive = futures premium)
+        mark = 0.0
         try:
             mark = float(fi.get("markPrice") or 0.0)
             index_p = float(fi.get("indexPrice") or mark)
             basis_pct = ((mark - index_p) / index_p * 100) if index_p > 0 else 0.0
         except Exception:
             basis_pct = 0.0
+
+        # Binance /fapi/v1/openInterest reports base-asset units; multiply by mark price for USD notional
+        oi_usd = (oi_val * mark) if (oi_val > 0 and mark > 0) else 0.0
+        oi_metric = oi_usd if oi_usd > 0 else oi_val
 
         # Advisory funding annotation
         if fr > 0.001:
@@ -5728,7 +5743,7 @@ def _fetch_binance_futures_context(symbols: list[str]) -> dict[str, dict]:
         else:
             fr_label = "MODERATE"
 
-        oi_label = "HIGH" if oi_val > 1e9 else "MODERATE" if oi_val > 1e8 else "LOW"
+        oi_label = "HIGH" if oi_metric > 1e9 else "MODERATE" if oi_metric > 1e8 else "LOW"
 
         result[sym] = {
             "symbol": sym,
@@ -5736,6 +5751,7 @@ def _fetch_binance_futures_context(symbols: list[str]) -> dict[str, dict]:
             "funding_rate_pct": round(fr * 100, 4),
             "funding_label": fr_label,
             "open_interest": oi_val,
+            "open_interest_usd": round(oi_usd, 2) if oi_usd > 0 else None,
             "oi_label": oi_label,
             "basis_pct": round(basis_pct, 4),
             "advisory": True,

@@ -82,8 +82,8 @@ body {
 
 .nav-cta-btn {
     padding: 0.5rem 1.15rem;
-    background: var(--accent-brand, #22d3ee);
-    color: var(--accent-brand-ink, #080a0f);
+    background: var(--accent-brand, #2962FF);
+    color: var(--accent-brand-ink, #FFFFFF);
     font-weight: 700;
     font-size: 0.84rem;
     border-radius: var(--radius-md, 8px);
@@ -91,7 +91,7 @@ body {
     transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 .nav-cta-btn:hover {
-    background: var(--accent-brand-strong, #06b6d4);
+    background: var(--accent-brand-strong, #1E50D8);
     transform: translateY(-1px);
     box-shadow: var(--shadow-glow);
 }
@@ -184,7 +184,7 @@ body {
     border-radius: var(--radius-pill, 999px);
     font-size: 0.78rem;
     font-weight: 600;
-    color: var(--accent-brand, #22d3ee);
+    color: var(--accent-brand, #2962FF);
     margin-bottom: 1.75rem;
     animation: fadeSlideIn 0.5s ease;
 }
@@ -199,7 +199,7 @@ body {
 }
 
 .gradient-text {
-    background: linear-gradient(135deg, var(--accent-brand, #22d3ee), var(--bull, #10b981));
+    background: linear-gradient(135deg, var(--accent-brand, #2962FF), var(--bull, #16A34A));
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -228,8 +228,8 @@ body {
     align-items: center;
     gap: 0.6rem;
     padding: 0.85rem 2rem;
-    background: var(--accent-brand, #22d3ee);
-    color: var(--accent-brand-ink, #080a0f);
+    background: var(--accent-brand, #2962FF);
+    color: var(--accent-brand-ink, #FFFFFF);
     font-weight: 700;
     font-size: 0.95rem;
     border-radius: var(--radius-md, 8px);
@@ -240,7 +240,7 @@ body {
     box-shadow: var(--shadow-glow);
 }
 .btn-primary:hover {
-    background: var(--accent-brand-strong, #06b6d4);
+    background: var(--accent-brand-strong, #1E50D8);
     transform: translateY(-1px);
     box-shadow: var(--shadow-glow);
 }
@@ -260,7 +260,7 @@ body {
     display: inline-flex;
     align-items: center;
     padding: 0.85rem 2rem;
-    background: var(--surface-2, #141923);
+    background: var(--surface-2, #151E2D);
     border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.24));
     color: var(--text-primary);
     font-weight: 600;
@@ -271,7 +271,7 @@ body {
 }
 .btn-secondary:hover {
     background: var(--surface-3, #1b2230);
-    border-color: var(--accent-brand, #22d3ee);
+    border-color: var(--accent-brand, #2962FF);
     transform: translateY(-1px);
 }
 
@@ -414,7 +414,7 @@ body {
     border-radius: var(--radius-sm, 6px);
     font-size: 0.72rem;
     font-weight: 700;
-    color: var(--accent-brand, #22d3ee);
+    color: var(--accent-brand, #2962FF);
     text-transform: uppercase;
     letter-spacing: 1px;
     margin-bottom: 0.75rem;
@@ -741,7 +741,7 @@ body {
     border-radius: var(--radius-sm, 6px);
     font-size: 0.72rem;
     font-weight: 700;
-    color: var(--accent-brand, #22d3ee);
+    color: var(--accent-brand, #2962FF);
     text-transform: uppercase;
     letter-spacing: 1px;
     margin-bottom: 1rem;
@@ -793,7 +793,7 @@ body {
     font-weight: 800;
 }
 .product-icon-wrap.brahmand { background: linear-gradient(135deg, var(--accent), #7c3aed); color: #fff; }
-.product-icon-wrap.market { background: linear-gradient(135deg, var(--cyan), #06b6d4); color: #fff; }
+.product-icon-wrap.market { background: linear-gradient(135deg, var(--cyan), #1E50D8); color: #fff; }
 .product-icon-wrap.tradeflow { background: linear-gradient(135deg, var(--green), #059669); color: #fff; }
 .product-icon-wrap.stockon { background: linear-gradient(135deg, var(--orange), var(--red)); color: #fff; }
 .product-icon-wrap.swing { background: linear-gradient(135deg, #8b5cf6, #a78bfa); color: #fff; }
@@ -985,7 +985,7 @@ body {
     flex-wrap: wrap;
     font-size: 0.75rem;
     color: var(--text-secondary);
-    background: var(--surface-1, #0e1118);
+    background: var(--surface-1, #111827);
     padding: 0.6rem 1.35rem;
     border-radius: var(--radius-pill, 999px);
     border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.12));

@@ -18,7 +18,9 @@
     } catch (_) {}
   })();
 </script>
-<link rel="stylesheet" href="/static/tokens.css?v=1">
+<link rel="stylesheet" href="/static/tokens.css?v=2">
+<link rel="stylesheet" href="/static/terminal-shell.css?v=4">
+<style id="cryptoObsidianPre"></style>
 <style>
 /* ── Reset & Tokens (Governed by /static/tokens.css) ─────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -392,10 +394,21 @@ canvas.sparkline { width: 100%; height: 40px; display: block; }
   background: transparent;
   cursor: crosshair;
 }
+.coin-detail-card.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  margin: 0;
+  border-radius: 0;
+  overflow-y: auto;
+  background: var(--bg, #080a0f);
+  padding: 0.9rem 1.1rem;
+}
+body.chart-fs-lock { overflow: hidden; }
 .coin-detail-chart-hud {
   position: absolute;
   left: 6px;
-  top: 6px;
+  top: 32px;
   z-index: 2;
   pointer-events: none;
   font-family: var(--mono);
@@ -1523,6 +1536,1328 @@ html[data-theme="dark"] body[data-offhours-theme="gold"] .coin-card.active-coin 
 </style>
 <link rel="stylesheet" href="/static/glass-crypto.css?v=2">
 <script src="/static/skin.js?v=2"></script>
+<style id="cryptoObsidianRedesign">
+/* ── TradeAI PRO Crypto — Obsidian Quant Terminal Redesign ───────────────────
+   Restrained Linear × TradingView layout built strictly on /static/tokens.css.
+   Zero competing indigo glows, pulsing badges, or ornamental emoji clutter. */
+
+html { scroll-behavior: smooth; }
+body {
+  background: var(--canvas) !important;
+  color: var(--text-1) !important;
+  font-family: var(--font-sans) !important;
+  background-image: none !important;
+  overflow-x: hidden;
+}
+
+/* Header: compact single-row command bar (never clips onto #marketBar on wrap) */
+.header.cx-header {
+  min-height: 48px;
+  height: auto !important;
+  padding: 8px 16px !important;
+  background: var(--surface-1) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.cx-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+  flex-shrink: 0;
+}
+.logo-badge {
+  background: var(--accent-brand-soft) !important;
+  color: var(--accent-brand) !important;
+  border: 1px solid var(--border-accent) !important;
+  font-size: 0.62rem !important;
+  padding: 1px 6px !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+.cx-page-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-2);
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+.crypto-night-badge {
+  font-size: 0.64rem !important;
+  font-weight: 600 !important;
+  background: var(--warn-soft) !important;
+  color: var(--warn) !important;
+  border: 1px solid rgba(245, 158, 11, 0.28) !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+.crypto-search-box {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  height: 30px;
+}
+.crypto-search-box:focus-within {
+  border-color: var(--border-focus) !important;
+}
+.crypto-search-input {
+  font-family: var(--font-sans) !important;
+  font-size: 0.76rem !important;
+  color: var(--text-1) !important;
+}
+.crypto-search-icon { color: var(--text-3); flex-shrink: 0; }
+.notif-btn, .hdr-icon-btn, .manual-refresh, .nav-back {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  color: var(--text-2) !important;
+  border-radius: 6px !important;
+  height: 28px !important;
+  padding: 0 9px !important;
+  font-family: var(--font-sans) !important;
+  font-size: 0.72rem !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.notif-btn:hover, .hdr-icon-btn:hover, .manual-refresh:hover, .nav-back:hover {
+  background: var(--surface-3) !important;
+  color: var(--text-1) !important;
+  border-color: var(--border-strong) !important;
+}
+.pulse-dot {
+  animation: none !important;
+  box-shadow: none !important;
+  width: 6px !important;
+  height: 6px !important;
+}
+
+/* Main container & rhythm */
+.main.cx-main {
+  max-width: 1460px !important;
+  margin: 0 auto !important;
+  padding: 12px 16px 40px !important;
+}
+
+/* Top Telemetry Strip */
+.market-bar.cx-telemetry {
+  background: var(--surface-1) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 8px !important;
+  padding: 8px 14px !important;
+  margin-bottom: 10px !important;
+  box-shadow: none !important;
+  gap: 8px 14px !important;
+}
+.cx-telemetry .bar-label {
+  font-family: var(--font-sans) !important;
+  font-size: 0.64rem !important;
+  font-weight: 600 !important;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3) !important;
+}
+.cx-telemetry .bar-val {
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  color: var(--text-1) !important;
+}
+.cx-telemetry .bar-divider {
+  background: var(--border-subtle) !important;
+  height: 22px !important;
+}
+
+/* Sticky Section Jump Bar */
+.cx-jump {
+  position: sticky;
+  top: 48px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  margin: 0 0 14px 0;
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cx-jump::-webkit-scrollbar { display: none; }
+.cx-jump-link {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-2);
+  text-decoration: none;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.cx-jump-link:hover, .cx-jump-link.is-active {
+  background: var(--surface-3);
+  color: var(--text-1);
+}
+.cx-paper-note {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--warn);
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+/* Sections & calm headers */
+.cx-section {
+  margin-bottom: 20px;
+  scroll-margin-top: 102px;
+}
+.cx-section-hd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px 2px;
+}
+.cx-section-hd h2 {
+  font-family: var(--font-sans) !important;
+  font-size: 0.92rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+  text-transform: none !important;
+  color: var(--text-1) !important;
+}
+.cx-section-meta, .cx-panel-sub, .cx-muted {
+  font-size: 0.72rem;
+  color: var(--text-2);
+}
+
+/* Unified matte surfaces — kill competing left-stripes, shadows & glows */
+.coin-detail-card.cx-chart-shell,
+.mtf-panel,
+.cockpit-panel,
+.futures-panel,
+.theme-panel,
+.insight-card,
+.mover-card,
+.news-card,
+.ai-card,
+.why-strip {
+  background: var(--surface-1) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+.cx-chart-shell { padding: 14px !important; margin-bottom: 0 !important; }
+.mtf-panel { padding: 14px !important; margin: 0 0 12px 0 !important; }
+/* Restored MTF layout classes (previously inline inside <main>) */
+.mtf-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.mtf-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mtf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.mtf-card { padding: 12px !important; min-width: 0; }
+.mtf-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.mtf-sym { font-weight: 700; font-size: 0.88rem; color: var(--text-1); }
+.mtf-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; font-size: 0.68rem; color: var(--text-2); margin: 8px 0; }
+.mtf-kv strong { display: block; margin-top: 2px; color: var(--text-1); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: 0.74rem; line-height: 1.3; word-break: break-word; }
+.mtf-reasons { margin: 6px 0 0; padding-left: 16px; font-size: 0.69rem; color: var(--text-2); line-height: 1.45; }
+.mtf-note { font-size: 0.69rem; color: var(--text-3); margin-top: 8px; }
+.mtf-num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.mtf-card details summary { color: var(--text-2) !important; font-weight: 500; }
+.cx-telemetry .bar-item { gap: 3px; }
+.coin-metrics, .coin-card-metrics, .coin-stats, .cs-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 6px 10px !important; }
+.coin-metric-val, .coin-stat-val, .cs-stat-val { font-size: 0.72rem !important; white-space: nowrap; overflow: visible !important; text-overflow: clip !important; font-family: var(--font-num) !important; font-variant-numeric: tabular-nums; }
+.meme-emoji { display: none !important; }
+.mtf-card,
+.cx-subpanel,
+.coin-card,
+.meme-card,
+.futures-card {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+.mtf-card.approved { border-color: rgba(16, 185, 129, 0.36) !important; border-left: 1px solid rgba(16, 185, 129, 0.55) !important; }
+.mtf-card.blocked { border-color: rgba(244, 63, 94, 0.28) !important; border-left: 1px solid rgba(244, 63, 94, 0.45) !important; }
+.mtf-card.selected { border-color: var(--accent-brand) !important; box-shadow: 0 0 0 1px var(--accent-brand) !important; }
+.meme-card::before, .hot-glow::after { display: none !important; content: none !important; }
+.meme-card.buy-card, .meme-card.sell-card, .meme-card.hold-card {
+  border-left: 1px solid var(--border-subtle) !important;
+  border-top: 1px solid var(--border-subtle) !important;
+}
+.meme-signal-badge.buy { animation: none !important; }
+
+/* Segmented Toolbars */
+.cx-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px !important;
+}
+.cx-chart-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cx-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.cx-seg .mtf-btn {
+  border: none !important;
+  background: transparent !important;
+  color: var(--text-2) !important;
+  border-radius: 4px !important;
+  padding: 4px 8px !important;
+  font-size: 0.71rem !important;
+  font-weight: 500 !important;
+}
+.cx-seg .mtf-btn:hover { color: var(--text-1) !important; background: var(--surface-3) !important; }
+.cx-seg .mtf-btn.active {
+  background: var(--accent-brand) !important;
+  color: var(--accent-brand-ink) !important;
+  font-weight: 600 !important;
+}
+.mtf-btn {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  color: var(--text-1) !important;
+  border-radius: 6px !important;
+  padding: 4px 9px !important;
+  font-family: var(--font-sans) !important;
+  font-size: 0.72rem !important;
+  font-weight: 500 !important;
+  cursor: pointer;
+}
+.mtf-btn:hover { background: var(--surface-3) !important; border-color: var(--border-strong) !important; }
+.mtf-btn.active {
+  background: var(--accent-brand) !important;
+  color: var(--accent-brand-ink) !important;
+  border-color: var(--accent-brand) !important;
+}
+.coin-detail-title {
+  font-size: 0.96rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--text-1) !important;
+}
+.coin-detail-tf {
+  font-family: var(--font-num) !important;
+  font-size: 0.66rem !important;
+  background: var(--surface-2) !important;
+  color: var(--text-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 4px !important;
+  padding: 3px 7px !important;
+}
+
+/* Signal Card + Lifecycle Panel */
+.cx-signal-grid {
+  display: grid;
+  grid-template-columns: minmax(270px, 340px) 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+.cx-subpanel { padding: 12px; min-width: 0; font-size: 0.76rem; }
+.cx-subpanel-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.cx-subpanel-title { font-size: 0.76rem; font-weight: 600; color: var(--text-1); }
+.cx-btn-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.cx-alert-stats {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.68rem;
+  color: var(--text-2);
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.cx-timeline { max-height: 175px; overflow-y: auto; font-size: 0.72rem; color: var(--text-2); }
+.cx-custom-details { margin-top: 8px; font-size: 0.71rem; }
+.cx-custom-details summary { cursor: pointer; color: var(--accent-brand); font-weight: 500; }
+.cx-custom-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+.cx-custom-form input, .cx-custom-form select {
+  background: var(--surface-input);
+  color: var(--text-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-family: var(--font-num);
+  font-size: 0.71rem;
+}
+
+/* Orderflow Split Grid & Tape */
+.cx-of-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+}
+.cx-card-label { font-size: 0.72rem; font-weight: 600; color: var(--text-1); }
+.cx-cvd-canvas {
+  width: 100%;
+  height: 160px;
+  display: block;
+  background: var(--canvas);
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+}
+.cx-tape-wrap { max-height: 215px; overflow: auto; }
+.cx-table { width: 100%; border-collapse: collapse; font-size: 0.7rem; }
+.cx-table th {
+  font-family: var(--font-sans);
+  font-size: 0.64rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+}
+.cx-table th.r, .cx-table td.r { text-align: right; }
+.cx-table td { padding: 4px 6px; border-bottom: 1px solid var(--border-subtle); }
+.cx-empty-cell { padding: 14px; text-align: center; color: var(--text-3); }
+
+/* Headings & labels consistency (sentence case, no emoji/glow noise) */
+.cockpit-panel-title, .insight-title, .mover-card-title, .meme-title-row h2 {
+  font-family: var(--font-sans) !important;
+  font-size: 0.8rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.005em !important;
+  text-transform: none !important;
+  color: var(--text-1) !important;
+}
+.mover-card-title.up { color: var(--bull) !important; }
+.mover-card-title.down { color: var(--bear) !important; }
+.meme-filter-btn {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  color: var(--text-2) !important;
+  border-radius: 5px !important;
+  font-family: var(--font-sans) !important;
+  font-size: 0.72rem !important;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  padding: 4px 9px !important;
+}
+.meme-filter-btn.active {
+  background: var(--accent-brand-soft) !important;
+  border-color: var(--border-accent) !important;
+  color: var(--accent-brand) !important;
+}
+.live-pill {
+  font-size: 0.66rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.02em !important;
+  background: var(--bull-soft) !important;
+  color: var(--bull) !important;
+  border: 1px solid rgba(16, 185, 129, 0.25) !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+}
+.mtf-pill { border-radius: 4px !important; font-size: 0.63rem !important; letter-spacing: 0.02em !important; }
+.mtf-pill.ok { color: var(--bull) !important; border-color: rgba(16, 185, 129, 0.35) !important; background: var(--bull-soft) !important; }
+.mtf-pill.no { color: var(--bear) !important; border-color: rgba(244, 63, 94, 0.35) !important; background: var(--bear-soft) !important; }
+.mtf-pill.warn { color: var(--warn) !important; border-color: rgba(245, 158, 11, 0.35) !important; background: var(--warn-soft) !important; }
+.ai-card, .why-strip { padding: 10px 14px !important; margin-bottom: 12px !important; }
+.meme-section { margin-bottom: 14px !important; }
+.coins-grid { margin-bottom: 12px !important; }
+.coin-detail-chart-wrap { border-radius: 6px; overflow: hidden; border: 1px solid var(--border-subtle); }
+
+/* Light mode polish */
+[data-theme="light"] .cx-cvd-canvas { background: var(--surface-1); }
+[data-theme="light"] .cx-jump { background: rgba(255, 255, 255, 0.92); }
+[data-theme="light"] .cx-seg { background: var(--surface-3); }
+[data-theme="light"] .coin-detail-card.is-fullscreen { background: var(--canvas); }
+[data-theme="light"] .mtf-pill.ok { color: var(--bull-strong) !important; border-color: rgba(4, 120, 87, 0.35) !important; }
+[data-theme="light"] .mtf-pill.no { color: var(--bear-strong) !important; border-color: rgba(190, 18, 60, 0.35) !important; }
+[data-theme="light"] .mtf-pill.warn { color: #b45309 !important; border-color: rgba(180, 83, 9, 0.35) !important; }
+[data-theme="light"] .mtf-card details summary { color: #334155 !important; }
+
+/* Mobile 390px layout discipline */
+@media (max-width: 768px) {
+  .cx-page-tag, .cx-paper-note { display: none; }
+  .header.cx-header { height: auto; padding: 8px 10px !important; flex-wrap: wrap; gap: 6px; }
+  .crypto-search-wrap { order: 3; width: 100%; max-width: none !important; }
+  .cx-jump { top: 0; border-radius: 6px; }
+  .cx-telemetry .bar-divider { display: none !important; }
+  .cx-telemetry .bar-item { min-width: 44%; }
+  .main.cx-main { padding: 10px 10px 32px !important; }
+  .cx-signal-grid, .cx-of-grid, .insight-grid, .movers-grid, .cockpit-row, .mtf-grid, .mtf-kv { grid-template-columns: 1fr !important; }
+  .cx-chart-toolbar { gap: 4px; }
+  .cx-seg { flex-wrap: wrap; }
+}
+</style>
+<style id="tvDesktopShell">
+/* ── TradingView-Style 4-Zone Desktop Cockpit (>= 1024px) ─────────────────── */
+.tv-main {
+  width: 100%;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+}
+.tv-ticker-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tv-ticker-strip::-webkit-scrollbar { display: none; }
+.tv-ticker-strip .market-bar.cx-telemetry {
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  gap: 0 12px !important;
+  flex-wrap: nowrap !important;
+  white-space: nowrap;
+}
+.tv-ticker-strip .cx-telemetry .bar-item {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tv-ticker-strip .cx-telemetry .bar-divider { height: 12px !important; flex-shrink: 0; }
+.tv-ticker-strip .source-warnings {
+  margin: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.64rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tv-ticker-strip .source-badge {
+  padding: 1px 6px !important;
+  border-radius: 4px !important;
+  font-size: 0.62rem !important;
+}
+
+/* ── Viewport-Filled Workspace (zero unintended outer margin) ──────────── */
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+.tv-main {
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  height: calc(100vh - 44px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+@media (max-width: 1023px) {
+  .tv-main { height: auto; overflow: visible; }
+}
+
+/* Single-row crisp 44px desktop header */
+.header.cx-header {
+  height: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  padding: 0 10px !important;
+  flex-wrap: nowrap !important;
+  gap: 8px !important;
+  background: var(--surface-glass) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+}
+.header.cx-header .header-right {
+  flex-wrap: nowrap !important;
+  gap: 5px !important;
+  flex-shrink: 0;
+}
+.header.cx-header .crypto-search-wrap {
+  flex: 0 1 230px;
+  min-width: 120px;
+  max-width: 260px;
+}
+.header.cx-header .nav-back,
+.header.cx-header .hdr-icon-btn,
+.header.cx-header .notif-btn,
+.header.cx-header .manual-refresh {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.header.cx-header .hdr-icon-btn.is-active {
+  background: var(--accent-brand-soft);
+  border-color: var(--border-accent);
+  color: var(--accent-brand-light);
+}
+
+.tv-workspace {
+  --tv-left-w: 44px;
+  --tv-dock-h: 228px;
+  --tv-right-w: 296px;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--tv-left-w) minmax(0, 1fr) 5px var(--tv-right-w);
+  grid-template-rows: minmax(200px, 1fr) 5px var(--tv-dock-h);
+  grid-template-areas:
+    "rail chart vsplit right"
+    "hsplit hsplit hsplit hsplit"
+    "dock dock dock dock";
+  gap: 0;
+  background: var(--canvas);
+  border-bottom: none;
+}
+@media (min-width: 1024px) {
+  html, body {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+  }
+  .tv-main {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .header.cx-header .cx-page-tag {
+    display: none;
+  }
+}
+.tv-workspace.tv-left-collapsed { --tv-left-w: 0px; }
+.tv-workspace.tv-left-collapsed .tv-tool-rail {
+  overflow: hidden;
+  border-right: none;
+  padding: 0;
+  visibility: hidden;
+}
+.tv-workspace.tv-right-collapsed {
+  grid-template-columns: var(--tv-left-w) minmax(0, 1fr) 0px 0px;
+}
+.tv-workspace.tv-right-collapsed .tv-right-rail,
+.tv-workspace.tv-right-collapsed .tv-right-splitter {
+  overflow: hidden;
+  border-left: none;
+  visibility: hidden;
+}
+.tv-workspace.tv-dock-collapsed {
+  grid-template-rows: minmax(240px, 1fr) 0px 34px;
+}
+.tv-workspace.tv-dock-collapsed .tv-dock-splitter { display: none; }
+
+.tv-right-splitter {
+  grid-area: vsplit;
+  background: var(--surface-1);
+  border-left: 1px solid var(--border-subtle);
+  cursor: col-resize;
+  position: relative;
+  z-index: 4;
+  transition: background var(--transition-fast);
+}
+.tv-right-splitter:hover,
+.tv-right-splitter.is-dragging {
+  background: var(--accent-brand-soft);
+  border-left-color: var(--accent-brand);
+}
+.tv-dock-splitter {
+  grid-area: hsplit;
+  background: var(--surface-1);
+  border-top: 1px solid var(--border-subtle);
+  cursor: row-resize;
+  position: relative;
+  z-index: 4;
+  transition: background var(--transition-fast);
+}
+.tv-dock-splitter:hover,
+.tv-dock-splitter.is-dragging {
+  background: var(--accent-brand-soft);
+  border-top-color: var(--accent-brand);
+}
+.tv-dock-splitter::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 2px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  transform: translate(-50%, -50%);
+}
+
+/* Zone 1: Left Vertical Tool Rail (44px, collapsible, tooltips + active states) */
+.tv-tool-rail {
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 4px;
+  background: var(--surface-1);
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+}
+.tv-tool-btn {
+  width: 32px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-num);
+  font-size: 0.62rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  position: relative;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.tv-tool-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.tv-tool-btn:hover { background: var(--surface-3); color: var(--text-1); }
+.tv-tool-btn.active {
+  background: var(--accent-brand-soft);
+  color: var(--accent-brand-light);
+  border-color: var(--border-accent);
+  box-shadow: inset 2px 0 0 var(--accent-brand);
+}
+.tv-tool-sep {
+  width: 22px;
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 3px 0;
+  flex-shrink: 0;
+}
+
+/* Zone 2: Center Dominant Chart Stage */
+.tv-chart-stage {
+  grid-area: chart;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+.tv-chart-stage .coin-detail-card.cx-chart-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 6px 8px 4px !important;
+  background: var(--canvas) !important;
+  box-shadow: none !important;
+}
+.tv-chart-stage .cx-chart-head {
+  flex-shrink: 0;
+  margin-bottom: 5px !important;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tv-chart-stage .coin-detail-chart-wrap {
+  flex: 1;
+  min-height: 220px;
+  height: 100%;
+  border-radius: 4px !important;
+  border-color: var(--border-subtle) !important;
+}
+.tv-chart-stage .coin-detail-meta {
+  flex-shrink: 0;
+  margin-top: 4px !important;
+  font-size: 0.66rem !important;
+  gap: 8px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+/* Indicator Popover Menu */
+.cx-ind-wrap { position: relative; display: inline-flex; align-items: center; }
+.cx-ind-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 60;
+  min-width: 196px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.cx-ind-menu.is-open { display: flex; }
+.cx-ind-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  color: var(--text-1);
+  cursor: pointer;
+}
+.cx-ind-item:hover { background: var(--surface-3); }
+.cx-ind-item input { accent-color: var(--accent-brand); cursor: pointer; }
+.cx-tf-menu { min-width: 96px; }
+.cx-tf-opt {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-num);
+  font-weight: 600;
+  justify-content: space-between;
+}
+.cx-tf-opt.active {
+  color: var(--accent-brand);
+  background: color-mix(in srgb, var(--accent-brand) 12%, transparent);
+}
+.cx-tf-select {
+  height: 24px;
+  padding: 0 5px;
+  font-family: var(--font-num);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* Zone 3: Right Watchlist + Collapsible Signal Ticket */
+.tv-right-rail {
+  grid-area: right;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+}
+.tv-watch-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px 3px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.tv-watch-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.tv-wl-select {
+  flex: 1;
+  min-width: 0;
+  height: 23px;
+  padding: 0 5px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+}
+.tv-wl-btn {
+  height: 23px;
+  padding: 0 6px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tv-wl-btn:hover { color: var(--text-1); background: var(--surface-3); }
+.tv-wl-btn.is-active { color: var(--accent-brand-light); border-color: var(--border-accent); background: var(--accent-brand-soft); }
+.tv-wl-group-hdr {
+  font-size: 0.59rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  padding: 5px 8px 3px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tv-watch-tab {
+  flex: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.tv-watch-tab:hover { background: var(--surface-3); color: var(--text-1); }
+.tv-watch-tab.is-active {
+  background: var(--surface-2);
+  color: var(--text-1);
+  border-color: var(--border-subtle);
+}
+.tv-watch-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0;
+}
+.tv-watch-pane { display: none; }
+.tv-watch-pane.is-active { display: block; }
+/* Compact customizable single-line watchlist rows (26px ultra / 32px compact / 42px comfortable) */
+.tv-right-rail .coins-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+  margin: 0 !important;
+}
+.tv-right-rail .coin-card {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto 52px 18px !important;
+  grid-template-areas: "top price chg pin" !important;
+  align-items: center !important;
+  gap: 4px !important;
+  min-height: 30px !important;
+  padding: 3px 6px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  transition: background var(--transition-fast);
+}
+.tv-right-rail[data-wl-density="ultra"] .coin-card { min-height: 24px !important; padding: 1px 6px !important; }
+.tv-right-rail[data-wl-density="ultra"] .signal-badge { display: none !important; }
+.tv-right-rail[data-wl-density="cozy"] .coin-card { min-height: 40px !important; padding: 6px 8px !important; }
+.tv-right-rail[data-wl-col-sig="0"] .signal-badge { display: none !important; }
+.tv-right-rail[data-wl-col-chg="0"] .coin-change { display: none !important; }
+.tv-right-rail .coin-card:hover {
+  background: var(--surface-3) !important;
+  transform: none !important;
+}
+.tv-right-rail .coin-card.active,
+.tv-right-rail .coin-card.selected,
+.tv-right-rail .coin-card[aria-pressed="true"] {
+  background: var(--accent-brand-soft) !important;
+  border-left: 2px solid var(--accent-brand) !important;
+}
+.tv-wl-pin {
+  grid-area: pin;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: 0.72rem;
+  padding: 0 2px;
+  line-height: 1;
+}
+.tv-wl-pin:hover,
+.tv-wl-pin.is-pinned { color: var(--warn); }
+.tv-right-rail .coin-top {
+  grid-area: top;
+  display: flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  margin: 0 !important;
+  min-width: 0;
+}
+.tv-right-rail .coin-name {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  min-width: 0;
+}
+.tv-right-rail .coin-price {
+  grid-area: price;
+  font-family: var(--font-num) !important;
+  font-variant-numeric: tabular-nums !important;
+  font-size: 0.72rem !important;
+  font-weight: 600 !important;
+  text-align: right;
+  margin: 0 !important;
+  color: var(--text-1);
+}
+.tv-right-rail .coin-change {
+  grid-area: chg;
+  font-family: var(--font-num) !important;
+  font-variant-numeric: tabular-nums !important;
+  font-size: 0.67rem !important;
+  font-weight: 600 !important;
+  text-align: right;
+  margin: 0 !important;
+}
+.tv-right-rail[data-wl-col-chg="0"] .coin-change { display: none !important; }
+.tv-right-rail[data-wl-col-chg="0"] .coin-card {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  grid-template-areas: "top price" !important;
+}
+.tv-right-rail .sparkline-wrap,
+.tv-right-rail .coin-sparkline,
+.tv-right-rail .spark-wrap,
+.tv-right-rail .coin-icon,
+.tv-right-rail .coin-full,
+.tv-right-rail .rsi-bar-wrap,
+.tv-right-rail .coin-metrics { display: none !important; }
+.tv-right-rail .signal-badge {
+  font-size: 0.55rem !important;
+  font-weight: 700 !important;
+  padding: 1px 4px !important;
+  border-radius: 3px !important;
+  margin-left: 2px;
+  flex-shrink: 0;
+  letter-spacing: 0.03em;
+}
+.tv-right-rail .coin-sym {
+  font-size: 0.74rem !important;
+  font-weight: 700 !important;
+  color: var(--text-1);
+}
+.tv-right-rail .mover-card { border: none !important; background: transparent !important; padding: 0 !important; box-shadow: none !important; }
+.tv-right-rail .mover-card-header { display: none !important; }
+
+/* Collapsible Signal Ticket */
+.tv-ticket-wrap {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-subtle);
+  padding: 6px 10px 8px;
+  background: var(--surface-2);
+}
+.tv-ticket-wrap.is-collapsed { padding-bottom: 6px; }
+.tv-ticket-wrap.is-collapsed #tvSignalCard { display: none; }
+.tv-ticket-label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-2);
+  margin-bottom: 5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.tv-ticket-wrap.is-collapsed .tv-ticket-label { margin-bottom: 0; }
+.tv-ticket-toggle {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: 0.62rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.tv-ticket-toggle:hover { color: var(--text-1); border-color: var(--border-strong); }
+.tv-ticket-wrap .cx-subpanel {
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.tv-sig-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 6px;
+}
+.tv-sig-actions .mtf-btn {
+  width: 100%;
+  justify-content: center;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 0.69rem;
+}
+
+/* Zone 4: Bottom Tabbed Strategy / Lifecycle Dock */
+.tv-bottom-dock {
+  grid-area: dock;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+}
+.tv-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.tv-dock-bar::-webkit-scrollbar { display: none; }
+.tv-dock-tab {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  font-weight: 500;
+  height: 34px;
+  padding: 0 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tv-dock-tab:hover { color: var(--text-1); }
+.tv-dock-tab.is-active {
+  color: var(--text-1);
+  font-weight: 600;
+  border-bottom-color: var(--accent-brand);
+}
+.tv-dock-toggle {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tv-dock-toggle:hover { color: var(--text-1); background: var(--surface-3); }
+.tv-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+.tv-workspace.tv-dock-collapsed .tv-dock-body { display: none; }
+.tv-dock-pane { display: none; }
+.tv-dock-pane.is-active { display: block; }
+/* Remove nested wireframe borders inside dock panes */
+.tv-dock-pane .mtf-panel,
+.tv-dock-pane .cx-subpanel,
+.tv-dock-pane .meme-section,
+.tv-dock-pane .news-card,
+.tv-dock-pane .ai-card,
+.tv-dock-pane .why-strip {
+  border: none !important;
+  padding: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  margin: 0 0 10px 0 !important;
+}
+.tv-dock-pane .cx-timeline { max-height: 132px !important; }
+
+/* Tablet / Mobile Responsive Stack (< 1024px) */
+@media (max-width: 1200px) {
+  .header.cx-header .crypto-search-wrap { flex: 0 1 160px; min-width: 100px; }
+  .header.cx-header .refresh-status,
+  .header.cx-header .cx-page-tag { display: none; }
+}
+@media (max-width: 1023px) {
+  .header.cx-header {
+    height: auto;
+    flex-wrap: wrap !important;
+    padding: 7px 10px !important;
+    gap: 6px !important;
+  }
+  .tv-ticker-strip {
+    height: auto !important;
+    min-height: 28px;
+    padding: 4px 10px !important;
+    flex-wrap: wrap !important;
+    gap: 4px 10px !important;
+  }
+  .tv-ticker-strip .market-bar.cx-telemetry {
+    flex-wrap: wrap !important;
+    gap: 4px 10px !important;
+  }
+  .tv-workspace,
+  .tv-workspace.tv-dock-collapsed,
+  .tv-workspace.tv-right-collapsed {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto auto;
+    grid-template-areas:
+      "chart"
+      "rail"
+      "right"
+      "dock";
+    height: auto;
+    min-height: 0;
+  }
+  .tv-workspace.tv-right-collapsed .tv-right-rail { display: none; }
+  .tv-workspace.tv-left-collapsed .tv-tool-rail { display: none; }
+  .tv-dock-splitter, .tv-right-splitter { display: none !important; }
+  .tv-tool-rail {
+    flex-direction: row;
+    justify-content: space-between;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    border-top: 1px solid var(--border-subtle);
+    padding: 4px 6px;
+    gap: 2px;
+  }
+  .tv-tool-btn { width: 28px; height: 28px; }
+  .tv-tool-sep { width: 1px; height: 18px; margin: 0 2px; flex-shrink: 0; }
+  .tv-chart-stage { border-right: none; }
+  .tv-chart-stage .coin-detail-chart-wrap { min-height: 300px; height: 300px; flex: none; }
+  .tv-watch-body { max-height: 220px; }
+  .tv-dock-bar {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+    padding-right: 26px;
+  }
+  .tv-dock-body { max-height: 460px; }
+  .tv-workspace.tv-dock-collapsed .tv-dock-body { display: none; }
+}
+@media (max-width: 640px) {
+  .tv-ticker-strip { height: auto; padding: 4px 8px; }
+  .tv-chart-stage .cx-chart-head {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 5px !important;
+  }
+  .tv-chart-stage .cx-chart-toolbar {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .header.cx-header .crypto-search-wrap { order: 3; flex: 1 1 100%; max-width: none; }
+  .header.cx-header .header-right { gap: 4px !important; flex-wrap: wrap !important; }
+  #tvLeftToggleBtn, #tvRightToggleBtn { display: none !important; }
+  .header.cx-header .nav-back { font-size: 0.68rem !important; padding: 0 6px !important; }
+  .header.cx-header .refresh-status { display: none; }
+  .tv-chart-stage .coin-detail-meta { white-space: normal; }
+}
+/* Full-bleed Light/Dark theme consistency & clean tooltips for tool rail */
+[data-theme="light"] .tv-tool-btn.active {
+  color: var(--accent-brand-strong);
+  background: var(--accent-brand-soft);
+  border-color: var(--border-accent);
+}
+[data-theme="light"] .tv-right-splitter,
+[data-theme="light"] .tv-dock-splitter {
+  background: var(--surface-1);
+  border-color: var(--border-subtle);
+}
+[data-theme="light"] .cx-ind-menu {
+  background: #FFFFFF;
+  border-color: var(--border-strong);
+}
+[data-theme="light"] .tv-wl-group-hdr {
+  background: #F1F5F9;
+  color: #475569;
+}
+[data-theme="light"] .coin-detail-chart-hud {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: var(--border-strong);
+  color: var(--text-1);
+  box-shadow: var(--shadow-md);
+}
+[data-theme="light"] .tv-ticket-wrap {
+  background: #F8FAFC;
+  border-top-color: var(--border-subtle);
+}
+[data-theme="light"] .tv-watch-head,
+[data-theme="light"] .tv-watch-controls {
+  border-bottom-color: var(--border-subtle);
+}
+.tv-tool-btn[title]:hover::after {
+  content: attr(title);
+  position: fixed;
+  left: 52px;
+  z-index: 90;
+  pointer-events: none;
+  background: var(--surface-1);
+  color: var(--text-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-family: var(--font-sans);
+  font-size: 0.66rem;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 1023px) {
+  .tv-tool-btn[title]:hover::after { display: none; }
+}
+</style>
 </head>
 <body>
 
@@ -1533,21 +2868,31 @@ html[data-theme="dark"] body[data-offhours-theme="gold"] .coin-card.active-coin 
 </div>
 
 <!-- Header -->
-<header class="header">
-  <div class="logo" style="display: flex; align-items: center; gap: 8px;">
-    <img src="/static/favicon.svg" alt="TradeAI PRO" width="24" height="24" style="border-radius: 6px;">
+<header class="header cx-header">
+  <div class="logo cx-brand">
+    <img src="/static/favicon.svg" alt="TradeAI PRO" width="20" height="20" style="border-radius:4px;">
     <span>TradeAI</span>
     <span class="logo-badge">PRO</span>
-    <span id="cryptoNightBadge" class="crypto-night-badge" style="display:none;">🌙 24/7 Gold Mode</span>
+    <span id="cryptoNightBadge" class="crypto-night-badge" style="display:none;">24/7</span>
   </div>
+
+  <!-- Market Switcher -->
+  <nav class="tv-market-switcher" aria-label="Switch market terminal">
+    <a class="tv-mkt-btn" href="/#overview">NSE</a>
+    <a class="tv-mkt-btn" href="/#orderblock">SMC</a>
+    <a class="tv-mkt-btn" href="/#fno">F&amp;O</a>
+    <a class="tv-mkt-btn is-active" href="/crypto" aria-current="page">Crypto</a>
+    <a class="tv-mkt-btn" href="/#forex">Forex</a>
+    <a class="tv-mkt-btn tv-mkt-label-opt" href="/#commodity">MCX*</a>
+  </nav>
 
   <!-- Crypto Search Bar -->
   <div class="crypto-search-wrap" id="cryptoSearchWrap">
     <div class="crypto-search-box">
-      <span class="crypto-search-icon">🔍</span>
-      <input type="text" id="cryptoSearchInput" class="crypto-search-input" placeholder="Search crypto (e.g. SOL, DOGE, PEPE)... (/)" autocomplete="off" spellcheck="false" aria-label="Search crypto symbol">
+      <svg class="crypto-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+      <input type="text" id="cryptoSearchInput" class="crypto-search-input" placeholder="Search symbol (BTC, SOL)..." autocomplete="off" spellcheck="false" aria-label="Search crypto symbol">
       <kbd class="crypto-search-kbd" id="cryptoSearchKbd">/</kbd>
-      <button type="button" id="cryptoSearchClear" class="crypto-search-clear" style="display:none" aria-label="Clear search">✕</button>
+      <button type="button" id="cryptoSearchClear" class="crypto-search-clear" style="display:none" aria-label="Clear search">×</button>
     </div>
     <div class="crypto-search-dropdown" id="cryptoSearchDropdown" style="display:none">
       <div class="crypto-search-results" id="cryptoSearchResults"></div>
@@ -1555,262 +2900,579 @@ html[data-theme="dark"] body[data-offhours-theme="gold"] .coin-card.active-coin 
   </div>
 
   <div class="header-right">
-    <button class="notif-btn" id="notifBtn" aria-pressed="false" onclick="toggleNotifications()">🔔 Alerts Off</button>
-    <div class="refresh-status">
+    <button class="hdr-icon-btn" type="button" onclick="if(window.openTradeAICommandPalette)window.openTradeAICommandPalette()" title="Command palette (Ctrl+K)" aria-label="Open command palette">⌘K</button>
+    <button class="hdr-icon-btn is-active" id="tvLeftToggleBtn" type="button" title="Toggle left tool rail" aria-label="Toggle left toolbar" onclick="toggleTvLeftRail()">Tools</button>
+    <button class="hdr-icon-btn is-active" id="tvRightToggleBtn" type="button" title="Toggle right watchlist sidebar" aria-label="Toggle right sidebar" onclick="toggleTvRightRail()">List</button>
+    <button class="notif-btn" id="notifBtn" aria-pressed="false" title="Toggle browser price alerts" onclick="toggleNotifications()">Alerts</button>
+    <div class="refresh-status" title="Last data refresh">
       <div class="pulse-dot" id="pulseDot"></div>
       <span id="lastRefreshTime">—</span>
     </div>
-    <button class="hdr-icon-btn" id="themeToggle" type="button" title="Toggle Dark/Light Theme" aria-label="Toggle color theme">☀️</button>
-    <button class="hdr-icon-btn" id="skinToggle" type="button" aria-pressed="false" title="Toggle Frost Skin"><span id="skinIcon">✧</span></button>
-    <button class="manual-refresh" id="refreshBtn" aria-label="Refresh crypto market data" title="Refresh crypto market data" onclick="fetchAll(true)">↻</button>
-    <a class="nav-back" href="/">← Dashboard</a>
+    <button class="hdr-icon-btn" id="themeToggle" type="button" title="Toggle dark/light theme" aria-label="Toggle color theme">Theme</button>
+    <button class="hdr-icon-btn" id="skinToggle" type="button" aria-pressed="false" title="Toggle Frost skin"><span id="skinIcon">Fx</span></button>
+    <button class="manual-refresh" id="refreshBtn" aria-label="Refresh crypto market data" title="Refresh market data" onclick="fetchAll(true)">↻</button>
+    <a class="nav-back" href="/" title="Back to main dashboard">← Dashboard</a>
   </div>
 </header>
 
-<main class="main">
+<main class="tv-main">
 
-  <!-- ── Why Market Looks This Way ── -->
-  <div class="why-strip" id="whyStrip" style="display:none">
-    <div class="why-strip-icon">🧭</div>
-    <div class="why-strip-text" id="whyStripText">Analyzing market context...</div>
-  </div>
-
-  <!-- ── Best Right Now / Avoid For Now ── -->
-  <div class="cockpit-row">
-    <div class="cockpit-panel">
-      <div class="cockpit-panel-hd">
-        <span class="cockpit-panel-title">🎯 Best Right Now</span>
-        <span id="bestRightNowMeta" style="font-size: 0.72rem;color:var(--text3)">—</span>
+  <!-- Slim Market Telemetry Ticker Strip -->
+  <div class="tv-ticker-strip">
+    <div class="market-bar cx-telemetry" id="marketBar">
+      <div class="bar-item">
+        <span class="bar-label">BTC dom</span>
+        <span class="bar-val skeleton num" id="btcDom">Loading</span>
       </div>
-      <div class="cockpit-panel-body" id="bestRightNow">
-        <div class="cockpit-empty">Fetching cockpit intelligence...</div>
+      <div class="bar-divider"></div>
+      <div class="bar-item">
+        <span class="bar-label">F&amp;G</span>
+        <span class="bar-val num" id="fearGreed">—</span>
+      </div>
+      <div class="bar-divider"></div>
+      <div class="bar-item">
+        <span class="bar-label">MCap</span>
+        <span class="bar-val num" id="totalMcap">—</span>
+      </div>
+      <div class="bar-divider"></div>
+      <div class="bar-item">
+        <span class="bar-label">24h vol</span>
+        <span class="bar-val num" id="totalVol">—</span>
+      </div>
+      <div class="bar-divider"></div>
+      <div class="bar-item">
+        <span class="bar-label">Mood</span>
+        <span class="bar-val" id="moodBadge">—</span>
+      </div>
+      <div class="bar-divider"></div>
+      <div class="bar-item">
+        <span class="bar-label">Sync</span>
+        <span class="bar-val num" id="countdownEl">30s</span>
       </div>
     </div>
-    <div class="cockpit-panel">
-      <div class="cockpit-panel-hd">
-        <span class="cockpit-panel-title">⛔ Avoid For Now</span>
-        <span style="font-size: 0.72rem;color:var(--yellow);border:1px solid rgba(245,158,11,0.3);padding:2px 6px;border-radius:4px">Quality-blocked</span>
+    <div class="source-warnings" id="sourceWarnings"></div>
+  </div>
+
+  <!-- 4-Zone TradingView-Style Desktop Workspace -->
+  <div class="tv-workspace" id="tvWorkspace">
+
+    <!-- Zone 1: Left Vertical Tool Rail (Working Chart Tools Only — Hairline SVGs) -->
+    <aside class="tv-tool-rail" id="tvToolRail" aria-label="Chart overlay and view tools">
+      <button type="button" class="tv-tool-btn active" id="ovBtnEma" title="Toggle EMA 50 / 200" aria-label="Toggle EMA 50 and 200" onclick="toggleChartOverlay('ema')">
+        <svg viewBox="0 0 24 24"><path d="M3 17c4-6 7 2 11-5s5-5 7-6"></path><path d="M3 20c5-3 9-6 18-9" opacity="0.55"></path></svg>
+      </button>
+      <button type="button" class="tv-tool-btn active" id="ovBtnTl" title="Toggle Trendline Breakout" aria-label="Toggle trendline breakout" onclick="toggleChartOverlay('tl')">
+        <svg viewBox="0 0 24 24"><circle cx="5" cy="17" r="2"></circle><circle cx="19" cy="7" r="2"></circle><line x1="6.7" y1="15.8" x2="17.3" y2="8.2"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn active" id="ovBtnRr" title="Toggle Position Tool R:R Box" aria-label="Toggle risk reward box" onclick="toggleChartOverlay('rr')">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="8" rx="1"></rect><rect x="4" y="12" width="16" height="8" rx="1" stroke-dasharray="3 2"></rect><line x1="4" y1="12" x2="20" y2="12"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn active" id="ovBtnSr" title="Swing Support / Resistance levels" aria-label="Toggle support and resistance levels" onclick="toggleChartOverlay('sr')">
+        <svg viewBox="0 0 24 24"><line x1="3" y1="7" x2="21" y2="7" stroke-dasharray="3 2"></line><line x1="3" y1="17" x2="21" y2="17"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn active" id="ovBtnOb" title="SMC Order Block zones (Bull/Bear OB)" aria-label="Toggle Order Block zones" onclick="toggleChartOverlay('ob')">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="5" rx="1"></rect><rect x="3" y="14" width="13" height="5" rx="1" stroke-dasharray="2 2"></rect></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" id="ovBtnVwap" title="VWAP intraday volume-weighted line" aria-label="Toggle VWAP curve" onclick="toggleChartOverlay('vwap')">
+        <svg viewBox="0 0 24 24"><path d="M3 13h4l3-7 4 12 3-5h4"></path></svg>
+      </button>
+      <div class="tv-tool-sep"></div>
+      <button type="button" class="tv-tool-btn" title="Zoom in" aria-label="Zoom chart in" onclick="zoomDetailChart(0.74)">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" title="Zoom out" aria-label="Zoom chart out" onclick="zoomDetailChart(1.35)">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" title="Reset zoom and snap to live" aria-label="Reset chart zoom" onclick="resetDetailChartZoom()">
+        <svg viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+      </button>
+      <div class="tv-tool-sep"></div>
+      <button type="button" class="tv-tool-btn" title="Export chart PNG snapshot" aria-label="Download chart PNG" onclick="downloadChartSnapshot()">
+        <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" id="btnChartFullscreen" title="Fullscreen chart (Esc to exit)" aria-label="Toggle fullscreen chart" onclick="toggleChartFullscreen()">
+        <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+      </button>
+    </aside>
+
+    <!-- Zone 2: Dominant Center Chart Stage -->
+    <section class="tv-chart-stage">
+      <div class="coin-detail-card cx-chart-shell" id="coinDetailPanel" role="region" aria-labelledby="coinDetailTitle">
+        <div class="coin-detail-head cx-chart-head">
+          <div class="cx-chart-id" style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">
+            <div class="coin-detail-title" id="coinDetailTitle">BTC/USDT Chart</div>
+            <div class="coin-detail-sub" id="coinDetailSub">Click any watchlist symbol to inspect structure</div>
+          </div>
+          <div class="cx-chart-toolbar">
+            <div class="cx-seg" role="group" aria-label="Chart timeframe">
+              <button type="button" class="mtf-btn" data-chart-tf="5m" onclick="setDetailChartTf('5m')">5m</button>
+              <button type="button" class="mtf-btn" data-chart-tf="15m" onclick="setDetailChartTf('15m')">15m</button>
+              <button type="button" class="mtf-btn active" data-chart-tf="1h" onclick="setDetailChartTf('1h')">1H</button>
+              <button type="button" class="mtf-btn" data-chart-tf="4h" onclick="setDetailChartTf('4h')">4H</button>
+              <button type="button" class="mtf-btn" data-chart-tf="1d" onclick="setDetailChartTf('1d')">1D</button>
+            </div>
+            <div class="cx-ind-wrap">
+              <button type="button" class="mtf-btn" id="cxTfMoreBtn" aria-expanded="false" aria-controls="cxTfMenu" title="More timeframes" onclick="toggleTfMoreMenu(event)">More ▾</button>
+              <div class="cx-ind-menu cx-tf-menu" id="cxTfMenu" role="menu">
+                <button type="button" class="cx-ind-item cx-tf-opt" data-tf="1m" onclick="setDetailChartTf('1m'); toggleTfMoreMenu(event, false)">1m</button>
+                <button type="button" class="cx-ind-item cx-tf-opt" data-tf="3m" onclick="setDetailChartTf('3m'); toggleTfMoreMenu(event, false)">3m</button>
+                <button type="button" class="cx-ind-item cx-tf-opt" data-tf="30m" onclick="setDetailChartTf('30m'); toggleTfMoreMenu(event, false)">30m</button>
+                <button type="button" class="cx-ind-item cx-tf-opt" data-tf="2h" onclick="setDetailChartTf('2h'); toggleTfMoreMenu(event, false)">2H</button>
+                <button type="button" class="cx-ind-item cx-tf-opt" data-tf="1w" onclick="setDetailChartTf('1w'); toggleTfMoreMenu(event, false)">1W</button>
+              </div>
+            </div>
+            <div class="cx-ind-wrap">
+              <button type="button" class="mtf-btn" id="cxIndMenuBtn" aria-expanded="false" aria-controls="cxIndMenu" title="Toggle chart overlays & indicators" onclick="toggleIndicatorMenu(event)">Indicators (5) ▾</button>
+              <div class="cx-ind-menu" id="cxIndMenu" role="menu">
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="ema" checked onchange="toggleChartOverlay('ema')"> EMA 50 / 200 Ribbon</label>
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="tl" checked onchange="toggleChartOverlay('tl')"> Trendline Breakout</label>
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="rr" checked onchange="toggleChartOverlay('rr')"> Position R:R Box</label>
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="sr" checked onchange="toggleChartOverlay('sr')"> Swing Support / Resistance</label>
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="ob" checked onchange="toggleChartOverlay('ob')"> SMC Order Blocks</label>
+                <label class="cx-ind-item"><input type="checkbox" data-ov-chk="vwap" onchange="toggleChartOverlay('vwap')"> VWAP</label>
+                <div class="cx-ind-sep" style="height:1px;background:var(--border-subtle);margin:4px 0;"></div>
+                <button type="button" class="cx-ind-item" onclick="resetChartOverlays()" style="width:100%;text-align:left;background:none;border:0;color:var(--accent-brand);font-weight:700;cursor:pointer;">Reset Defaults</button>
+              </div>
+            </div>
+            <button type="button" class="mtf-btn" id="btnChartExpand" aria-pressed="false" title="Expand chart stage (collapse side rails & dock)" onclick="toggleChartExpand()">⤢</button>
+            <button type="button" class="mtf-btn" id="cxFsHeadBtn" title="Fullscreen chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶</button>
+          </div>
+        </div>
+        <div class="coin-detail-chart-wrap" id="coinDetailChartWrap" style="cursor:grab;touch-action:pan-y;">
+          <canvas id="coinDetailCanvas" class="coin-detail-canvas" role="img" aria-label="OHLC candles and volume from Binance"></canvas>
+          <div class="coin-detail-chart-hud" id="coinDetailChartHud" aria-hidden="true"></div>
+        </div>
+        <div class="coin-detail-meta" id="coinDetailMeta">Waiting for live chart data...</div>
       </div>
-      <div class="cockpit-panel-body" id="avoidForNow">
-        <div class="cockpit-empty">Loading...</div>
+    </section>
+
+    <!-- Right Vertical Resizable Splitter -->
+    <div class="tv-right-splitter" id="tvRightSplitter" role="separator" aria-orientation="vertical" aria-label="Resize right watchlist panel" tabindex="0"></div>
+
+    <!-- Zone 3: Right Watchlist + Collapsible Signal Ticket -->
+    <aside class="tv-right-rail" id="tvRightRail" data-wl-density="compact" data-wl-col-sig="1" data-wl-col-chg="1" aria-label="Watchlist and signal ticket">
+      <div class="tv-watch-head" role="tablist" aria-label="Watchlist lists">
+        <button type="button" class="tv-watch-tab is-active" data-watch="coins" onclick="setTvWatchTab('coins')">Coins</button>
+        <button type="button" class="tv-watch-tab" data-watch="gainers" onclick="setTvWatchTab('gainers')">Gainers</button>
+        <button type="button" class="tv-watch-tab" data-watch="losers" onclick="setTvWatchTab('losers')">Losers</button>
       </div>
-    </div>
-  </div>
-
-  <!-- ── Futures Context Advisory ── -->
-  <div class="futures-panel" id="futuresPanel" style="display:none">
-    <div class="futures-panel-hd">
-      <span class="cockpit-panel-title">⚡ Futures Context</span>
-      <span class="futures-advisory">Advisory · Binance FAPI public</span>
-    </div>
-    <div class="futures-grid" id="futuresGrid"></div>
-  </div>
-
-  <!-- ── Theme Leadership ── -->
-  <div class="theme-panel" id="themePanel" style="display:none">
-    <div class="futures-panel-hd">
-      <span class="cockpit-panel-title">🗂 Theme Leadership</span>
-      <span style="font-size: 0.72rem;color:var(--text3)">Avg Quality Score by theme</span>
-    </div>
-    <div class="theme-grid" id="themeGrid"></div>
-  </div>
-
-  <!-- ── Market Summary Bar ── -->
-  <div class="market-bar" id="marketBar">
-    <div class="bar-item">
-      <span class="bar-label">BTC Dominance</span>
-      <span class="bar-val skeleton" id="btcDom">Loading</span>
-    </div>
-    <div class="bar-divider"></div>
-    <div class="bar-item">
-      <span class="bar-label">Fear & Greed</span>
-      <span class="bar-val" id="fearGreed">—</span>
-    </div>
-    <div class="bar-divider"></div>
-    <div class="bar-item">
-      <span class="bar-label">Total Market Cap</span>
-      <span class="bar-val" id="totalMcap">—</span>
-    </div>
-    <div class="bar-divider"></div>
-    <div class="bar-item">
-      <span class="bar-label">24h Volume</span>
-      <span class="bar-val" id="totalVol">—</span>
-    </div>
-    <div class="bar-divider"></div>
-    <div class="bar-item">
-      <span class="bar-label">Market Mood</span>
-      <span class="bar-val" id="moodBadge">—</span>
-    </div>
-    <div class="bar-divider"></div>
-    <div class="bar-item">
-      <span class="bar-label">Auto Refresh</span>
-      <span class="bar-val" id="countdownEl" style="font-size:0.8rem;color:var(--text3)">30s</span>
-    </div>
-  </div>
-  <div class="source-warnings" id="sourceWarnings"></div>
-
-  <!-- ── AI Summary ── -->
-  <div class="ai-card" id="aiCard">
-    <div class="ai-icon">🧠</div>
-    <div class="ai-text" id="aiSummary">Analyzing market data...</div>
-  </div>
-
-  <!-- ── Prediction + Signal Board ── -->
-  <div class="insight-grid">
-    <div class="insight-card">
-      <div class="insight-title">📡 Market Prediction (Next 6-24h)</div>
-      <div class="pred-top">
-        <div class="pred-direction neutral" id="predDirection">NEUTRAL</div>
-        <div class="pred-meta" id="predMeta">Confidence 0% · horizon 6-24h</div>
+      <div class="tv-watch-controls">
+        <select id="tvWatchlistSelect" class="tv-wl-select" aria-label="Select watchlist" onchange="setActiveWatchlist(this.value)">
+          <option value="all">All Markets (Grouped)</option>
+          <option value="favorites">Pinned Favorites</option>
+          <option value="majors">Core Majors</option>
+          <option value="alt_l1">Layer 1 / Alt</option>
+        </select>
+        <button type="button" class="tv-wl-btn" id="tvWlNewBtn" title="Create custom watchlist" onclick="createCustomWatchlist()">+</button>
+        <button type="button" class="tv-wl-btn" id="tvWlDensityBtn" title="Cycle row density: Compact / Ultra / Cozy" onclick="cycleWatchlistDensity()">Dense</button>
+        <button type="button" class="tv-wl-btn is-active" id="tvWlSigBtn" title="Show/hide signal pill column" onclick="toggleWatchlistCol('sig')">Sig</button>
+        <button type="button" class="tv-wl-btn is-active" id="tvWlChgBtn" title="Show/hide 24h % change column" onclick="toggleWatchlistCol('chg')">%</button>
+        <button type="button" class="tv-wl-btn" id="tvWlSortBtn" title="Sort symbols: Default / % Change / Name" onclick="cycleWatchlistSort()">⇅</button>
       </div>
-      <div class="pred-conf-wrap">
-        <div class="pred-conf-track">
-          <div class="pred-conf-fill" id="predConfFill" style="width:0%"></div>
+      <div class="tv-watch-body">
+        <div class="tv-watch-pane is-active" id="tvWatchCoins">
+          <div class="coins-grid" id="coinsGrid"></div>
+        </div>
+        <div class="tv-watch-pane" id="tvWatchGainers">
+          <div class="mover-card">
+            <div class="mover-card-header"><span class="mover-card-title up">Top 7 gainers (24h)</span></div>
+            <div id="gainersBody"><div class="cockpit-empty">Loading...</div></div>
+          </div>
+        </div>
+        <div class="tv-watch-pane" id="tvWatchLosers">
+          <div class="mover-card">
+            <div class="mover-card-header"><span class="mover-card-title down">Top 7 losers (24h)</span></div>
+            <div id="losersBody"><div class="cockpit-empty">Loading...</div></div>
+          </div>
         </div>
       </div>
-      <div class="pred-reasons" id="predReasons">
-        <span class="reason-pill">Waiting for live data...</span>
-      </div>
-      <div class="pred-history">
-        <span id="predHistoryInfo">History: loading...</span>
-        <span class="pred-hit-rate" id="predHitRate">Hit rate: —</span>
-      </div>
-    </div>
-    <div class="insight-card">
-      <div class="insight-head">
-        <div class="insight-title" style="margin-bottom:0">🎯 Actionable LONG / SHORT Signals</div>
-        <div class="tf-tabs" id="signalTfTabs">
-          <button class="tf-btn active" data-tf="1h" type="button">1H</button>
-          <button class="tf-btn" data-tf="4h" type="button">4H</button>
-          <button class="tf-btn" data-tf="1d" type="button">1D</button>
+      <div class="tv-ticket-wrap" id="tvSignalGrid">
+        <div class="tv-ticket-label" onclick="if(event.target.id!=='tvTicketToggleBtn')toggleSignalTicket()" style="cursor:pointer;" title="Click to collapse/expand Signal Ticket">
+          <span>Signal ticket · Paper only</span>
+          <button type="button" class="tv-ticket-toggle" id="tvTicketToggleBtn" aria-expanded="true" aria-controls="tvSignalCard" onclick="toggleSignalTicket()">▾ Hide</button>
+        </div>
+        <div id="tvSignalCard" class="cx-subpanel">
+          <div class="cx-muted">Evaluating trendline and OB levels...</div>
         </div>
       </div>
-      <div class="signal-list" id="signalBoard">
-        <div class="signal-row">
-          <span class="signal-row-sym">Loading...</span>
-          <span class="signal-row-action hold">HOLD</span>
-          <span class="signal-row-conf">0%</span>
+    </aside>
+
+    <!-- Resizable Splitter -->
+    <div class="tv-dock-splitter" id="tvDockSplitter" role="separator" aria-orientation="horizontal" aria-label="Resize bottom panel" tabindex="0"></div>
+
+    <!-- Zone 4: Bottom Tabbed Strategy / Lifecycle Dock -->
+    <section class="tv-bottom-dock" id="tvBottomDock" aria-label="Strategy, orderflow, and lifecycle dock">
+      <div class="tv-dock-bar" role="tablist">
+        <button type="button" class="tv-dock-tab is-active" data-dock="lifecycle" onclick="setTvDockTab('lifecycle')">Paper lifecycle</button>
+        <button type="button" class="tv-dock-tab" data-dock="mtf" onclick="setTvDockTab('mtf')">MTF 7-step</button>
+        <button type="button" class="tv-dock-tab" data-dock="orderflow" onclick="setTvDockTab('orderflow')">Orderflow &amp; CVD</button>
+        <button type="button" class="tv-dock-tab" data-dock="context" onclick="setTvDockTab('context')">Market context</button>
+        <button type="button" class="tv-dock-tab" data-dock="ai" onclick="setTvDockTab('ai')">Forecast &amp; signals</button>
+        <button type="button" class="tv-dock-tab" data-dock="radar" onclick="setTvDockTab('radar')">Risk radar &amp; news</button>
+        <button type="button" class="tv-dock-toggle" id="tvDockToggle" onclick="toggleTvDock()">▾ Hide</button>
+      </div>
+      <div class="tv-dock-body">
+
+        <!-- Dock 1: Paper Signal Lifecycle -->
+        <div class="tv-dock-pane is-active" id="tvDockLifecycle">
+          <div id="paperAlertPanel" class="cx-subpanel">
+            <div class="cx-subpanel-hd">
+              <strong class="cx-subpanel-title">Paper signal lifecycle (TP1 / TP2 / trailing SL)</strong>
+              <div class="cx-btn-row">
+                <button type="button" class="mtf-btn" onclick="loadPaperAlerts(true)">Check</button>
+                <button type="button" class="mtf-btn" onclick="clearClosedAlertsUi()">Clear closed</button>
+              </div>
+            </div>
+            <div id="paperAlertStats" class="mtf-num cx-alert-stats">Active: 0 · TP1: 0 · TP2: 0 · SL: 0 · BE: 0 · Net: 0 pts</div>
+            <div id="paperAlertTimeline" class="cx-timeline">No tracked paper setups yet. Select Track setup on a valid signal card.</div>
+            <details class="cx-custom-details">
+              <summary>Track custom paper alert</summary>
+              <form onsubmit="submitCustomPaperAlert(event)" class="cx-custom-form">
+                <input id="caSym" placeholder="BTCUSDT" required />
+                <select id="caDir">
+                  <option value="LONG">LONG</option><option value="SHORT">SHORT</option>
+                </select>
+                <input id="caEntry" type="number" step="any" placeholder="Entry" required />
+                <input id="caSl" type="number" step="any" placeholder="SL" required />
+                <input id="caTp1" type="number" step="any" placeholder="TP1" required />
+                <input id="caTp2" type="number" step="any" placeholder="TP2 (opt)" />
+                <button type="submit" class="mtf-btn active">Add</button>
+              </form>
+            </details>
+          </div>
         </div>
-      </div>
-    </div>
-  </div>
 
-  <!-- ── Multi-source Crypto News ── -->
-  <div class="news-card" id="newsCard">
-    <div class="news-head">
-      <div class="insight-title" style="margin-bottom:0">📰 Multi-source Crypto News</div>
-      <div class="news-sources" id="newsSourcesMeta">Sources: loading...</div>
-    </div>
-    <div class="news-list" id="newsList">
-      <div class="news-item">
-        <span class="news-source">NEWS</span>
-        <div>
-          <span class="news-link">Loading latest crypto headlines...</span>
+        <!-- Dock 2: MTF 7-Step Setup Evaluator -->
+        <div class="tv-dock-pane" id="tvDockMtf">
+          <section class="mtf-panel" id="mtfSetupPanel">
+            <div class="mtf-hd">
+              <div>
+                <span class="cockpit-panel-title">Multi-timeframe 7-step setup evaluator</span>
+                <div id="mtfMetaLine" class="cx-panel-sub">1D and 4H bias · 15m completed-bar SMC · Binance FAPI funding/OI</div>
+              </div>
+              <div class="mtf-controls">
+                <div class="cx-seg">
+                  <button type="button" class="mtf-btn active" id="mtfModeSpot" onclick="setMtfMode('spot')">Spot</button>
+                  <button type="button" class="mtf-btn" id="mtfModePerp" onclick="setMtfMode('perp')">Perp</button>
+                </div>
+                <button type="button" class="mtf-btn" id="mtfResetBtn" style="display:none" onclick="resetMtfSymbols()">Top 3</button>
+                <button type="button" class="mtf-btn" onclick="loadCryptoMtfSetups(true)">Refresh</button>
+              </div>
+            </div>
+            <div class="mtf-grid" id="mtfSetupGrid">
+              <div class="cockpit-empty">Loading 1D/4H/15m evaluation...</div>
+            </div>
+            <div class="mtf-note">Paper evaluation only — no live broker or exchange order execution.</div>
+          </section>
         </div>
-      </div>
-    </div>
-  </div>
 
-  <!-- ── 🚀 Meme Coin Tracker ── -->
-  <div class="meme-section" id="memeCoinSection">
-    <div class="meme-section-hd">
-      <div>
-        <div class="meme-title-row">
-          <h2>⚡ High-Volatility Crypto Radar — Market Data & Risk Analytics</h2>
-          <span class="meme-viral-badge">HIGH VOLATILITY</span>
+        <!-- Dock 3: Spot vs Perp Orderflow / CVD + Futures Context -->
+        <div class="tv-dock-pane" id="tvDockOrderflow">
+          <section class="mtf-panel" id="cryptoOrderflowPanel">
+            <div class="mtf-hd">
+              <div>
+                <span class="cockpit-panel-title">Spot vs perp orderflow &amp; CVD</span>
+                <div id="ofMetaLine" class="cx-panel-sub">Single-exchange aggTrades delta · Binance public REST</div>
+              </div>
+              <div class="mtf-controls">
+                <select id="ofSymbolSelect" class="mtf-btn" aria-label="Select crypto symbol for orderflow" onchange="loadCryptoOrderflow(this.value, true)">
+                  <option value="BTCUSDT">BTCUSDT</option>
+                  <option value="ETHUSDT">ETHUSDT</option>
+                  <option value="SOLUSDT">SOLUSDT</option>
+                </select>
+                <span id="ofDivergenceBadge" class="mtf-pill warn">SYNCING</span>
+                <button type="button" class="mtf-btn" onclick="loadCryptoOrderflow(document.getElementById('ofSymbolSelect')?.value || 'BTCUSDT', true)">Refresh</button>
+              </div>
+            </div>
+            <div class="cx-of-grid">
+              <div class="mtf-card">
+                <div class="mtf-card-top">
+                  <span class="cx-card-label">CVD delta curve (Spot blue · Perp amber)</span>
+                  <span id="ofDeltaSummary" class="mtf-num cx-muted">—</span>
+                </div>
+                <canvas id="ofCvdCanvas" class="cx-cvd-canvas"></canvas>
+              </div>
+              <div class="mtf-card cx-tape-wrap">
+                <div class="cx-card-label" style="margin-bottom:.4rem;">Recent aggressive trades (Spot)</div>
+                <table class="cx-table mtf-num">
+                  <thead><tr><th>Price</th><th class="r">USD</th><th class="r">Side</th><th class="r">Time</th></tr></thead>
+                  <tbody id="ofTapeBody"><tr><td colspan="4" class="cx-empty-cell">Loading aggTrades...</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+          <div class="futures-panel" id="futuresPanel" style="display:none;margin-top:8px;">
+            <div class="futures-panel-hd">
+              <span class="cockpit-panel-title">Futures context</span>
+              <span class="futures-advisory">Advisory · Binance FAPI public</span>
+            </div>
+            <div class="futures-grid" id="futuresGrid"></div>
+          </div>
         </div>
-        <div class="meme-stats-row" id="memeStatsRow" style="margin-top:0.3rem">
-          <span class="meme-stat-buy" id="memeBuyCount">— LONG</span>
-          <span class="meme-stat-sep">·</span>
-          <span class="meme-stat-sell" id="memeSellCount">— SHORT</span>
-          <span class="meme-stat-sep">·</span>
-          <span class="meme-stat-hold" id="memeHoldCount">— HOLD</span>
-          <span class="meme-stat-sep">·</span>
-          <span class="meme-stat-hot" id="memeHotCount">— 🔥 HOT</span>
+
+        <!-- Dock 4: Market Context & Rotation -->
+        <div class="tv-dock-pane" id="tvDockContext">
+          <div class="why-strip" id="whyStrip" style="display:none">
+            <div class="why-strip-text" id="whyStripText">Analyzing market context...</div>
+          </div>
+          <div class="cockpit-row">
+            <div class="cockpit-panel">
+              <div class="cockpit-panel-hd">
+                <span class="cockpit-panel-title">Best right now</span>
+                <span id="bestRightNowMeta" class="cx-panel-sub">—</span>
+              </div>
+              <div class="cockpit-panel-body" id="bestRightNow">
+                <div class="cockpit-empty">Fetching cockpit intelligence...</div>
+              </div>
+            </div>
+            <div class="cockpit-panel">
+              <div class="cockpit-panel-hd">
+                <span class="cockpit-panel-title">Avoid for now</span>
+                <span class="mtf-pill warn">Quality-blocked</span>
+              </div>
+              <div class="cockpit-panel-body" id="avoidForNow">
+                <div class="cockpit-empty">Loading...</div>
+              </div>
+            </div>
+          </div>
+          <div class="theme-panel" id="themePanel" style="display:none">
+            <div class="futures-panel-hd">
+              <span class="cockpit-panel-title">Theme leadership</span>
+              <span class="cx-panel-sub">Average quality score by theme</span>
+            </div>
+            <div class="theme-grid" id="themeGrid"></div>
+          </div>
         </div>
-      </div>
-      <div class="meme-filters" id="memeFilters">
-        <button class="meme-filter-btn active" data-filter="ALL">ALL</button>
-        <button class="meme-filter-btn" data-filter="LONG">🟢 LONG</button>
-        <button class="meme-filter-btn" data-filter="SHORT">🔴 SHORT</button>
-        <button class="meme-filter-btn" data-filter="HOLD">⏸ HOLD</button>
-        <button class="meme-filter-btn hot-btn" data-filter="HOT">🔥 TRENDING</button>
-      </div>
-    </div>
-    <div class="meme-grid" id="memeGrid">
-      <div class="meme-loading">⏳ Fetching meme coin signals...</div>
-    </div>
-  </div>
 
-  <!-- ── Hero Coins ── -->
-  <div class="section-hd">
-    <h2>📊 Tracked Coins — Live</h2>
-    <div class="live-pill"><span>●</span> BINANCE LIVE</div>
-  </div>
-  <div class="coins-grid" id="coinsGrid">
-    <!-- Populated by JS -->
-  </div>
+        <!-- Dock 5: Forecast & Signal Board -->
+        <div class="tv-dock-pane" id="tvDockAi">
+          <div class="ai-card" id="aiCard">
+            <div class="ai-text" id="aiSummary">Analyzing market data...</div>
+          </div>
+          <div class="insight-grid">
+            <div class="insight-card">
+              <div class="insight-title">Market prediction (next 6–24h)</div>
+              <div class="pred-top">
+                <div class="pred-direction neutral" id="predDirection">NEUTRAL</div>
+                <div class="pred-meta" id="predMeta">Confidence 0% · horizon 6-24h</div>
+              </div>
+              <div class="pred-conf-wrap">
+                <div class="pred-conf-track">
+                  <div class="pred-conf-fill" id="predConfFill" style="width:0%"></div>
+                </div>
+              </div>
+              <div class="pred-reasons" id="predReasons">
+                <span class="reason-pill">Waiting for live data...</span>
+              </div>
+              <div class="pred-history">
+                <span id="predHistoryInfo">History: loading...</span>
+                <span class="pred-hit-rate" id="predHitRate">Hit rate: —</span>
+              </div>
+            </div>
+            <div class="insight-card">
+              <div class="insight-head">
+                <div class="insight-title" style="margin-bottom:0">Actionable signals</div>
+                <div class="tf-tabs" id="signalTfTabs">
+                  <button class="tf-btn active" data-tf="1h" type="button">1H</button>
+                  <button class="tf-btn" data-tf="4h" type="button">4H</button>
+                  <button class="tf-btn" data-tf="1d" type="button">1D</button>
+                </div>
+              </div>
+              <div class="signal-list" id="signalBoard">
+                <div class="signal-row">
+                  <span class="signal-row-sym">Loading...</span>
+                  <span class="signal-row-action hold">HOLD</span>
+                  <span class="signal-row-conf">0%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
-  <div class="coin-detail-card" id="coinDetailPanel" role="region" aria-labelledby="coinDetailTitle">
-    <div class="coin-detail-head">
-      <div>
-        <div class="coin-detail-title" id="coinDetailTitle">BTC/USDT Chart</div>
-        <div class="coin-detail-sub" id="coinDetailSub">Click any coin card or mover row to inspect chart</div>
-      </div>
-      <span class="coin-detail-tf" id="coinDetailTf">TF 1H</span>
-    </div>
-    <div class="coin-detail-chart-wrap" id="coinDetailChartWrap">
-      <canvas id="coinDetailCanvas" class="coin-detail-canvas" role="img" aria-label="OHLC candles and volume from Binance"></canvas>
-      <div class="coin-detail-chart-hud" id="coinDetailChartHud" aria-hidden="true"></div>
-    </div>
-    <div class="coin-detail-meta" id="coinDetailMeta">Waiting for live chart data...</div>
-  </div>
+        <!-- Dock 6: Risk Radar & News -->
+        <div class="tv-dock-pane" id="tvDockRadar">
+          <div class="meme-section" id="memeCoinSection">
+            <div class="meme-section-hd">
+              <div>
+                <div class="meme-title-row">
+                  <h2>High-volatility risk radar</h2>
+                  <span class="mtf-pill warn">Market data only</span>
+                </div>
+                <div class="meme-stats-row" id="memeStatsRow" style="margin-top:0.3rem">
+                  <span class="meme-stat-buy" id="memeBuyCount">— LONG</span>
+                  <span class="meme-stat-sep">·</span>
+                  <span class="meme-stat-sell" id="memeSellCount">— SHORT</span>
+                  <span class="meme-stat-sep">·</span>
+                  <span class="meme-stat-hold" id="memeHoldCount">— HOLD</span>
+                  <span class="meme-stat-sep">·</span>
+                  <span class="meme-stat-hot" id="memeHotCount">— HOT</span>
+                </div>
+              </div>
+              <div class="meme-filters" id="memeFilters">
+                <button class="meme-filter-btn active" data-filter="ALL">All</button>
+                <button class="meme-filter-btn" data-filter="LONG">Long</button>
+                <button class="meme-filter-btn" data-filter="SHORT">Short</button>
+                <button class="meme-filter-btn" data-filter="HOLD">Hold</button>
+                <button class="meme-filter-btn hot-btn" data-filter="HOT">Trending</button>
+              </div>
+            </div>
+            <div class="meme-grid" id="memeGrid">
+              <div class="meme-loading">Fetching risk radar signals...</div>
+            </div>
+          </div>
+          <div class="news-card" id="newsCard">
+            <div class="news-head">
+              <div class="insight-title" style="margin-bottom:0">Crypto news</div>
+              <div class="news-sources" id="newsSourcesMeta">Sources: loading...</div>
+            </div>
+            <div class="news-list" id="newsList">
+              <div class="news-item">
+                <span class="news-source">NEWS</span>
+                <div><span class="news-link">Loading latest crypto headlines...</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
 
-  <!-- ── Movers ── -->
-  <div class="movers-grid">
-    <div class="mover-card">
-      <div class="mover-card-header">
-        <span class="mover-card-title up">▲ Top 7 Gainers (24h)</span>
-        <div class="live-pill"><span>●</span> LIVE</div>
       </div>
-      <div id="gainersBody">
-        <div style="padding:1.5rem;text-align:center;color:var(--text3);font-size:0.8rem">Loading...</div>
-      </div>
-    </div>
-    <div class="mover-card">
-      <div class="mover-card-header">
-        <span class="mover-card-title down">▼ Top 7 Losers (24h)</span>
-        <div class="live-pill"><span>●</span> LIVE</div>
-      </div>
-      <div id="losersBody">
-        <div style="padding:1.5rem;text-align:center;color:var(--text3);font-size:0.8rem">Loading...</div>
-      </div>
-    </div>
-  </div>
+    </section>
 
+  </div>
 </main>
 
 <!-- Toast Container -->
 <div class="toast-container" id="toastContainer"></div>
 
 <script src="/static/config.js"></script>
+<script src="/static/command-palette.js?v=1" defer></script>
+<script src="/static/breakout_overlay.js?v=8"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
 const API = (window.__TRADEAI_CONFIG__ && window.__TRADEAI_CONFIG__.API_BASE_URL) || "";
-const BINANCE_API   = 'https://api.binance.com/api/v3';
-const BINANCE_FAPI  = 'https://fapi.binance.com/fapi/v1';   // Futures (for OI later)
+const BINANCE_API   = 'https://data-api.binance.vision/api/v3';
+const BINANCE_API_FALLBACK = 'https://api.binance.com/api/v3';
+const BINANCE_FAPI  = 'https://fapi.binance.com/fapi/v1';   // Futures (public advisory OI/funding)
+let _fapiCooldownUntil = 0;
 const COINGECKO     = 'https://api.coingecko.com/api/v3';
 const REFRESH_SEC   = 30;
 const NEWS_CACHE_KEY = 'tradeai_crypto_news_cache_v2';
 
-// Hero coins to always show
+// Hero coins to always show (with group metadata for multi-watchlist grouping)
 const HERO_COINS = [
-  { sym: 'BTCUSDT',  label: 'BTC',  full: 'Bitcoin',  iconClass: 'btc' },
-  { sym: 'ETHUSDT',  label: 'ETH',  full: 'Ethereum', iconClass: 'eth' },
-  { sym: 'SOLUSDT',  label: 'SOL',  full: 'Solana',   iconClass: 'sol' },
-  { sym: 'BNBUSDT',  label: 'BNB',  full: 'BNB',      iconClass: 'bnb' },
-  { sym: 'XRPUSDT',  label: 'XRP',  full: 'XRP',      iconClass: 'xrp' },
+  { sym: 'BTCUSDT',  label: 'BTC',  full: 'Bitcoin',  iconClass: 'btc', group: 'Core Majors' },
+  { sym: 'ETHUSDT',  label: 'ETH',  full: 'Ethereum', iconClass: 'eth', group: 'Core Majors' },
+  { sym: 'SOLUSDT',  label: 'SOL',  full: 'Solana',   iconClass: 'sol', group: 'Layer 1 / Alt' },
+  { sym: 'BNBUSDT',  label: 'BNB',  full: 'BNB',      iconClass: 'bnb', group: 'Layer 1 / Alt' },
+  { sym: 'XRPUSDT',  label: 'XRP',  full: 'XRP',      iconClass: 'xrp', group: 'Layer 1 / Alt' },
 ];
+
+// ── Watchlist State (Persisted multi-list + pins + density + columns) ────
+const WL_PREFS_KEY = 'tradeai_crypto_wl_prefs_v1';
+const _wlState = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WL_PREFS_KEY) || '{}');
+    return {
+      list: typeof raw.list === 'string' ? raw.list : 'all',
+      density: ['ultra', 'compact', 'cozy'].includes(raw.density) ? raw.density : 'compact',
+      showSig: raw.showSig !== false,
+      showChg: raw.showChg !== false,
+      sort: ['default', 'chg_desc', 'name'].includes(raw.sort) ? raw.sort : 'default',
+      pinned: Array.isArray(raw.pinned) ? raw.pinned : ['BTCUSDT', 'ETHUSDT'],
+      customLists: (raw.customLists && typeof raw.customLists === 'object') ? raw.customLists : {},
+    };
+  } catch (_) {
+    return { list: 'all', density: 'compact', showSig: true, showChg: true, sort: 'default', pinned: ['BTCUSDT', 'ETHUSDT'], customLists: {} };
+  }
+})();
+function saveWatchlistPrefs() {
+  try { localStorage.setItem(WL_PREFS_KEY, JSON.stringify(_wlState)); } catch (_) {}
+}
+function _syncWatchlistSelectOptions() {
+  const sel = document.getElementById('tvWatchlistSelect');
+  if (!sel) return;
+  const builtins = [
+    ['all', 'All Markets (Grouped)'],
+    ['favorites', 'Pinned Favorites'],
+    ['majors', 'Core Majors'],
+    ['alt_l1', 'Layer 1 / Alt'],
+  ];
+  const customs = Object.keys(_wlState.customLists || {}).map((name) => [`custom:${name}`, `★ ${name}`]);
+  sel.innerHTML = [...builtins, ...customs].map(([val, lbl]) => `<option value="${val}">${lbl}</option>`).join('');
+  sel.value = _wlState.list;
+}
+function applyWatchlistPrefsToDom() {
+  _syncWatchlistSelectOptions();
+  const rail = document.getElementById('tvRightRail');
+  if (rail) {
+    rail.setAttribute('data-wl-density', _wlState.density);
+    rail.setAttribute('data-wl-col-sig', _wlState.showSig ? '1' : '0');
+    rail.setAttribute('data-wl-col-chg', _wlState.showChg ? '1' : '0');
+  }
+  const dBtn = document.getElementById('tvWlDensityBtn');
+  if (dBtn) dBtn.textContent = _wlState.density === 'ultra' ? 'Ultra' : (_wlState.density === 'cozy' ? 'Cozy' : 'Dense');
+  const sBtn = document.getElementById('tvWlSigBtn');
+  if (sBtn) sBtn.classList.toggle('is-active', _wlState.showSig);
+  const cBtn = document.getElementById('tvWlChgBtn');
+  if (cBtn) cBtn.classList.toggle('is-active', _wlState.showChg);
+  const sortBtn = document.getElementById('tvWlSortBtn');
+  if (sortBtn) {
+    sortBtn.textContent = _wlState.sort === 'chg_desc' ? '%↓' : (_wlState.sort === 'name' ? 'A-Z' : '⇅');
+    sortBtn.classList.toggle('is-active', _wlState.sort !== 'default');
+  }
+}
+function createCustomWatchlist() {
+  const name = (window.prompt('New watchlist name (e.g. Swing Focus):') || '').trim().slice(0, 24);
+  if (!name) return;
+  if (!_wlState.customLists[name]) {
+    _wlState.customLists[name] = [selectedCoinSymbol || 'BTCUSDT'];
+  }
+  _wlState.list = `custom:${name}`;
+  saveWatchlistPrefs();
+  applyWatchlistPrefsToDom();
+  if (Object.keys(tickerCache).length) renderHeroCoins(tickerCache);
+}
+function cycleWatchlistSort() {
+  const order = ['default', 'chg_desc', 'name'];
+  _wlState.sort = order[(order.indexOf(_wlState.sort) + 1) % order.length];
+  saveWatchlistPrefs();
+  applyWatchlistPrefsToDom();
+  if (Object.keys(tickerCache).length) renderHeroCoins(tickerCache);
+}
+function setActiveWatchlist(val) {
+  _wlState.list = val || 'all';
+  saveWatchlistPrefs();
+  applyWatchlistPrefsToDom();
+  if (Object.keys(tickerCache).length) renderHeroCoins(tickerCache);
+}
+function cycleWatchlistDensity() {
+  const order = ['compact', 'ultra', 'cozy'];
+  _wlState.density = order[(order.indexOf(_wlState.density) + 1) % order.length];
+  saveWatchlistPrefs();
+  applyWatchlistPrefsToDom();
+}
+function toggleWatchlistCol(col) {
+  if (col === 'sig') _wlState.showSig = !_wlState.showSig;
+  if (col === 'chg') _wlState.showChg = !_wlState.showChg;
+  saveWatchlistPrefs();
+  applyWatchlistPrefsToDom();
+}
+function togglePinCoin(ev, sym) {
+  ev.stopPropagation();
+  if (_wlState.list.startsWith('custom:')) {
+    const cname = _wlState.list.slice(7);
+    const arr = Array.isArray(_wlState.customLists[cname]) ? _wlState.customLists[cname] : [];
+    const ix = arr.indexOf(sym);
+    if (ix >= 0) arr.splice(ix, 1);
+    else arr.push(sym);
+    _wlState.customLists[cname] = arr;
+  } else {
+    const idx = _wlState.pinned.indexOf(sym);
+    if (idx >= 0) _wlState.pinned.splice(idx, 1);
+    else _wlState.pinned.push(sym);
+  }
+  saveWatchlistPrefs();
+  if (Object.keys(tickerCache).length) renderHeroCoins(tickerCache);
+}
 
 // ── State ────────────────────────────────────────────────
 let tickerCache    = {};     // sym → 24h ticker data
@@ -2026,7 +3688,7 @@ function generateAISummary(btc, eth, gainers, losers, mood, totalGainers = null,
   } else if (moodStr.includes('BEAR') || btcPct <= -4) {
     lines.push(`🔴 Market under bearish pressure — BTC ${btcPct.toFixed(2)}%, ETH ${ethPct.toFixed(2)}% in 24h${breadthTag}. Risk-off tape; avoid catching falling knives without confirmation.`);
   } else {
-    lines.push(`🟡 Range-bound session — BTC ${btcPct >= 0 ? '+' : ''}${btcPct.toFixed(2)}%, ETH ${ethPct >= 0 ? '+' : ''}${ethPct.toFixed(2)}%${breadthTag}. Wait for volume-backed breakout.`);
+    lines.push(`Range-bound session — BTC ${btcPct >= 0 ? '+' : ''}${btcPct.toFixed(2)}%, ETH ${ethPct >= 0 ? '+' : ''}${ethPct.toFixed(2)}%${breadthTag}. Wait for volume-backed breakout.`);
   }
 
   if (topGainer) {
@@ -2077,6 +3739,75 @@ function fmtAxisTime(ts, tf) {
 let detailChartLastKd = null;
 let detailChartHoverIx = null;
 let _detailChartLayout = null;
+let _chartVisibleBars = 90;
+let _chartPanOffset = 0;
+
+function _syncChartMetaZoomText() {
+  const metaEl = document.getElementById('coinDetailMeta');
+  if (!metaEl) return;
+  const firstSpan = metaEl.querySelector('span');
+  if (!firstSpan || !detailChartLastKd) return;
+  const total = (detailChartLastKd.closes || []).length;
+  const shown = (_detailChartLayout && _detailChartLayout.n) || Math.min(_chartVisibleBars, total);
+  firstSpan.textContent = `Last ${total} candles · Showing ${shown} bars${_chartPanOffset > 0 ? ` (−${_chartPanOffset})` : ''} · Scroll/pinch zoom, drag pan`;
+}
+
+function zoomDetailChart(factor) {
+  if (!detailChartLastKd) return;
+  const norm = normalizeKlineKd(detailChartLastKd);
+  if (!norm) return;
+  const maxBars = Math.max(20, norm.closes.length);
+  _chartVisibleBars = clamp(Math.round(_chartVisibleBars * factor), 20, maxBars);
+  _chartPanOffset = clamp(_chartPanOffset, 0, Math.max(0, maxBars - _chartVisibleBars));
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv) drawDetailChart(cv, detailChartLastKd);
+  _syncChartMetaZoomText();
+}
+
+function resetDetailChartZoom() {
+  _chartVisibleBars = 90;
+  _chartPanOffset = 0;
+  detailChartHoverIx = null;
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  _syncChartMetaZoomText();
+}
+
+function toggleChartFullscreen(forceState) {
+  const panel = document.getElementById('coinDetailPanel');
+  const btn = document.getElementById('btnChartFullscreen');
+  const headBtn = document.getElementById('cxFsHeadBtn');
+  if (!panel) return;
+  const next = typeof forceState === 'boolean' ? forceState : !panel.classList.contains('is-fullscreen');
+  panel.classList.toggle('is-fullscreen', next);
+  document.body.classList.toggle('chart-fs-lock', next);
+  if (btn) {
+    btn.classList.toggle('active', next);
+    btn.title = next ? 'Exit fullscreen (Esc)' : 'Fullscreen chart (Esc to exit)';
+    btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    btn.innerHTML = next
+      ? '<svg viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>'
+      : '<svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
+  }
+  if (headBtn) {
+    headBtn.textContent = next ? '✕ Exit' : '⛶';
+    headBtn.classList.toggle('active', next);
+    headBtn.title = next ? 'Exit fullscreen (Esc)' : 'Fullscreen chart (Esc to exit)';
+  }
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) {
+    requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const panel = document.getElementById('coinDetailPanel');
+    if (panel && panel.classList.contains('is-fullscreen')) {
+      toggleChartFullscreen(false);
+    }
+  }
+});
 
 function normalizeKlineKd(kd) {
   const c = kd?.closes;
@@ -2180,36 +3911,68 @@ function drawDetailChart(canvas, kd) {
   detailChartLastKd = kd;
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const W = measureCanvasLayoutWidth(canvas, 700);
-  const H = 272;
+  const wrapEl = canvas.parentElement;
+  canvas.style.width = '100%';
+  const wrapRect = wrapEl ? wrapEl.getBoundingClientRect() : null;
+  const wrapW = wrapRect ? Math.floor(wrapRect.width || wrapEl.clientWidth || 0) : 0;
+  const wrapH = wrapRect ? Math.floor(wrapRect.height || wrapEl.clientHeight || 0) : 0;
+  const W = Math.max(260, wrapW > 0 ? wrapW : measureCanvasLayoutWidth(canvas, 700));
+  const isFs = Boolean(document.getElementById('coinDetailPanel')?.classList.contains('is-fullscreen'));
+  const isDesktop = window.innerWidth >= 1024;
+  const H = isFs
+    ? Math.max(460, window.innerHeight - 150)
+    : (isDesktop && wrapH >= 240 ? Math.max(280, Math.min(760, wrapH)) : 320);
   const tf = String(signalTimeframe || '1h');
 
   canvas.width = Math.max(1, Math.round(W * dpr));
   canvas.height = Math.max(1, Math.round(H * dpr));
-  canvas.style.width = '';
   canvas.style.height = H + 'px';
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.scale(dpr, dpr);
 
-  const slice = sliceCandles(norm, 120);
+  const totalBars = norm.closes.length;
+  const visBars = clamp(_chartVisibleBars, Math.min(20, totalBars), totalBars);
+  _chartPanOffset = clamp(_chartPanOffset, 0, Math.max(0, totalBars - visBars));
+  const endIx = totalBars - _chartPanOffset;
+  const startIx = Math.max(0, endIx - visBars);
+  const slice = {
+    o: norm.opens.slice(startIx, endIx),
+    h: norm.highs.slice(startIx, endIx),
+    l: norm.lows.slice(startIx, endIx),
+    c: norm.closes.slice(startIx, endIx),
+    v: norm.volumes.slice(startIx, endIx),
+    t: norm.times.slice(startIx, endIx),
+  };
   const { o, h, l, c, v, t } = slice;
   const n = c.length;
   if (n < 1) return;
 
   const L = 8;
-  const R = 56;
-  const T = 10;
+  const R = 78;
+  const T = 12;
   const Btm = 20;
-  const VH = 42;
+  const VH = 40;
   const priceBot = H - Btm - VH - 4;
   const volTop = priceBot + 4;
   const volBot = H - Btm;
   const plotW = W - L - R;
 
+  // Compute breakout trendline & Position Tool R:R levels BEFORE y-scale so nothing clips
+  const bo = window.TradeAIBreakout;
+  const tl = bo ? bo.detectTrendlineBreakout(slice, 3, 3) : null;
+  const obSetup = (typeof _mtfActiveBySymbol !== 'undefined' && _mtfActiveBySymbol[selectedCoinSymbol]) || null;
+  const tradeBox = bo ? bo.buildTradeBoxLevels(slice, tl, obSetup) : null;
+  _lastTradeBox = tradeBox;
+  _lastTrendline = tl;
+
   let minP = Math.min(...l);
   let maxP = Math.max(...h);
+  if (tradeBox && _chartOverlays.rr) {
+    minP = Math.min(minP, tradeBox.sl, tradeBox.tp2);
+    maxP = Math.max(maxP, tradeBox.sl, tradeBox.tp2);
+  }
   const rng = maxP - minP || 1e-12;
-  const pad = rng * 0.05;
+  const pad = rng * 0.06;
   minP -= pad;
   maxP += pad;
   const span = maxP - minP;
@@ -2221,11 +3984,12 @@ function drawDetailChart(canvas, kd) {
 
   _detailChartLayout = { W, H, L, R, T, priceBot, volTop, volBot, n, slotW, plotW, Btm };
 
-  ctx.fillStyle = 'rgba(2,6,23,0.25)';
+  const isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
+  ctx.fillStyle = isLightTheme ? '#FFFFFF' : '#0B1220';
   ctx.fillRect(0, 0, W, H);
 
   const ticks = 5;
-  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+  ctx.strokeStyle = isLightTheme ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.10)';
   ctx.lineWidth = 1;
   for (let j = 0; j <= ticks; j++) {
     const py = T + (j / ticks) * (priceBot - T);
@@ -2238,7 +4002,7 @@ function drawDetailChart(canvas, kd) {
   const tickPrices = Array.from({ length: ticks + 1 }, (_, j) => maxP - (j / ticks) * span);
   ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(148,163,184,0.85)';
+  ctx.fillStyle = isLightTheme ? '#334155' : '#94A3B8';
   for (let j = 0; j <= ticks; j++) {
     const py = T + (j / ticks) * (priceBot - T);
     ctx.fillText(fmtAxisPrice(tickPrices[j]), W - R + 4, py + 3);
@@ -2256,8 +4020,8 @@ function drawDetailChart(canvas, kd) {
   for (let i = 0; i < n; i++) {
     const cx = L + (i + 0.5) * slotW;
     const bull = c[i] >= o[i];
-    const col = bull ? '#22c55e' : '#ef4444';
-    const colDim = bull ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)';
+    const col = bull ? '#16A34A' : '#EF4444';
+    const colDim = bull ? 'rgba(22,163,74,0.58)' : 'rgba(239,68,68,0.58)';
 
     const yHi = priceY(h[i]);
     const yLo = priceY(l[i]);
@@ -2274,16 +4038,16 @@ function drawDetailChart(canvas, kd) {
     ctx.lineTo(cx, yLo);
     ctx.stroke();
 
-    ctx.fillStyle = bull ? 'rgba(34,197,94,0.92)' : 'rgba(239,68,68,0.92)';
+    ctx.fillStyle = bull ? '#16A34A' : '#EF4444';
     ctx.fillRect(cx - bodyW / 2, top, bodyW, bodyH);
     if (!bull) {
-      ctx.strokeStyle = 'rgba(248,113,113,0.95)';
+      ctx.strokeStyle = isLightTheme ? '#DC2626' : '#F87171';
       ctx.lineWidth = 1;
       ctx.strokeRect(cx - bodyW / 2 + 0.5, top + 0.5, bodyW - 1, bodyH - 1);
     }
 
     const vh = volBarH(v[i]);
-    ctx.fillStyle = bull ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)';
+    ctx.fillStyle = bull ? 'rgba(22,163,74,0.34)' : 'rgba(239,68,68,0.34)';
     ctx.fillRect(cx - bodyW / 2, volBot - vh, bodyW, vh);
   }
 
@@ -2299,16 +4063,19 @@ function drawDetailChart(canvas, kd) {
     ctx.strokeRect(lcx - bodyW / 2 - 1, ltop - 1, bodyW + 2, Math.max(1, lbot - ltop) + 2);
   }
 
-  ctx.fillStyle = 'rgba(148,163,184,0.55)';
-  ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillStyle = isLightTheme ? '#334155' : 'rgba(148,163,184,0.78)';
+  ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
-  const ixLabel = (idx) => {
+  const ixLabel = (idx, align = 'center') => {
     if (idx < 0 || idx >= n) return;
-    ctx.fillText(fmtAxisTime(t[idx], tf), L + (idx + 0.5) * slotW, H - 5);
+    ctx.textAlign = align;
+    const rawX = L + (idx + 0.5) * slotW;
+    const x = align === 'left' ? Math.max(L + 2, rawX) : (align === 'right' ? Math.min(L + plotW - 2, rawX) : rawX);
+    ctx.fillText(fmtAxisTime(t[idx], tf), x, H - 5);
   };
-  ixLabel(0);
-  ixLabel(Math.floor((n - 1) / 2));
-  ixLabel(n - 1);
+  ixLabel(0, 'left');
+  ixLabel(Math.floor((n - 1) / 2), 'center');
+  ixLabel(n - 1, 'right');
 
   const hi = detailChartHoverIx;
   if (hi != null && hi >= 0 && hi < n) {
@@ -2334,7 +4101,29 @@ function drawDetailChart(canvas, kd) {
   ctx.strokeStyle = 'rgba(148,163,184,0.35)';
   ctx.lineWidth = 1;
   ctx.strokeRect(L + 0.5, T + 0.5, plotW - 1, priceBot - T - 1);
+  if (bo && typeof bo.drawBreakoutOverlays === 'function') {
+    bo.drawBreakoutOverlays(
+      ctx,
+      { W, H, L, R, T, priceBot, plotW, slotW, n, priceY },
+      slice,
+      {
+        fullCloses: norm.closes.slice(0, endIx),
+        tf,
+        trendline: tl,
+        tradeBox,
+        isLight: isLightTheme,
+        trailingSl: (typeof _activeTrailingSlBySymbol !== 'undefined' ? _activeTrailingSlBySymbol[selectedCoinSymbol] : null),
+        showEma: _chartOverlays.ema,
+        showTrendline: _chartOverlays.tl,
+        showRrBox: _chartOverlays.rr,
+        showSr: _chartOverlays.sr,
+        showOb: _chartOverlays.ob,
+        showVwap: _chartOverlays.vwap,
+      }
+    );
+  }
   ctx.textAlign = 'left';
+  if (typeof renderTvSignalCard === 'function') renderTvSignalCard(selectedCoinSymbol, tf, tradeBox, tl);
 }
 
 function refreshActiveCoinHighlights() {
@@ -2354,17 +4143,17 @@ async function renderSelectedCoinChart() {
   const tfEl = document.getElementById('coinDetailTf');
   const metaEl = document.getElementById('coinDetailMeta');
   const canvas = document.getElementById('coinDetailCanvas');
-  if (!titleEl || !subEl || !tfEl || !metaEl || !canvas) return;
+  if (!titleEl || !subEl || !metaEl || !canvas) return;
 
   const symbol = selectedCoinSymbol;
   const base = String(symbol || '').replace('USDT', '') || '—';
-  titleEl.textContent = `${base}/USDT Chart`;
-  tfEl.textContent = `TF ${String(signalTimeframe).toUpperCase()}`;
+  titleEl.textContent = `${base}/USDT`;
+  if (tfEl) tfEl.textContent = `TF ${String(signalTimeframe).toUpperCase()}`;
 
-  let kd = getKlineData(symbol, signalTimeframe) || getKlineData(symbol, '1h');
+  let kd = getKlineData(symbol, signalTimeframe);
   if ((!kd || !Array.isArray(kd.closes) || kd.closes.length < 2) && symbol) {
     await fetchKlines(symbol, signalTimeframe);
-    kd = getKlineData(symbol, signalTimeframe) || getKlineData(symbol, '1h');
+    kd = getKlineData(symbol, signalTimeframe);
   }
 
   const closes = kd?.closes || [];
@@ -2391,9 +4180,9 @@ async function renderSelectedCoinChart() {
   const dayPct = t ? Number(t.priceChangePercent || 0) : null;
   const quoteVol = t ? Number(t.quoteVolume || 0) : null;
 
-  subEl.textContent = `${base}/USDT · live snapshot`;
+  subEl.textContent = 'Live spot structure';
   metaEl.innerHTML = `
-    <span>Last ${closes.length} candles</span>
+    <span>Last ${closes.length} candles · Showing ${(_detailChartLayout && _detailChartLayout.n) || Math.min(_chartVisibleBars, closes.length)} bars${_chartPanOffset > 0 ? ` (−${_chartPanOffset})` : ''} · Scroll/pinch zoom, drag pan</span>
     <span>Price <b>$${fmtCryptoPrice(last)}</b></span>
     <span>${String(signalTimeframe).toUpperCase()} change <b style="color:${tfPct >= 0 ? 'var(--green)' : 'var(--red)'}">${tfPct >= 0 ? '+' : ''}${tfPct.toFixed(2)}%</b></span>
     <span>24h change <b style="color:${(dayPct ?? 0) >= 0 ? 'var(--green)' : 'var(--red)'}">${dayPct == null ? '—' : `${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%`}</b></span>
@@ -2407,13 +4196,22 @@ async function selectCoinFromUI(symbol, scroll = true) {
   const normalized = raw.endsWith('USDT') ? raw : `${raw}USDT`;
   if (!tickerCache?.[normalized]) {
     try {
-      let tRes = await fetch(`https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${normalized}`);
+      let tRes = await fetch(`${BINANCE_API}/ticker/24hr?symbol=${normalized}`);
       if (!tRes.ok) {
-        tRes = await fetch(`${BINANCE_API}/ticker/24hr?symbol=${normalized}`);
+        tRes = await fetch(`${BINANCE_API_FALLBACK}/ticker/24hr?symbol=${normalized}`);
+      }
+      if (!tRes.ok && Date.now() >= _fapiCooldownUntil) {
+        tRes = await fetch(`${BINANCE_FAPI}/ticker/24hr?symbol=${normalized}`);
+        if (tRes.status === 451 || tRes.status === 403 || tRes.status === 429) {
+          _fapiCooldownUntil = Date.now() + 10 * 60_000;
+        }
+      }
+      if (!tRes.ok) {
+        tRes = await fetch(`${API}/api/crypto/proxy/binance/24hr?symbol=${encodeURIComponent(normalized)}`);
       }
       if (tRes.ok) {
         const tData = await tRes.json();
-        tickerCache[normalized] = tData;
+        if (tData && tData.symbol) tickerCache[normalized] = tData;
       }
     } catch (_) {}
   }
@@ -2474,20 +4272,26 @@ async function fetchTickers() {
   tickerCache = {};
   usdt.forEach(t => { tickerCache[t.symbol] = t; });
 
-  // Merge futures tickers for high-demand meme coins and futures-listed tokens (e.g. CHILLGUY, PNUT, MOODENG)
-  try {
-    const fapiRes = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
-    if (fapiRes.ok) {
-      const fapiData = await fapiRes.json();
-      if (Array.isArray(fapiData)) {
-        fapiData.forEach(t => {
-          if (t.symbol && t.symbol.endsWith('USDT') && !tickerCache[t.symbol]) {
-            tickerCache[t.symbol] = t;
-          }
-        });
+  // Merge futures tickers for high-demand meme coins and futures-listed tokens (cooldown-guarded)
+  if (Date.now() >= _fapiCooldownUntil) {
+    try {
+      const fapiRes = await fetch(`${BINANCE_FAPI}/ticker/24hr`);
+      if (fapiRes.status === 451 || fapiRes.status === 403 || fapiRes.status === 429) {
+        _fapiCooldownUntil = Date.now() + 10 * 60_000;
+      } else if (fapiRes.ok) {
+        const fapiData = await fapiRes.json();
+        if (Array.isArray(fapiData)) {
+          fapiData.forEach(t => {
+            if (t.symbol && t.symbol.endsWith('USDT') && !tickerCache[t.symbol]) {
+              tickerCache[t.symbol] = t;
+            }
+          });
+        }
       }
+    } catch (_) {
+      _fapiCooldownUntil = Date.now() + 2 * 60_000;
     }
-  } catch (_) { /* futures merge optional */ }
+  }
 
   return usdt;
 }
@@ -2536,22 +4340,35 @@ async function fetchKlines(symbol, interval = signalTimeframe) {
 
     let data;
     try {
-      const res = await fetch(`${BINANCE_API}/klines?symbol=${symbol}&interval=${interval}&limit=80`);
+      const res = await fetch(`${BINANCE_API}/klines?symbol=${symbol}&interval=${interval}&limit=220`);
       if (res.ok) data = await res.json();
-    } catch (_) { /* direct failed */ }
+    } catch (_) { /* mirror failed */ }
 
     if (!Array.isArray(data)) {
       try {
-        const fapiRes = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=80`);
-        if (fapiRes.ok) data = await fapiRes.json();
-      } catch (_) { /* fapi failed */ }
+        const proxyRes = await fetch(`${API}/api/crypto/proxy/binance/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=220`);
+        if (proxyRes.ok) data = await proxyRes.json();
+      } catch (_) { /* proxy failed */ }
     }
 
     if (!Array.isArray(data)) {
       try {
-        const proxyRes = await fetch(`${API}/api/crypto/proxy/binance/klines?symbol=${symbol}&interval=${interval}&limit=80`);
-        if (proxyRes.ok) data = await proxyRes.json();
-      } catch (_) { /* proxy failed */ }
+        const resFb = await fetch(`${BINANCE_API_FALLBACK}/klines?symbol=${symbol}&interval=${interval}&limit=220`);
+        if (resFb.ok) data = await resFb.json();
+      } catch (_) { /* direct spot fallback failed */ }
+    }
+
+    if (!Array.isArray(data) && Date.now() >= _fapiCooldownUntil) {
+      try {
+        const fapiRes = await fetch(`${BINANCE_FAPI}/klines?symbol=${symbol}&interval=${interval}&limit=220`);
+        if (fapiRes.status === 451 || fapiRes.status === 403 || fapiRes.status === 429) {
+          _fapiCooldownUntil = Date.now() + 10 * 60_000;
+        } else if (fapiRes.ok) {
+          data = await fapiRes.json();
+        }
+      } catch (_) {
+        _fapiCooldownUntil = Date.now() + 2 * 60_000;
+      }
     }
 
     if (!Array.isArray(data)) return;
@@ -2969,14 +4786,46 @@ function renderPredictionFromServer(payload) {
   }
 }
 
-// ── Render Hero Coin Cards ────────────────────────────────
+// ── Render Hero Coin Cards (supports multi-watchlist, grouping, pins) ─────
 function renderHeroCoins(tickers) {
   const grid = document.getElementById('coinsGrid');
+  if (!grid) return;
   grid.innerHTML = '';
 
-  HERO_COINS.forEach(({ sym, label, full, iconClass }) => {
+  let listCoins = HERO_COINS.filter((c) => !!tickers[c.sym]);
+  if (_wlState.list === 'favorites') {
+    listCoins = listCoins.filter((c) => _wlState.pinned.includes(c.sym));
+  } else if (_wlState.list === 'majors') {
+    listCoins = listCoins.filter((c) => c.group === 'Core Majors');
+  } else if (_wlState.list === 'alt_l1') {
+    listCoins = listCoins.filter((c) => c.group === 'Layer 1 / Alt');
+  } else if (_wlState.list.startsWith('custom:')) {
+    const cname = _wlState.list.slice(7);
+    const allowed = Array.isArray(_wlState.customLists[cname]) ? _wlState.customLists[cname] : [];
+    listCoins = listCoins.filter((c) => allowed.includes(c.sym));
+  }
+  if (_wlState.sort === 'chg_desc') {
+    listCoins = [...listCoins].sort((a, b) => parseFloat(tickers[b.sym]?.priceChangePercent || 0) - parseFloat(tickers[a.sym]?.priceChangePercent || 0));
+  } else if (_wlState.sort === 'name') {
+    listCoins = [...listCoins].sort((a, b) => a.label.localeCompare(b.label));
+  }
+  if (!listCoins.length) {
+    grid.innerHTML = '<div class="cockpit-empty" style="padding:14px 8px;">No symbols in this watchlist. Click ☆ on a coin to pin it.</div>';
+    return;
+  }
+
+  let lastGroup = '';
+  listCoins.forEach(({ sym, label, full, iconClass, group }) => {
     const t = tickers[sym];
     if (!t) return;
+    if (_wlState.list === 'all' && group && group !== lastGroup) {
+      const gh = document.createElement('div');
+      gh.className = 'tv-wl-group-hdr';
+      gh.textContent = group;
+      grid.appendChild(gh);
+      lastGroup = group;
+    }
+    const isPinned = _wlState.pinned.includes(sym);
 
     const price = parseFloat(t.lastPrice);
     const pct   = parseFloat(t.priceChangePercent);
@@ -3024,8 +4873,9 @@ function renderHeroCoins(tickers) {
       </div>
       <div class="coin-price" data-live-price="${sym}">$${fmtCryptoPrice(price)}</div>
       <div class="coin-change ${isUp ? 'up' : 'down'}" data-live-change="${sym}">${isUp ? '+' : ''}${pct.toFixed(2)}%
-        ${vs >= 2 ? `<span style="font-size: 0.72rem;margin-left:4px;color:var(--yellow)">⚡ Vol×${vs.toFixed(1)}</span>` : ''}
+        ${vs >= 2 ? `<span style="font-size: 0.72rem;margin-left:4px;color:var(--yellow)">Vol ${vs.toFixed(1)}x</span>` : ''}
       </div>
+      <button type="button" class="tv-wl-pin${isPinned ? ' is-pinned' : ''}" title="${isPinned ? 'Unpin from Favorites' : 'Pin to Favorites'}" aria-label="${isPinned ? 'Unpin' : 'Pin'} ${label}" onclick="togglePinCoin(event, '${sym}')">${isPinned ? '★' : '☆'}</button>
       <div class="sparkline-wrap"><canvas class="sparkline" id="spark-${sym}"></canvas></div>
       <div class="rsi-bar-wrap">
         <span class="rsi-label">RSI</span>
@@ -3121,7 +4971,7 @@ function renderMoverList(containerId, coins, dir) {
     const vs = volSpike(volumes);
     const rsiCls = rsi == null ? 'normal' : rsi < 35 ? 'oversold' : rsi > 65 ? 'overbought' : 'normal';
     const rsiTxt = rsi != null ? rsi.toFixed(0) : '—';
-    const volTxt = vs >= 1.8 ? `⚡x${vs.toFixed(1)}` : '';
+    const volTxt = vs >= 1.8 ? `Vol ${vs.toFixed(1)}x` : '';
 
     return `<div class="mover-row" data-symbol="${rawSymbol}" onclick="selectCoinFromUI('${rawSymbol}')" ondblclick="copyToClipboard('${sym}')" title="Click to open chart · Double-click to copy ${sym}USDT">
       <span class="mover-rank">${i+1}</span>
@@ -3204,7 +5054,7 @@ async function toggleNotifications() {
     showToast('Notifications enabled — 5% moves, BTC threshold, and RSI extremes', 'info');
   } else {
     notifEnabled = false;
-    document.getElementById('notifBtn').textContent = '🔔 Alerts Off';
+    document.getElementById('notifBtn').textContent = 'Alerts off';
     document.getElementById('notifBtn').setAttribute('aria-pressed', 'false');
     document.getElementById('notifBtn').classList.remove('enabled');
   }
@@ -3325,7 +5175,7 @@ function renderCockpitSetups(setups, containerId, isAvoid) {
     }
     let blockLine = '';
     if (blockers.length) {
-      blockLine = `<div class="cs-blockers">⛔ ${escapeHtml(blockers.slice(0,2).join(', '))}</div>`;
+      blockLine = `<div class="cs-blockers">Blocked: ${escapeHtml(blockers.slice(0,2).join(', '))}</div>`;
     }
     return `<div class="cs-card ${cardCls}">
       <div class="cs-top">
@@ -3359,12 +5209,15 @@ function renderFuturesPanel(futuresCtx) {
     const sym = escapeHtml(String(fc.symbol || '').replace('/USDT', ''));
     const fr = fc.funding_rate_pct != null ? Number(fc.funding_rate_pct).toFixed(4) : '—';
     const frCls = fc.funding_label === 'HIGH_POSITIVE' ? 'warn' : fc.funding_label === 'HIGH_NEGATIVE' ? 'positive' : '';
-    const oi = fc.open_interest > 0 ? fmtB(fc.open_interest) : '—';
+    const oiVal = Number(fc.open_interest || 0);
+    const oi = fc.open_interest_usd > 0
+      ? fmtB(fc.open_interest_usd)
+      : (oiVal > 0 ? `${oiVal >= 1e6 ? (oiVal / 1e6).toFixed(2) + 'M' : oiVal >= 1e3 ? (oiVal / 1e3).toFixed(2) + 'K' : oiVal.toFixed(2)} ${sym}` : '—');
     const basis = fc.basis_pct != null ? (Number(fc.basis_pct) >= 0 ? '+' : '') + Number(fc.basis_pct).toFixed(3) + '%' : '—';
     return `<div class="futures-cell">
       <div class="futures-cell-sym">${sym}/USDT</div>
       <div class="futures-cell-row"><span>Funding</span><span class="futures-cell-val ${frCls}">${fr}%</span></div>
-      <div class="futures-cell-row"><span>OI</span><span class="futures-cell-val">${oi}</span></div>
+      <div class="futures-cell-row"><span>${fc.open_interest_usd > 0 ? 'OI (USD)' : 'OI (Units)'}</span><span class="futures-cell-val">${oi}</span></div>
       <div class="futures-cell-row"><span>Basis</span><span class="futures-cell-val">${basis}</span></div>
     </div>`;
   }).join('');
@@ -3559,10 +5412,58 @@ function attachDetailChartHover() {
   if (!wrap || wrap._detailHoverBound) return;
   wrap._detailHoverBound = true;
 
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartPan = 0;
+  let pinchDist = null;
+  let pinchStartBars = 90;
+
+  const _redraw = () => {
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  };
+
+  wrap.addEventListener('wheel', (e) => {
+    if (!detailChartLastKd) return;
+    e.preventDefault();
+    const factor = e.deltaY > 0 ? 1.18 : 0.84;
+    zoomDetailChart(factor);
+  }, { passive: false });
+
+  wrap.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !detailChartLastKd) return;
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartPan = _chartPanOffset;
+    wrap.style.cursor = 'grabbing';
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    wrap.style.cursor = 'grab';
+  });
+
+  wrap.addEventListener('dblclick', () => resetDetailChartZoom());
+
   wrap.addEventListener('mousemove', (e) => {
     const last = _detailChartLayout;
     const cv = document.getElementById('coinDetailCanvas');
     if (!last || !cv || !detailChartLastKd) return;
+    if (dragging) {
+      const dx = e.clientX - dragStartX;
+      const barPx = Math.max(2, last.slotW * (wrap.getBoundingClientRect().width / Math.max(last.W, 1)));
+      const shift = Math.round(dx / barPx);
+      const norm = normalizeKlineKd(detailChartLastKd);
+      const maxPan = norm ? Math.max(0, norm.closes.length - Math.min(_chartVisibleBars, norm.closes.length)) : 0;
+      const nextPan = clamp(dragStartPan + shift, 0, maxPan);
+      if (nextPan !== _chartPanOffset) {
+        _chartPanOffset = nextPan;
+        detailChartHoverIx = null;
+        _redraw();
+      }
+      return;
+    }
     const rect = wrap.getBoundingClientRect();
     const mx = (e.clientX - rect.left) * (last.W / Math.max(rect.width, 1));
     let i = Math.floor((mx - last.L) / last.slotW);
@@ -3572,12 +5473,62 @@ function attachDetailChartHover() {
       drawDetailChart(cv, detailChartLastKd);
     }
   });
+
   wrap.addEventListener('mouseleave', () => {
-    const cv = document.getElementById('coinDetailCanvas');
     if (detailChartHoverIx != null) {
       detailChartHoverIx = null;
-      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+      _redraw();
     }
+  });
+
+  // Mobile 2-finger pinch-to-zoom + 1-finger pan
+  wrap.addEventListener('touchstart', (e) => {
+    if (!detailChartLastKd) return;
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchDist = Math.hypot(dx, dy);
+      pinchStartBars = _chartVisibleBars;
+      dragging = false;
+    } else if (e.touches.length === 1) {
+      dragging = true;
+      dragStartX = e.touches[0].clientX;
+      dragStartPan = _chartPanOffset;
+      pinchDist = null;
+    }
+  }, { passive: true });
+
+  wrap.addEventListener('touchmove', (e) => {
+    if (!detailChartLastKd) return;
+    const last = _detailChartLayout;
+    if (e.touches.length === 2 && pinchDist && pinchDist > 0) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const scale = pinchDist / Math.max(dist, 1);
+      const norm = normalizeKlineKd(detailChartLastKd);
+      const maxBars = norm ? Math.max(20, norm.closes.length) : 220;
+      _chartVisibleBars = clamp(Math.round(pinchStartBars * scale), 20, maxBars);
+      _chartPanOffset = clamp(_chartPanOffset, 0, Math.max(0, maxBars - _chartVisibleBars));
+      _redraw();
+    } else if (e.touches.length === 1 && dragging && last) {
+      const dx = e.touches[0].clientX - dragStartX;
+      const barPx = Math.max(2, last.slotW * (wrap.getBoundingClientRect().width / Math.max(last.W, 1)));
+      const shift = Math.round(dx / barPx);
+      const norm = normalizeKlineKd(detailChartLastKd);
+      const maxPan = norm ? Math.max(0, norm.closes.length - Math.min(_chartVisibleBars, norm.closes.length)) : 0;
+      const nextPan = clamp(dragStartPan + shift, 0, maxPan);
+      if (nextPan !== _chartPanOffset) {
+        _chartPanOffset = nextPan;
+        _redraw();
+      }
+    }
+  }, { passive: false });
+
+  wrap.addEventListener('touchend', () => {
+    dragging = false;
+    pinchDist = null;
   });
 }
 
@@ -4079,7 +6030,7 @@ async function fetchMemeCoins() {
     if (el('memeBuyCount'))  el('memeBuyCount').textContent  = `${data.buy_count  || 0} LONG`;
     if (el('memeSellCount')) el('memeSellCount').textContent = `${data.sell_count || 0} SHORT`;
     if (el('memeHoldCount')) el('memeHoldCount').textContent = `${data.hold_count || 0} HOLD`;
-    if (el('memeHotCount'))  el('memeHotCount').textContent  = `${data.hot_count  || 0} 🔥 HOT`;
+    if (el('memeHotCount'))  el('memeHotCount').textContent  = `${data.hot_count  || 0} HOT`;
 
     renderMemeGrid();
   } catch (e) {
@@ -4126,7 +6077,7 @@ function renderMemeGrid() {
     const hotClass = c.is_hot ? 'hot-glow' : '';
 
     return `
-      <div class="meme-card ${sigLc}-card ${hotClass}" onclick="selectCoinFromUI('${escapeHtml(c.base)}')">
+      <div class="meme-card ${sigLc}-card ${hotClass}" onclick="selectMemeForMtf('${escapeHtml(c.base)}')">
         <div class="meme-card-top">
           <div class="meme-coin-id">
             <span class="meme-emoji">${escapeHtml(c.emoji || '🪙')}</span>
@@ -4157,7 +6108,8 @@ function renderMemeGrid() {
           <span class="meme-news-text" style="margin-left:auto">${volTxt}</span>
         </div>
 
-        <div class="meme-risk-warn">⚠️ High Risk — small position sizes only</div>
+        <div class="meme-risk-warn">High volatility — use small paper sizes</div>
+        <div style="font-size:.66rem;color:var(--accent-brand);margin-top:.28rem;">View OB, Entry, SL &amp; Target →</div>
       </div>`;
   }).join('');
 }
@@ -4211,7 +6163,7 @@ function renderMemeGridFallback(isWarming = false) {
   if (el('memeBuyCount'))  el('memeBuyCount').textContent  = `${buyCnt} LONG`;
   if (el('memeSellCount')) el('memeSellCount').textContent = `${sellCnt} SHORT`;
   if (el('memeHoldCount')) el('memeHoldCount').textContent = `${holdCnt} HOLD${isWarming ? ' (warming ML...)' : ''}`;
-  if (el('memeHotCount'))  el('memeHotCount').textContent  = `${hotCnt} 🔥 HOT`;
+  if (el('memeHotCount'))  el('memeHotCount').textContent  = `${hotCnt} HOT`;
 
   const visibleFallback = fallbackCards.filter((row) => {
     if (_memeFilter === 'ALL') return true;
@@ -4225,7 +6177,7 @@ function renderMemeGridFallback(isWarming = false) {
   }
 
   grid.innerHTML = visibleFallback.map(({ b, price, chg, isUp, rsi, norm, isHot }) => `
-      <div class="meme-card ${norm.cls}-card ${isHot ? 'hot-glow' : ''}" onclick="selectCoinFromUI('${escapeHtml(b)}')">
+      <div class="meme-card ${norm.cls}-card ${isHot ? 'hot-glow' : ''}" onclick="selectMemeForMtf('${escapeHtml(b)}')">
         <div class="meme-card-top">
           <div class="meme-coin-id">
             <span class="meme-emoji">${escapeHtml(EMOJIS[b] || '🪙')}</span>
@@ -4240,12 +6192,846 @@ function renderMemeGridFallback(isWarming = false) {
           <div class="meme-rsi-track"><div class="meme-rsi-fill ${rsi < 35 ? 'oversold' : rsi > 65 ? 'overbought' : 'normal'}" style="width:${Math.min(100, rsi)}%"></div></div>
           <span class="meme-rsi-val">${rsi.toFixed(1)}</span>
         </div>` : ''}
-        <div class="meme-risk-warn">⚠️ High Risk — small position sizes only</div>
+        <div class="meme-risk-warn">High volatility — use small paper sizes</div>
+        <div style="font-size:.66rem;color:var(--accent-brand);margin-top:.28rem;">View OB, Entry, SL &amp; Target →</div>
       </div>`).join('');
+}
+
+// ── Multi-Timeframe 7-Step Setup Evaluator ───────────────
+const _MTF_DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+let _mtfSymbols = [..._MTF_DEFAULT_SYMBOLS];
+let _mtfFocusSymbol = null;
+let _mtfMode = 'spot';
+function _mtfSyncResetBtn() {
+  const btn = document.getElementById('mtfResetBtn');
+  if (!btn) return;
+  const isCustom = _mtfSymbols.length !== _MTF_DEFAULT_SYMBOLS.length || _mtfSymbols.some((s, i) => s !== _MTF_DEFAULT_SYMBOLS[i]);
+  btn.style.display = isCustom ? '' : 'none';
+}
+function resetMtfSymbols() {
+  _mtfSymbols = [..._MTF_DEFAULT_SYMBOLS];
+  _mtfFocusSymbol = null;
+  _mtfSyncResetBtn();
+  loadCryptoMtfSetups(false);
+}
+function loadCoinInMtf(symbol, scroll = true) {
+  const raw = String(symbol || '').toUpperCase().trim().replace(/[^A-Z0-9]/g, '');
+  if (!raw) return;
+  const sym = raw.endsWith('USDT') ? raw : `${raw}USDT`;
+  _mtfSymbols = [sym, ..._mtfSymbols.filter(s => s !== sym)].slice(0, 4);
+  _mtfFocusSymbol = sym;
+  _mtfSyncResetBtn();
+  if (scroll) {
+    document.getElementById('mtfSetupPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  void loadCryptoMtfSetups(false);
+}
+function setTvWatchTab(tab, skipSave) {
+  const map = { coins: 'tvWatchCoins', gainers: 'tvWatchGainers', losers: 'tvWatchLosers' };
+  const target = map[tab] ? tab : 'coins';
+  document.querySelectorAll('.tv-watch-tab').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-watch') === target));
+  Object.entries(map).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('is-active', k === target));
+  if (!skipSave) _saveTvLayout({ activeWatchTab: target });
+}
+
+function setTvDockTab(tab, skipSave) {
+  const map = {
+    lifecycle: 'tvDockLifecycle',
+    mtf: 'tvDockMtf',
+    orderflow: 'tvDockOrderflow',
+    context: 'tvDockContext',
+    ai: 'tvDockAi',
+    radar: 'tvDockRadar',
+  };
+  const target = map[tab] ? tab : 'lifecycle';
+  const ws = document.getElementById('tvWorkspace');
+  if (ws && ws.classList.contains('tv-dock-collapsed')) {
+    ws.classList.remove('tv-dock-collapsed');
+    const tBtn = document.getElementById('tvDockToggle');
+    if (tBtn) { tBtn.textContent = '▾ Hide'; tBtn.setAttribute('aria-expanded', 'true'); }
+  }
+  document.querySelectorAll('.tv-dock-tab').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-dock') === target));
+  Object.entries(map).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('is-active', k === target));
+  if (!skipSave) _saveTvLayout({ activeDockTab: target, dockCollapsed: false });
+  if (target === 'orderflow') {
+    requestAnimationFrame(() => void loadCryptoOrderflow(document.getElementById('ofSymbolSelect')?.value || 'BTCUSDT', false));
+  }
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+}
+
+function toggleTvDock(forceCollapsed) {
+  const ws = document.getElementById('tvWorkspace');
+  const btn = document.getElementById('tvDockToggle');
+  if (!ws) return;
+  const collapsed = typeof forceCollapsed === 'boolean'
+    ? (ws.classList.toggle('tv-dock-collapsed', forceCollapsed), forceCollapsed)
+    : ws.classList.toggle('tv-dock-collapsed');
+  if (btn) {
+    btn.textContent = collapsed ? '▸ Show' : '▾ Hide';
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  _saveTvLayout({ dockCollapsed: collapsed });
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) {
+    requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+  }
+}
+
+function selectMemeForMtf(base) {
+  setTvDockTab('mtf');
+  void selectCoinFromUI(base, false);
+  loadCoinInMtf(base, false);
+}
+function setMtfMode(mode) {
+  _mtfMode = mode === 'perp' ? 'perp' : 'spot';
+  document.getElementById('mtfModeSpot')?.classList.toggle('active', _mtfMode === 'spot');
+  document.getElementById('mtfModePerp')?.classList.toggle('active', _mtfMode === 'perp');
+  loadCryptoMtfSetups(false);
+}
+function _mtfFmt(v, d = 2) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  return Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function _mtfPriceDec(v) {
+  const n = Math.abs(Number(v));
+  if (!Number.isFinite(n) || n === 0) return 2;
+  if (n < 0.001) return 8;
+  if (n < 0.1) return 5;
+  if (n < 10) return 4;
+  return 2;
+}
+function _mtfFmtPrice(v) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  return _mtfFmt(v, _mtfPriceDec(v));
+}
+async function loadCryptoMtfSetups(forceRefresh) {
+  const grid = document.getElementById('mtfSetupGrid');
+  const meta = document.getElementById('mtfMetaLine');
+  if (!grid) return;
+  grid.innerHTML = `<div class="cockpit-empty">Evaluating 1D / 4H / 15m structures + 7-Step Gate for ${escapeHtml(_mtfSymbols.join(', '))}…</div>`;
+  try {
+    const url = `${API}/api/crypto/mtf-setups?symbols=${encodeURIComponent(_mtfSymbols.join(','))}&mode=${encodeURIComponent(_mtfMode)}&force_refresh=${forceRefresh ? 'true' : 'false'}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      grid.innerHTML = `<div class="cockpit-empty">${escapeHtml(data.error || data.detail || `Unavailable (HTTP ${res.status})`)}</div>`;
+      return;
+    }
+    const sum = data.summary || {};
+    if (meta) {
+      const ts = data.updated_at ? new Date(data.updated_at).toLocaleTimeString('en-IN') : '—';
+      meta.textContent = `${String(data.mode || 'spot').toUpperCase()} · ${sum.scanned || 0} scanned · ${sum.approved_paper || 0} APPROVED (PAPER) · ${sum.no_trade || 0} NO_TRADE · ${ts}`;
+    }
+    const rows = Array.isArray(data.setups) ? data.setups : [];
+    rows.forEach((s) => {
+      if (s && s.symbol) _mtfActiveBySymbol[s.symbol] = (s.ltf_15m && s.ltf_15m.active_setup) || null;
+    });
+    if (detailChartLastKd) {
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv) drawDetailChart(cv, detailChartLastKd);
+    }
+    if (!rows.length) {
+      grid.innerHTML = '<div class="cockpit-empty">No MTF setup results returned.</div>';
+      return;
+    }
+    grid.innerHTML = rows.map((s) => {
+      const cl = s.checklist || {};
+      const ok = s.decision === 'APPROVED_PAPER';
+      const isFocus = _mtfFocusSymbol && s.symbol === _mtfFocusSymbol;
+      const htf = s.htf || {};
+      const ltf = s.ltf_15m || {};
+      const dv = s.derivatives || {};
+      const dq = s.data_quality || {};
+      const act = ltf.active_setup;
+      const rs = cl.risk_summary || {};
+      const zoneTxt = act ? `$${_mtfFmtPrice(act.ob_low)}–$${_mtfFmtPrice(act.ob_high)}` : 'NO SETUP';
+      const entrySlTxt = act ? `$${_mtfFmtPrice(act.z_level)} / SL $${_mtfFmtPrice(act.invalidation)}` : '— (NO SETUP)';
+      const exitRrTxt = act ? `$${_mtfFmtPrice(act.primary_target)} (${Number(act.risk_reward).toFixed(2)}x)` : 'WAIT / NO_TRADE';
+      const trigTxt = ltf.last_structure_event ? `${ltf.last_structure_event.type} · ${ltf.last_structure_event.direction}` : 'NONE';
+      const fundTxt = dv.funding_rate_pct != null ? `${Number(dv.funding_rate_pct) >= 0 ? '+' : ''}${Number(dv.funding_rate_pct).toFixed(4)}% (${dv.funding_signal})` : 'UNAVAILABLE';
+      const oiTxt = dv.oi_mode === 'LIVE_OI' && dv.open_interest_usd != null ? `$${(Number(dv.open_interest_usd) / 1e9).toFixed(2)}B (LIVE_OI)` : (dv.oi_mode || 'PRICE_VOLUME_ONLY');
+      const blockers = (cl.blocking_reasons || []).slice(0, 3);
+      const warns = (cl.warnings || []).slice(0, 2);
+      const notes = blockers.length ? blockers : warns;
+      return `
+        <article class="mtf-card ${ok ? 'approved' : 'blocked'}${isFocus ? ' selected' : ''}">
+          <div class="mtf-card-top">
+            <span class="mtf-sym">${escapeHtml(s.symbol)} <small class="mtf-num" style="color:var(--text-2,#94a3b8);font-weight:500;">${s.ltp != null ? '$' + _mtfFmtPrice(s.ltp) : '—'}</small></span>
+            <span class="mtf-pill ${ok ? 'ok' : 'no'}">${ok ? 'APPROVED (PAPER)' : 'NO_TRADE'} · ${Number(cl.score_pct || 0).toFixed(1)}%</span>
+          </div>
+          <div class="mtf-kv">
+            <div>Entry (Z) / SL<strong>${escapeHtml(entrySlTxt)}</strong></div>
+            <div>Target (Exit) / R:R<strong>${escapeHtml(exitRrTxt)}</strong></div>
+            <div>1D / 4H HTF<strong>${escapeHtml(htf.htf_trend || 'UNKNOWN')} (${escapeHtml((htf['1d'] || {}).bias || '?')}/${escapeHtml((htf['4h'] || {}).bias || '?')})</strong></div>
+            <div>15m Structure<strong>${escapeHtml(trigTxt)} · Vol ${ltf.volume_ratio != null ? ltf.volume_ratio + 'x' : '—'}</strong></div>
+            <div>OB Zone<strong>${escapeHtml(zoneTxt)}</strong></div>
+            <div>Data Quality<strong>${dq.quality_pct != null ? dq.quality_pct + '%' : '—'} (${escapeHtml(dq.freshness_status || 'UNKNOWN')})</strong></div>
+            <div>Funding<strong>${escapeHtml(fundTxt)}</strong></div>
+            <div>Open Interest<strong>${escapeHtml(oiTxt)}</strong></div>
+          </div>
+          ${rs.simulated_entry_fill ? `<div style="font-size:.69rem;color:var(--text-2,#94a3b8);" class="mtf-num">Est. Fill: $${_mtfFmtPrice(rs.simulated_entry_fill.fill_price)} · Basis: ${dv.basis_pct != null ? Number(dv.basis_pct).toFixed(4) + '%' : '—'}${rs.suggested_qty_fractional != null ? ` · Size: ${rs.suggested_qty_fractional} units` : ''}</div>` : ''}
+          ${notes.length ? `<details style="margin-top:.4rem;"><summary style="cursor:pointer;font-size:.69rem;color:var(--text-2,#94a3b8);">${blockers.length ? blockers.length + ' blocking gate(s)' : warns.length + ' warning(s)'}</summary><ul class="mtf-reasons">${notes.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>` : ''}
+        </article>`;
+    }).join('');
+  } catch (err) {
+    grid.innerHTML = `<div class="cockpit-empty">MTF evaluator error: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// ── #3 Binance Spot vs Perp Orderflow / CVD ──────────────
+function _drawCvdCanvas(spotSeries, perpSeries) {
+  const canvas = document.getElementById('ofCvdCanvas');
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(220, Math.floor(rect.width || 400));
+  const h = Math.max(130, Math.floor(rect.height || 150));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const sPts = (Array.isArray(spotSeries) ? spotSeries : []).map(x => Number(x.cvd_usd || 0));
+  const pPts = (Array.isArray(perpSeries) ? perpSeries : []).map(x => Number(x.cvd_usd || 0));
+  const all = [...sPts, ...pPts, 0];
+  if (all.length <= 1) {
+    ctx.fillStyle = '#94a3b8'; ctx.font = '11px Inter, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Orderflow CVD unavailable.', w / 2, h / 2);
+    return;
+  }
+  const minV = Math.min(...all);
+  const maxV = Math.max(...all);
+  const span = Math.max(1, maxV - minV);
+  const padX = 8, padY = 12;
+  const yOf = (v) => padY + ((maxV - v) / span) * (h - padY * 2);
+
+  // Zero axis
+  ctx.strokeStyle = 'rgba(148,163,184,0.25)'; ctx.setLineDash([3, 3]); ctx.beginPath();
+  ctx.moveTo(padX, yOf(0)); ctx.lineTo(w - padX, yOf(0)); ctx.stroke(); ctx.setLineDash([]);
+
+  const drawLine = (pts, color) => {
+    if (!pts.length) return;
+    ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.beginPath();
+    pts.forEach((v, i) => {
+      const x = padX + (pts.length > 1 ? (i / (pts.length - 1)) * (w - padX * 2) : (w - padX * 2) / 2);
+      const y = yOf(v);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  };
+  drawLine(sPts, '#2962FF');
+  drawLine(pPts, '#F59E0B');
+}
+
+async function loadCryptoOrderflow(symbol, forceRefresh) {
+  const badge = document.getElementById('ofDivergenceBadge');
+  const meta = document.getElementById('ofMetaLine');
+  const sumEl = document.getElementById('ofDeltaSummary');
+  const tapeBody = document.getElementById('ofTapeBody');
+  try {
+    const res = await fetch(`${API}/api/crypto/orderflow/${encodeURIComponent(symbol || 'BTCUSDT')}?force_refresh=${forceRefresh ? 'true' : 'false'}`, { cache: 'no-store' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.status === 'unavailable') {
+      if (badge) { badge.textContent = 'UNAVAILABLE'; badge.className = 'mtf-pill warn'; }
+      if (tapeBody) tapeBody.innerHTML = `<tr><td colspan="4" style="padding:8px;text-align:center;color:var(--text-2,#94a3b8);">${escapeHtml(d.reason || d.error || `HTTP ${res.status}`)}</td></tr>`;
+      _drawCvdCanvas([], []);
+      return;
+    }
+    const div = String(d.divergence || 'NEUTRAL');
+    if (badge) {
+      badge.textContent = div;
+      badge.className = `mtf-pill ${div.includes('BUY') ? 'ok' : (div.includes('SELL') ? 'no' : 'warn')}`;
+    }
+    const sD = d.spot ? Number(d.spot.net_delta_usd || 0) : null;
+    const pD = d.perp ? Number(d.perp.net_delta_usd || 0) : null;
+    if (sumEl) sumEl.textContent = `Spot ${sD != null ? (sD >= 0 ? '+' : '') + '$' + (sD / 1e3).toFixed(1) + 'K' : '—'} · Perp ${pD != null ? (pD >= 0 ? '+' : '') + '$' + (pD / 1e3).toFixed(1) + 'K' : '—'}`;
+    if (meta) meta.textContent = `${d.symbol} · Spot ${d.spot_status} · Perp ${d.perp_status} · ${new Date(d.updated_at).toLocaleTimeString('en-IN')}`;
+    _drawCvdCanvas(d.spot && d.spot.cvd_series, d.perp && d.perp.cvd_series);
+    if (tapeBody) {
+      const prints = (d.spot && Array.isArray(d.spot.tape)) ? d.spot.tape : ((d.perp && d.perp.tape) || []);
+      tapeBody.innerHTML = prints.length ? prints.map(t => {
+        const isBuy = t.side === 'BUY';
+        const ts = new Date(t.ts_ms).toLocaleTimeString('en-IN', { hour12: false });
+        return `<tr><td style="padding:2px 4px;">$${_mtfFmt(t.price)}</td><td style="padding:2px 4px;text-align:right;">$${_mtfFmt(t.usd_val, 0)}</td><td style="padding:2px 4px;text-align:right;color:${isBuy ? 'var(--bull,#10b981)' : 'var(--bear,#f43f5e)'};font-weight:700;">${escapeHtml(t.side)}</td><td style="padding:2px 4px;text-align:right;color:var(--text-2,#94a3b8);">${ts}</td></tr>`;
+      }).join('') : '<tr><td colspan="4" style="padding:8px;text-align:center;">No trades returned.</td></tr>';
+    }
+  } catch (err) {
+    if (badge) { badge.textContent = 'ERROR'; badge.className = 'mtf-pill warn'; }
+  }
+}
+
+// ── TradingView-Style Signal Card & TP1/TP2 Paper Alert Lifecycle ──
+const _mtfActiveBySymbol = {};
+const _activeTrailingSlBySymbol = {};
+const _chartOverlays = { ema: true, tl: true, rr: true, sr: true, ob: true, vwap: false };
+let _lastTradeBox = null;
+let _lastTrendline = null;
+let _lastCardText = '';
+let _lastCardSig = '';
+let _lastTrackedAlertId = null;
+let _activeAlertCount = 0;
+
+function setDetailChartTf(tf, skipSave) {
+  signalTimeframe = String(tf || '1h').toLowerCase();
+  const primary = ['5m', '15m', '1h', '4h', '1d'];
+  document.querySelectorAll('[data-chart-tf]').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-chart-tf') === signalTimeframe);
+  });
+  document.querySelectorAll('.cx-tf-opt[data-tf]').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-tf') === signalTimeframe);
+  });
+  const moreBtn = document.getElementById('cxTfMoreBtn');
+  if (moreBtn) {
+    const isExtra = !primary.includes(signalTimeframe);
+    moreBtn.textContent = isExtra ? `${signalTimeframe.toUpperCase()} ▾` : 'More ▾';
+    moreBtn.classList.toggle('active', isExtra);
+  }
+  if (!skipSave) _saveTvLayout({ chartTf: signalTimeframe });
+  void renderSelectedCoinChart();
+}
+
+function toggleTfMoreMenu(ev, force) {
+  if (ev) ev.stopPropagation();
+  document.getElementById('cxIndMenu')?.classList.remove('is-open');
+  document.getElementById('cxIndMenuBtn')?.setAttribute('aria-expanded', 'false');
+  const menu = document.getElementById('cxTfMenu');
+  const btn = document.getElementById('cxTfMoreBtn');
+  if (!menu) return;
+  const open = typeof force === 'boolean'
+    ? (menu.classList.toggle('is-open', force), force)
+    : menu.classList.toggle('is-open');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+const TV_LAYOUT_KEY = 'tradeai_crypto_layout_v1';
+
+function _saveTvLayout(patch) {
+  try {
+    const cur = JSON.parse(localStorage.getItem(TV_LAYOUT_KEY) || '{}');
+    localStorage.setItem(TV_LAYOUT_KEY, JSON.stringify({ ...cur, ...patch }));
+  } catch (_) {}
+}
+function _loadTvLayout() {
+  try { return JSON.parse(localStorage.getItem(TV_LAYOUT_KEY) || '{}'); } catch (_) { return {}; }
+}
+function _redrawChartSoon() {
+  setTimeout(() => {
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  }, 30);
+}
+
+let _expandRestore = null;
+function toggleChartExpand() {
+  const ws = document.getElementById('tvWorkspace');
+  const btn = document.getElementById('btnChartExpand');
+  if (!ws) return;
+  if (_expandRestore) {
+    ws.classList.toggle('tv-left-collapsed', _expandRestore.left);
+    ws.classList.toggle('tv-right-collapsed', _expandRestore.right);
+    ws.classList.toggle('tv-dock-collapsed', _expandRestore.dock);
+    document.getElementById('tvLeftToggleBtn')?.classList.toggle('is-active', !_expandRestore.left);
+    document.getElementById('tvRightToggleBtn')?.classList.toggle('is-active', !_expandRestore.right);
+    const tBtn = document.getElementById('tvDockToggle');
+    if (tBtn) tBtn.textContent = _expandRestore.dock ? '▸ Show' : '▾ Hide';
+    _expandRestore = null;
+    if (btn) { btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false'); }
+  } else {
+    _expandRestore = {
+      left: ws.classList.contains('tv-left-collapsed'),
+      right: ws.classList.contains('tv-right-collapsed'),
+      dock: ws.classList.contains('tv-dock-collapsed'),
+    };
+    ws.classList.add('tv-left-collapsed', 'tv-right-collapsed', 'tv-dock-collapsed');
+    document.getElementById('tvLeftToggleBtn')?.classList.remove('is-active');
+    document.getElementById('tvRightToggleBtn')?.classList.remove('is-active');
+    const tBtn = document.getElementById('tvDockToggle');
+    if (tBtn) tBtn.textContent = '▸ Show';
+    if (btn) { btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true'); }
+  }
+  _redrawChartSoon();
+}
+
+function toggleTvLeftRail() {
+  const ws = document.getElementById('tvWorkspace');
+  if (!ws) return;
+  const collapsed = ws.classList.toggle('tv-left-collapsed');
+  const btn = document.getElementById('tvLeftToggleBtn');
+  if (btn) { btn.classList.toggle('is-active', !collapsed); btn.setAttribute('aria-pressed', !collapsed ? 'true' : 'false'); }
+  _saveTvLayout({ leftCollapsed: collapsed });
+  _redrawChartSoon();
+}
+
+function toggleTvRightRail() {
+  const ws = document.getElementById('tvWorkspace');
+  if (!ws) return;
+  const collapsed = ws.classList.toggle('tv-right-collapsed');
+  const btn = document.getElementById('tvRightToggleBtn');
+  if (btn) { btn.classList.toggle('is-active', !collapsed); btn.setAttribute('aria-pressed', !collapsed ? 'true' : 'false'); }
+  _saveTvLayout({ rightCollapsed: collapsed });
+  _redrawChartSoon();
+}
+
+function toggleSignalTicket() {
+  const wrap = document.getElementById('tvSignalGrid');
+  const btn = document.getElementById('tvTicketToggleBtn');
+  if (!wrap) return;
+  const collapsed = wrap.classList.toggle('is-collapsed');
+  if (btn) {
+    btn.textContent = collapsed ? '▸ Show' : '▾ Hide';
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  _saveTvLayout({ ticketCollapsed: collapsed });
+}
+
+function _syncIndMenuBadge() {
+  const btn = document.getElementById('cxIndMenuBtn');
+  if (!btn) return;
+  const count = Object.values(_chartOverlays).filter(Boolean).length;
+  btn.textContent = `Indicators (${count}) ▾`;
+}
+
+function resetChartOverlays() {
+  const defaults = { ema: true, tl: true, rr: true, sr: true, ob: true, vwap: false };
+  const map = { ema: 'ovBtnEma', tl: 'ovBtnTl', rr: 'ovBtnRr', sr: 'ovBtnSr', ob: 'ovBtnOb', vwap: 'ovBtnVwap' };
+  Object.keys(defaults).forEach((k) => {
+    _chartOverlays[k] = defaults[k];
+    document.getElementById(map[k])?.classList.toggle('active', defaults[k]);
+    const chk = document.querySelector(`[data-ov-chk="${k}"]`);
+    if (chk) chk.checked = defaults[k];
+  });
+  _syncIndMenuBadge();
+  _saveTvLayout({ overlays: _chartOverlays });
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+}
+
+function toggleIndicatorMenu(ev) {
+  if (ev) ev.stopPropagation();
+  document.getElementById('cxTfMenu')?.classList.remove('is-open');
+  document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
+  const menu = document.getElementById('cxIndMenu');
+  const btn = document.getElementById('cxIndMenuBtn');
+  if (!menu) return;
+  const open = menu.classList.toggle('is-open');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+document.addEventListener('click', (e) => {
+  const wrap = e.target && e.target.closest && e.target.closest('.cx-ind-wrap');
+  if (!wrap) {
+    document.getElementById('cxIndMenu')?.classList.remove('is-open');
+    document.getElementById('cxIndMenuBtn')?.setAttribute('aria-expanded', 'false');
+    document.getElementById('cxTfMenu')?.classList.remove('is-open');
+    document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
+  }
+});
+
+(function initTvWorkspaceChrome() {
+  applyWatchlistPrefsToDom();
+  const ws = document.getElementById('tvWorkspace');
+  const prefs = _loadTvLayout();
+  const getMaxDockH = () => {
+    const wsH = ws ? ws.getBoundingClientRect().height : 0;
+    const baseH = wsH > 200 ? wsH : window.innerHeight;
+    return Math.min(540, Math.max(120, Math.floor(baseH * 0.62)));
+  };
+  const clampDockH = (v) => Math.max(120, Math.min(getMaxDockH(), Math.round(v)));
+  if (prefs.overlays && typeof prefs.overlays === 'object') {
+    Object.keys(_chartOverlays).forEach((k) => {
+      if (typeof prefs.overlays[k] === 'boolean') _chartOverlays[k] = prefs.overlays[k];
+    });
+    const map = { ema: 'ovBtnEma', tl: 'ovBtnTl', rr: 'ovBtnRr', sr: 'ovBtnSr', ob: 'ovBtnOb', vwap: 'ovBtnVwap' };
+    Object.entries(map).forEach(([k, id]) => {
+      document.getElementById(id)?.classList.toggle('active', Boolean(_chartOverlays[k]));
+      const chk = document.querySelector(`[data-ov-chk="${k}"]`);
+      if (chk) chk.checked = Boolean(_chartOverlays[k]);
+    });
+  }
+  if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
+  if (prefs.chartTf && typeof prefs.chartTf === 'string') {
+    setDetailChartTf(prefs.chartTf, true);
+  }
+  if (prefs.activeWatchTab) setTvWatchTab(prefs.activeWatchTab, true);
+  if (prefs.activeDockTab) setTvDockTab(prefs.activeDockTab, true);
+  if (ws) {
+    if (prefs.leftCollapsed) {
+      ws.classList.add('tv-left-collapsed');
+      const lb = document.getElementById('tvLeftToggleBtn');
+      if (lb) { lb.classList.remove('is-active'); lb.setAttribute('aria-pressed', 'false'); }
+    }
+    if (prefs.rightCollapsed || localStorage.getItem('tv_right_collapsed') === '1') {
+      ws.classList.add('tv-right-collapsed');
+      const rb = document.getElementById('tvRightToggleBtn');
+      if (rb) { rb.classList.remove('is-active'); rb.setAttribute('aria-pressed', 'false'); }
+    }
+    if (prefs.dockCollapsed) {
+      ws.classList.add('tv-dock-collapsed');
+      const db = document.getElementById('tvDockToggle');
+      if (db) { db.textContent = '▸ Show'; db.setAttribute('aria-expanded', 'false'); }
+    }
+    if (prefs.ticketCollapsed) {
+      document.getElementById('tvSignalGrid')?.classList.add('is-collapsed');
+      const tb = document.getElementById('tvTicketToggleBtn');
+      if (tb) { tb.textContent = '▸ Show'; tb.setAttribute('aria-expanded', 'false'); }
+    }
+    const savedH = Number(prefs.dockH || localStorage.getItem('tv_dock_h'));
+    if (Number.isFinite(savedH) && savedH >= 120) {
+      ws.style.setProperty('--tv-dock-h', clampDockH(savedH) + 'px');
+    }
+    const savedW = Number(prefs.rightW);
+    if (Number.isFinite(savedW) && savedW >= 220 && savedW <= 440) {
+      ws.style.setProperty('--tv-right-w', savedW + 'px');
+    }
+    if (typeof _syncChartExpandBtn === 'function') _syncChartExpandBtn();
+  }
+  const hSp = document.getElementById('tvDockSplitter');
+  if (ws && hSp) {
+    let dragging = false, startY = 0, startH = 236;
+    hSp.addEventListener('pointerdown', (e) => {
+      dragging = true; startY = e.clientY;
+      const dock = document.getElementById('tvBottomDock');
+      startH = dock ? dock.getBoundingClientRect().height : 236;
+      hSp.classList.add('is-dragging');
+      hSp.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    hSp.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const nextH = clampDockH(startH - (e.clientY - startY));
+      ws.style.setProperty('--tv-dock-h', nextH + 'px');
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+    });
+    const endH = () => {
+      if (!dragging) return;
+      dragging = false; hSp.classList.remove('is-dragging');
+      const dock = document.getElementById('tvBottomDock');
+      if (dock) _saveTvLayout({ dockH: Math.round(dock.getBoundingClientRect().height) });
+    };
+    hSp.addEventListener('pointerup', endH);
+    hSp.addEventListener('pointercancel', endH);
+    hSp.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const dock = document.getElementById('tvBottomDock');
+      const curH = dock ? dock.getBoundingClientRect().height : 236;
+      const step = e.shiftKey ? 48 : 24;
+      const nextH = clampDockH(curH + (e.key === 'ArrowUp' ? step : -step));
+      ws.style.setProperty('--tv-dock-h', nextH + 'px');
+      _saveTvLayout({ dockH: nextH });
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+    });
+  }
+  const vSp = document.getElementById('tvRightSplitter');
+  if (ws && vSp) {
+    let dragging = false, startX = 0, startW = 296;
+    vSp.addEventListener('pointerdown', (e) => {
+      dragging = true; startX = e.clientX;
+      const rail = document.getElementById('tvRightRail');
+      startW = rail ? rail.getBoundingClientRect().width : 296;
+      vSp.classList.add('is-dragging');
+      vSp.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    vSp.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const nextW = Math.max(220, Math.min(440, Math.round(startW - (e.clientX - startX))));
+      ws.style.setProperty('--tv-right-w', nextW + 'px');
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+    });
+    const endV = () => {
+      if (!dragging) return;
+      dragging = false; vSp.classList.remove('is-dragging');
+      const rail = document.getElementById('tvRightRail');
+      if (rail) _saveTvLayout({ rightW: Math.round(rail.getBoundingClientRect().width) });
+    };
+    vSp.addEventListener('pointerup', endV);
+    vSp.addEventListener('pointercancel', endV);
+    vSp.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const rail = document.getElementById('tvRightRail');
+      const curW = rail ? rail.getBoundingClientRect().width : 296;
+      const step = e.shiftKey ? 48 : 24;
+      const nextW = Math.max(220, Math.min(440, Math.round(curW + (e.key === 'ArrowLeft' ? step : -step))));
+      ws.style.setProperty('--tv-right-w', nextW + 'px');
+      _saveTvLayout({ rightW: nextW });
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+    });
+  }
+  window.addEventListener('resize', () => {
+    if (!ws || ws.classList.contains('tv-dock-collapsed')) return;
+    const dock = document.getElementById('tvBottomDock');
+    if (!dock) return;
+    const curH = dock.getBoundingClientRect().height;
+    const maxH = getMaxDockH();
+    if (curH > maxH) ws.style.setProperty('--tv-dock-h', maxH + 'px');
+  });
+})();
+
+function toggleChartOverlay(key) {
+  if (!(key in _chartOverlays)) return;
+  _chartOverlays[key] = !_chartOverlays[key];
+  const map = { ema: 'ovBtnEma', tl: 'ovBtnTl', rr: 'ovBtnRr', sr: 'ovBtnSr', ob: 'ovBtnOb', vwap: 'ovBtnVwap' };
+  document.getElementById(map[key])?.classList.toggle('active', _chartOverlays[key]);
+  const chk = document.querySelector(`[data-ov-chk="${key}"]`);
+  if (chk) chk.checked = _chartOverlays[key];
+  if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
+  _saveTvLayout({ overlays: _chartOverlays });
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+}
+
+function downloadChartSnapshot() {
+  const cv = document.getElementById('coinDetailCanvas');
+  if (!cv) return;
+  try {
+    const a = document.createElement('a');
+    a.href = cv.toDataURL('image/png');
+    a.download = `${selectedCoinSymbol || 'BTCUSDT'}_${signalTimeframe}_setup.png`;
+    a.click();
+    if (typeof showToast === 'function') showToast(`Saved ${a.download}`, 'success');
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Snapshot failed: ${err.message}`, 'error');
+  }
+}
+
+function renderTvSignalCard(sym, tf, box, tl) {
+  const el = document.getElementById('tvSignalCard');
+  if (!el) return;
+  const sig = `${sym}|${tf}|${box ? `${box.source}:${box.direction}:${box.entry}:${box.sl}:${box.tp1}` : 'NONE'}|${tl ? tl.kind : ''}`;
+  if (sig === _lastCardSig) return;
+  _lastCardSig = sig;
+  const bo = window.TradeAIBreakout;
+  if (!bo || !box) {
+    _lastCardText = '';
+    const tlNote = tl ? `Watching ${tl.kind === 'DESCENDING_RESISTANCE' ? 'descending resistance' : 'ascending support'} trendline (not broken yet).` : 'No confirmed breakout or active OB setup on this timeframe.';
+    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.3rem;"><strong>${escapeHtml(sym)} · ${escapeHtml(tf.toUpperCase())}</strong><span class="mtf-pill no">NO_TRADE</span></div><div style="color:var(--text-2,#94a3b8);font-size:.73rem;line-height:1.45;">${escapeHtml(tlNote)}</div>`;
+    return;
+  }
+  const isLong = box.direction === 'LONG';
+  const dot = '';
+  const srcLabel = box.source === 'OB_SETUP' ? 'OB + 15m SMC' : `TRENDLINE BREAK (${tf.toUpperCase()})`;
+  _lastCardText = `${isLong ? 'LONG' : 'SHORT'} · ${sym} (PAPER)\n\nEntry: ${bo.fmtPrice(box.entry)}\nTP1: ${bo.fmtPrice(box.tp1)} (1:${box.rr1})\nTP2: ${bo.fmtPrice(box.tp2)} (1:${box.rr2})\nSL: ${bo.fmtPrice(box.sl)}\nSource: ${srcLabel}\nTradeAI PRO · Paper evaluation only`;
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.45rem;">
+      <strong style="font-size:.88rem;">${escapeHtml(sym)} ${box.direction}</strong>
+      <span class="mtf-pill ${isLong ? 'ok' : 'no'}">PAPER · ${escapeHtml(srcLabel)}</span>
+    </div>
+    <div class="mtf-num" style="display:grid;gap:.2rem;font-size:.8rem;margin-bottom:.55rem;">
+      <div>Entry: <strong>${bo.fmtPrice(box.entry)}</strong></div>
+      <div style="color:var(--bull,#10b981);">TP1: <strong>${bo.fmtPrice(box.tp1)}</strong> <span style="font-size:.69rem;color:var(--text-2,#94a3b8);">(1:${box.rr1})</span></div>
+      <div style="color:var(--bull,#10b981);">TP2: <strong>${bo.fmtPrice(box.tp2)}</strong> <span style="font-size:.69rem;color:var(--text-2,#94a3b8);">(1:${box.rr2})</span></div>
+      <div style="color:var(--bear,#f43f5e);">SL: <strong>${bo.fmtPrice(box.sl)}</strong></div>
+    </div>
+    <div class="tv-sig-actions">
+      <button type="button" class="mtf-btn" onclick="copyTvSignalCard()">Copy card</button>
+      <button type="button" class="mtf-btn" onclick="downloadChartSnapshot()">Snapshot</button>
+      <button type="button" class="mtf-btn active" onclick="trackCurrentSignalCard()">Track setup</button>
+      <button type="button" class="mtf-btn" onclick="sendLatestAlertTelegram()">Telegram</button>
+    </div>`;
+}
+
+async function copyTvSignalCard() {
+  if (!_lastCardText) return;
+  try {
+    await navigator.clipboard.writeText(_lastCardText);
+    if (typeof showToast === 'function') showToast('Signal card copied!', 'success');
+  } catch (_) {
+    if (typeof showToast === 'function') showToast('Copy unavailable in browser context.', 'info');
+  }
+}
+
+async function trackCurrentSignalCard() {
+  if (!_lastTradeBox) return;
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: selectedCoinSymbol,
+        market: 'CRYPTO',
+        direction: _lastTradeBox.direction,
+        timeframe: signalTimeframe,
+        entry: _lastTradeBox.entry,
+        sl: _lastTradeBox.sl,
+        tp1: _lastTradeBox.tp1,
+        tp2: _lastTradeBox.tp2,
+        atr: _lastTradeBox.atr || 0,
+        trigger_immediately: true,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    _lastTrackedAlertId = data.alert && data.alert.id;
+    if (typeof showToast === 'function') showToast(`Tracking ${selectedCoinSymbol} ${_lastTradeBox.direction} (paper)`, 'success');
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Track failed: ${err.message}`, 'error');
+  }
+}
+
+async function checkPaperAlertUi(alertId) {
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/check`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Check failed: ${err.message}`, 'error');
+  }
+}
+
+async function sendAlertTelegramUi(alertId) {
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/send-telegram`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (data.sent) {
+      if (typeof showToast === 'function') showToast('Sent to Telegram!', 'success');
+    } else if (data.reason === 'not_configured' || data.reason === 'disabled') {
+      if (typeof showToast === 'function') showToast('Set TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID & TELEGRAM_ALERTS_ENABLED=true in .env', 'info');
+    } else {
+      if (typeof showToast === 'function') showToast(`Telegram: ${data.reason || data.detail || 'failed'}`, 'error');
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Telegram error: ${err.message}`, 'error');
+  }
+}
+
+function sendLatestAlertTelegram() {
+  if (!_lastTrackedAlertId) {
+    if (typeof showToast === 'function') showToast('Click "Track Paper Setup" first to send.', 'info');
+    return;
+  }
+  void sendAlertTelegramUi(_lastTrackedAlertId);
+}
+
+async function deletePaperAlertUi(alertId) {
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Delete failed: ${err.message}`, 'error');
+  }
+}
+
+async function clearClosedAlertsUi() {
+  try {
+    const res = await fetch(`${API}/api/paper-alerts`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (typeof showToast === 'function') showToast(`Cleared ${data.removed_count || 0} closed alert(s)`, 'info');
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Clear failed: ${err.message}`, 'error');
+  }
+}
+
+async function submitCustomPaperAlert(ev) {
+  ev.preventDefault();
+  const num = (id) => { const v = document.getElementById(id)?.value; return v ? Number(v) : null; };
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: (document.getElementById('caSym').value || '').trim().toUpperCase(),
+        market: 'CRYPTO',
+        direction: document.getElementById('caDir').value,
+        timeframe: signalTimeframe,
+        entry: num('caEntry'),
+        sl: num('caSl'),
+        tp1: num('caTp1'),
+        tp2: num('caTp2'),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    ev.target.reset();
+    if (typeof showToast === 'function') showToast(`Custom alert added: ${data.alert.symbol}`, 'success');
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Invalid setup: ${err.message}`, 'error');
+  }
+}
+
+async function loadPaperAlerts(checkActive = false) {
+  const box = document.getElementById('paperAlertTimeline');
+  const statsEl = document.getElementById('paperAlertStats');
+  if (!box) return;
+  try {
+    const res = await fetch(`${API}/api/paper-alerts?limit=20`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    let alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    let stObj = data.stats || {};
+    if (checkActive && alerts.length) {
+      const actives = alerts.filter(a => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(a.status)).slice(0, 5);
+      await Promise.all(actives.map(a => fetch(`${API}/api/paper-alerts/${encodeURIComponent(a.id)}/check`, { method: 'POST' }).catch(() => null)));
+      const r2 = await fetch(`${API}/api/paper-alerts?limit=20`, { cache: 'no-store' });
+      const d2 = await r2.json().catch(() => ({}));
+      if (r2.ok && Array.isArray(d2.alerts)) { alerts = d2.alerts; stObj = d2.stats || stObj; }
+    }
+    _activeAlertCount = Number(stObj.active || 0);
+    Object.keys(_activeTrailingSlBySymbol).forEach((k) => delete _activeTrailingSlBySymbol[k]);
+    for (const a of alerts) {
+      if ((a.status === 'ACTIVE' || a.status === 'TP1_HIT') && !_activeTrailingSlBySymbol[a.symbol]) {
+        _activeTrailingSlBySymbol[a.symbol] = Number(a.current_sl);
+      }
+    }
+    if (statsEl) {
+      const net = Number(stObj.net_points_booked || 0);
+      const netCol = net > 0 ? 'var(--bull,#10b981)' : (net < 0 ? 'var(--bear,#f43f5e)' : 'var(--text-2,#94a3b8)');
+      statsEl.innerHTML = `Active: <b>${stObj.active || 0}</b> · TP1: <b>${stObj.tp1_open || 0}</b> · TP2: <b style="color:var(--bull,#10b981)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear,#f43f5e)">${stObj.sl_hit || 0}</b> · BE: <b>${stObj.be_exit || 0}</b> · Net: <b style="color:${netCol}">${net >= 0 ? '+' : ''}${net.toFixed(2)} pts</b>`;
+    }
+    if (!alerts.length) {
+      box.innerHTML = 'No tracked paper setups yet — click "Track Paper Setup" on a valid signal card.';
+      return;
+    }
+    if (!_lastTrackedAlertId && alerts[0]) _lastTrackedAlertId = alerts[0].id;
+    box.innerHTML = alerts.map((a) => {
+      const st = String(a.status || '');
+      const pillCls = (st === 'TP1_HIT' || st === 'TP2_HIT') ? 'ok' : (st === 'SL_HIT' ? 'no' : 'warn');
+      const lastEv = (a.events && a.events.length) ? a.events[a.events.length - 1] : null;
+      const ts = lastEv && lastEv.timestamp ? new Date(lastEv.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+      return `<div style="border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.14));padding:.4rem 0;display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
+        <div style="min-width:0;">
+          <span class="mtf-pill ${pillCls}" style="font-size:.6rem;">${escapeHtml(st)}</span>
+          <strong style="margin-left:.3rem;color:var(--text-1,#f1f5f9);">${escapeHtml(a.symbol)} ${escapeHtml(a.direction)}</strong>
+          <span style="margin-left:.3rem;font-size:.65rem;">${escapeHtml(ts)}</span>
+          <div style="margin-top:.18rem;font-size:.69rem;">${escapeHtml(lastEv ? lastEv.message : '')}</div>
+        </div>
+        <div style="display:flex;gap:.25rem;flex-shrink:0;">
+          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Check bar" onclick="checkPaperAlertUi('${escapeHtml(a.id)}')">↻</button>
+          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Send Telegram" onclick="sendAlertTelegramUi('${escapeHtml(a.id)}')">✈</button>
+          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Remove" onclick="deletePaperAlertUi('${escapeHtml(a.id)}')">×</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (_) {}
 }
 
 // ── Filter Tab Wiring ────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
+  loadCryptoMtfSetups(false);
+  loadCryptoOrderflow('BTCUSDT', false);
+  loadPaperAlerts(false);
+  setInterval(() => {
+    if (document.hidden || !detailChartLastKd) return;
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv) drawDetailChart(cv, detailChartLastKd);
+  }, 1000);
+  setInterval(() => {
+    if (document.hidden || _activeAlertCount <= 0) return;
+    void loadPaperAlerts(true);
+  }, 30000);
   document.getElementById('memeFilters')?.addEventListener('click', e => {
     const btn = e.target.closest('.meme-filter-btn');
     if (!btn) return;

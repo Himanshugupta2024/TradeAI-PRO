@@ -1,0 +1,361 @@
+"""
+Manual Trading Journal Service (Multi-Day Holding + Setup/Habit Tags + Heatmap).
+
+Distinct from `agents/analytics/trade_journal.py` (which tracks automated signal
+outcomes). Stores discretionary and imported paper trades in SQLAlchemy
+`JournalEntry` with a durable `runtime_state` mirror for Render Free ephemeral
+SQLite disks.
+"""
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional
+
+from db.connection import SessionLocal
+from db.models import JournalEntry
+
+logger = logging.getLogger(__name__)
+_BACKUP_STATE_KEY = "journal_entries_backup:v1"
+
+
+def compute_pnl_inr(direction: str, quantity: float, entry_price: float, exit_price: float) -> float:
+    """Compute realized P&L in INR using Decimal precision."""
+    d = str(direction or "LONG").strip().upper()
+    qty = Decimal(str(quantity))
+    ep = Decimal(str(entry_price))
+    xp = Decimal(str(exit_price))
+    diff = (xp - ep) if d in ("LONG", "BUY") else (ep - xp)
+    pnl = (diff * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return float(pnl)
+
+
+def compute_net_pnl_inr(
+    gross_pnl_inr: float,
+    fees_inr: Optional[float],
+    slippage_inr: Optional[float],
+) -> tuple[float, str]:
+    """Compute net INR P&L after fees & slippage using Decimal; flags GROSS_ONLY when omitted."""
+    gross = Decimal(str(gross_pnl_inr or 0.0))
+    has_cost = (fees_inr is not None) or (slippage_inr is not None)
+    fees = Decimal(str(fees_inr or 0.0))
+    slip = Decimal(str(slippage_inr or 0.0))
+    net = (gross - fees - slip).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return float(net), ("NET_OF_COSTS" if has_cost else "GROSS_ONLY")
+
+
+def _parse_optional_cost(val: Any, field_name: str) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    f = float(val)
+    if f < 0:
+        raise ValueError(f"{field_name} cannot be negative")
+    return round(f, 2)
+
+
+def _row_to_dict(row: JournalEntry) -> Dict[str, Any]:
+    holding_days = 0
+    try:
+        d0 = datetime.strptime(str(row.entry_date), "%Y-%m-%d").date()
+        d1 = datetime.strptime(str(row.exit_date), "%Y-%m-%d").date()
+        holding_days = max(0, (d1 - d0).days)
+    except Exception:
+        holding_days = 0
+    gross_pnl = round(float(row.pnl_inr), 2)
+    fees_val = round(float(row.fees_inr), 2) if row.fees_inr is not None else None
+    slip_val = round(float(row.slippage_inr), 2) if row.slippage_inr is not None else None
+    net_pnl, cost_status = compute_net_pnl_inr(gross_pnl, fees_val, slip_val)
+    return {
+        "id": row.id,
+        "symbol": row.symbol,
+        "direction": row.direction,
+        "quantity": row.quantity,
+        "entry_price": round(float(row.entry_price), 4),
+        "exit_price": round(float(row.exit_price), 4),
+        "gross_pnl_inr": gross_pnl,
+        "fees_inr": fees_val,
+        "slippage_inr": slip_val,
+        "net_pnl_inr": net_pnl,
+        "pnl_inr": net_pnl,
+        "cost_status": cost_status,
+        "entry_date": row.entry_date,
+        "exit_date": row.exit_date,
+        "holding_days": holding_days,
+        "setup_tag": row.setup_tag,
+        "habit_tag": row.habit_tag,
+        "mistake_tag": row.mistake_tag or "NONE",
+        "notes": row.notes or "",
+        "source": row.source,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _sync_backup_snapshot(db) -> None:
+    try:
+        from db.runtime_state import set_runtime_state
+        rows = db.query(JournalEntry).order_by(JournalEntry.exit_date.desc(), JournalEntry.id.desc()).limit(500).all()
+        set_runtime_state(_BACKUP_STATE_KEY, [_row_to_dict(r) for r in rows])
+    except Exception as exc:
+        logger.debug("[ManualJournal] Backup snapshot skipped: %s", exc)
+
+
+def create_journal_entry(payload: Dict[str, Any], *, session_factory=SessionLocal) -> Dict[str, Any]:
+    symbol = str(payload.get("symbol") or "").strip().upper().replace(".NS", "")
+    direction = str(payload.get("direction") or "LONG").strip().upper()
+    if direction not in ("LONG", "SHORT"):
+        raise ValueError("direction must be LONG or SHORT")
+    qty = float(payload.get("quantity") or 0.0)
+    entry_px = float(payload.get("entry_price") or 0.0)
+    exit_px = float(payload.get("exit_price") or 0.0)
+    if not symbol or qty <= 0 or entry_px <= 0 or exit_px <= 0:
+        raise ValueError("symbol, quantity, entry_price, and exit_price must be positive")
+
+    entry_date = str(payload.get("entry_date") or datetime.now(timezone.utc).date().isoformat())[:10]
+    exit_date = str(payload.get("exit_date") or entry_date)[:10]
+    if exit_date < entry_date:
+        raise ValueError("exit_date cannot be before entry_date")
+
+    pnl_inr = (
+        round(float(payload["pnl_inr"]), 2)
+        if payload.get("pnl_inr") is not None
+        else compute_pnl_inr(direction, qty, entry_px, exit_px)
+    )
+    fees_inr = _parse_optional_cost(payload.get("fees_inr"), "fees_inr")
+    slippage_inr = _parse_optional_cost(payload.get("slippage_inr"), "slippage_inr")
+    row = JournalEntry(
+        symbol=symbol,
+        direction=direction,
+        quantity=qty,
+        entry_price=entry_px,
+        exit_price=exit_px,
+        pnl_inr=pnl_inr,
+        fees_inr=fees_inr,
+        slippage_inr=slippage_inr,
+        entry_date=entry_date,
+        exit_date=exit_date,
+        setup_tag=str(payload.get("setup_tag") or "GENERAL").strip().upper()[:64],
+        habit_tag=str(payload.get("habit_tag") or "DISCIPLINED").strip().upper()[:64],
+        mistake_tag=str(payload.get("mistake_tag") or "NONE").strip().upper()[:64],
+        notes=str(payload.get("notes") or "")[:2000],
+        source=str(payload.get("source") or "MANUAL").strip().upper()[:24],
+        external_ref=payload.get("external_ref"),
+    )
+    with session_factory() as db:
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        _sync_backup_snapshot(db)
+        return _row_to_dict(row)
+
+
+def update_journal_entry(entry_id: int, payload: Dict[str, Any], *, session_factory=SessionLocal) -> Optional[Dict[str, Any]]:
+    with session_factory() as db:
+        row = db.query(JournalEntry).filter(JournalEntry.id == int(entry_id)).first()
+        if not row:
+            return None
+        if "symbol" in payload and payload["symbol"]:
+            row.symbol = str(payload["symbol"]).strip().upper().replace(".NS", "")
+        if "direction" in payload and payload["direction"]:
+            d = str(payload["direction"]).strip().upper()
+            if d not in ("LONG", "SHORT"):
+                raise ValueError("direction must be LONG or SHORT")
+            row.direction = d
+        if "quantity" in payload and payload["quantity"] is not None:
+            row.quantity = float(payload["quantity"])
+        if "entry_price" in payload and payload["entry_price"] is not None:
+            row.entry_price = float(payload["entry_price"])
+        if "exit_price" in payload and payload["exit_price"] is not None:
+            row.exit_price = float(payload["exit_price"])
+        if "entry_date" in payload and payload["entry_date"]:
+            row.entry_date = str(payload["entry_date"])[:10]
+        if "exit_date" in payload and payload["exit_date"]:
+            row.exit_date = str(payload["exit_date"])[:10]
+        if row.exit_date < row.entry_date:
+            raise ValueError("exit_date cannot be before entry_date")
+        if "setup_tag" in payload and payload["setup_tag"] is not None:
+            row.setup_tag = str(payload["setup_tag"]).strip().upper()[:64] or "GENERAL"
+        if "habit_tag" in payload and payload["habit_tag"] is not None:
+            row.habit_tag = str(payload["habit_tag"]).strip().upper()[:64] or "DISCIPLINED"
+        if "mistake_tag" in payload and payload["mistake_tag"] is not None:
+            row.mistake_tag = str(payload["mistake_tag"]).strip().upper()[:64] or "NONE"
+        if "fees_inr" in payload:
+            row.fees_inr = _parse_optional_cost(payload["fees_inr"], "fees_inr")
+        if "slippage_inr" in payload:
+            row.slippage_inr = _parse_optional_cost(payload["slippage_inr"], "slippage_inr")
+        if "notes" in payload and payload["notes"] is not None:
+            row.notes = str(payload["notes"])[:2000]
+        row.pnl_inr = compute_pnl_inr(row.direction, row.quantity, row.entry_price, row.exit_price)
+        row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.commit()
+        db.refresh(row)
+        _sync_backup_snapshot(db)
+        return _row_to_dict(row)
+
+
+def delete_journal_entry(entry_id: int, *, session_factory=SessionLocal) -> bool:
+    with session_factory() as db:
+        row = db.query(JournalEntry).filter(JournalEntry.id == int(entry_id)).first()
+        if not row:
+            return False
+        db.delete(row)
+        db.commit()
+        _sync_backup_snapshot(db)
+        return True
+
+
+def build_journal_analytics(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute P&L calendar heatmap, net/gross cost totals, setup/habit/mistake buckets."""
+    heatmap: Dict[str, Dict[str, Any]] = {}
+    by_setup: Dict[str, List[float]] = defaultdict(list)
+    by_habit: Dict[str, List[float]] = defaultdict(list)
+    by_mistake: Dict[str, List[float]] = defaultdict(list)
+    total_gross = Decimal("0.00")
+    total_fees = Decimal("0.00")
+    total_slippage = Decimal("0.00")
+    total_net = Decimal("0.00")
+    gross_only_count = 0
+    wins = 0
+    losses = 0
+
+    for e in entries:
+        gross = Decimal(str(e.get("gross_pnl_inr") if e.get("gross_pnl_inr") is not None else (e.get("pnl_inr") or 0.0)))
+        fees = Decimal(str(e.get("fees_inr") or 0.0))
+        slip = Decimal(str(e.get("slippage_inr") or 0.0))
+        net = Decimal(str(e.get("net_pnl_inr") if e.get("net_pnl_inr") is not None else (gross - fees - slip)))
+        if e.get("cost_status") == "GROSS_ONLY" or (e.get("fees_inr") is None and e.get("slippage_inr") is None):
+            gross_only_count += 1
+        total_gross += gross
+        total_fees += fees
+        total_slippage += slip
+        total_net += net
+        pnl_f = float(net)
+        if pnl_f > 0:
+            wins += 1
+        elif pnl_f < 0:
+            losses += 1
+
+        day = str(e.get("exit_date") or e.get("entry_date") or "")[:10]
+        if day:
+            slot = heatmap.setdefault(day, {"pnl_inr": 0.0, "trades": 0, "wins": 0, "losses": 0})
+            slot["pnl_inr"] = round(float(Decimal(str(slot["pnl_inr"])) + net), 2)
+            slot["trades"] += 1
+            if pnl_f > 0:
+                slot["wins"] += 1
+            elif pnl_f < 0:
+                slot["losses"] += 1
+
+        by_setup[str(e.get("setup_tag") or "GENERAL")].append(pnl_f)
+        by_habit[str(e.get("habit_tag") or "DISCIPLINED")].append(pnl_f)
+        by_mistake[str(e.get("mistake_tag") or "NONE")].append(pnl_f)
+
+    def _agg_bucket(bucket: Dict[str, List[float]], key_name: str) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for tag, vals in bucket.items():
+            cnt = len(vals)
+            w = sum(1 for v in vals if v > 0)
+            tot = round(sum(vals), 2)
+            rows.append({
+                key_name: tag,
+                "trades": cnt,
+                "wins": w,
+                "win_rate_pct": round((w / cnt) * 100.0, 1) if cnt else 0.0,
+                "total_pnl_inr": tot,
+                "avg_pnl_inr": round(tot / cnt, 2) if cnt else 0.0,
+            })
+        rows.sort(key=lambda x: x["total_pnl_inr"], reverse=True)
+        return rows
+
+    total_trades = len(entries)
+    return {
+        "total_trades": total_trades,
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": round((wins / total_trades) * 100.0, 1) if total_trades else 0.0,
+        "total_gross_pnl_inr": float(total_gross.quantize(Decimal("0.01"))),
+        "total_fees_inr": float(total_fees.quantize(Decimal("0.01"))),
+        "total_slippage_inr": float(total_slippage.quantize(Decimal("0.01"))),
+        "total_net_pnl_inr": float(total_net.quantize(Decimal("0.01"))),
+        "total_pnl_inr": float(total_net.quantize(Decimal("0.01"))),
+        "gross_only_count": gross_only_count,
+        "calendar_heatmap": heatmap,
+        "pnl_by_setup": _agg_bucket(by_setup, "setup_tag"),
+        "pnl_by_habit": _agg_bucket(by_habit, "habit_tag"),
+        "pnl_by_mistake": _agg_bucket(by_mistake, "mistake_tag"),
+    }
+
+
+def list_journal_entries(
+    *,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    setup_tag: Optional[str] = None,
+    habit_tag: Optional[str] = None,
+    mistake_tag: Optional[str] = None,
+    session_factory=SessionLocal,
+) -> Dict[str, Any]:
+    with session_factory() as db:
+        q = db.query(JournalEntry)
+        if from_date:
+            q = q.filter(JournalEntry.exit_date >= str(from_date)[:10])
+        if to_date:
+            q = q.filter(JournalEntry.entry_date <= str(to_date)[:10])
+        if setup_tag:
+            q = q.filter(JournalEntry.setup_tag == str(setup_tag).strip().upper())
+        if habit_tag:
+            q = q.filter(JournalEntry.habit_tag == str(habit_tag).strip().upper())
+        if mistake_tag:
+            q = q.filter(JournalEntry.mistake_tag == str(mistake_tag).strip().upper())
+        rows = q.order_by(JournalEntry.exit_date.desc(), JournalEntry.id.desc()).all()
+        items = [_row_to_dict(r) for r in rows]
+
+    analytics = build_journal_analytics(items)
+    return {"entries": items, "summary": analytics}
+
+
+def import_closed_paper_trades(closed_trades: List[Dict[str, Any]], *, session_factory=SessionLocal) -> int:
+    """Idempotently import closed PaperTrade records into manual journal."""
+    imported = 0
+    with session_factory() as db:
+        existing_refs = {
+            r[0]
+            for r in db.query(JournalEntry.external_ref).filter(JournalEntry.external_ref.isnot(None)).all()
+        }
+        for t in closed_trades or []:
+            tid = str(t.get("id") or t.get("trade_id") or "").strip()
+            if not tid:
+                continue
+            ref = f"paper:{tid}"
+            if ref in existing_refs:
+                continue
+            entry_ts = str(t.get("entry_time") or t.get("timestamp") or "")[:10]
+            exit_ts = str(t.get("exit_time") or entry_ts)[:10]
+            if not entry_ts:
+                entry_ts = datetime.now(timezone.utc).date().isoformat()
+            if not exit_ts:
+                exit_ts = entry_ts
+            pnl_raw = t.get("pnl_inr") if t.get("pnl_inr") is not None else t.get("pnl", 0.0)
+            row = JournalEntry(
+                symbol=str(t.get("symbol") or "").strip().upper().replace(".NS", ""),
+                direction=str(t.get("direction") or "LONG").strip().upper(),
+                quantity=float(t.get("quantity") or 1.0),
+                entry_price=float(t.get("entry_price") or 0.0),
+                exit_price=float(t.get("exit_price") or t.get("entry_price") or 0.0),
+                pnl_inr=round(float(pnl_raw or 0.0), 2),
+                entry_date=entry_ts,
+                exit_date=exit_ts if exit_ts >= entry_ts else entry_ts,
+                setup_tag=str(t.get("signal_type") or "PAPER_AUTO").strip().upper()[:64],
+                habit_tag="AUTOMATED",
+                notes=str(t.get("exit_reason") or "Imported closed paper trade")[:2000],
+                source="PAPER_IMPORT",
+                external_ref=ref,
+            )
+            db.add(row)
+            existing_refs.add(ref)
+            imported += 1
+        if imported > 0:
+            db.commit()
+            _sync_backup_snapshot(db)
+    return imported

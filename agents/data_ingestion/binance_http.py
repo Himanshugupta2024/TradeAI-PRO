@@ -21,6 +21,9 @@ BINANCE_SPOT_BASES: tuple[str, ...] = (
     "https://data-api.binance.vision",
     "https://api.binance.com",
 )
+BINANCE_FUTURES_BASES: tuple[str, ...] = (
+    "https://fapi.binance.com",
+)
 DEFAULT_GEO_COOLDOWN_SECONDS = 3600.0
 DEFAULT_RATE_COOLDOWN_SECONDS = 300.0
 
@@ -112,6 +115,56 @@ def spot_candidate_urls(path_and_query: str, *, include_blocked: bool = False) -
         if include_blocked or not is_host_in_cooldown(base):
             urls.append(f"{base}{suffix}")
     return urls
+
+
+def futures_candidate_urls(path_and_query: str, *, include_blocked: bool = False) -> list[str]:
+    """Build ordered Binance USD-M Futures public REST URLs respecting cooldowns."""
+    suffix = path_and_query if path_and_query.startswith("/") else f"/{path_and_query}"
+    urls: list[str] = []
+    for base in BINANCE_FUTURES_BASES:
+        if include_blocked or not is_host_in_cooldown(base):
+            urls.append(f"{base}{suffix}")
+    return urls
+
+
+def fetch_binance_futures_json(
+    path_and_query: str,
+    *,
+    timeout: float = 6.0,
+    fetcher: Callable[[str, float], Any] | None = None,
+    log: logging.Logger | None = None,
+    context_label: str = "futures",
+) -> Any | None:
+    """
+    Fetch JSON from keyless Binance USD-M Futures public endpoints with geo/rate cooldown.
+    Returns None when blocked (e.g. HTTP 451 on US egress) or unavailable.
+    """
+    urls = futures_candidate_urls(path_and_query)
+    if not urls:
+        return None
+    fn = fetcher or _default_urlopen_json
+    active_log = log or logging.getLogger(__name__)
+    for url in urls:
+        try:
+            return fn(url, timeout)
+        except Exception as exc:
+            status = extract_http_status(exc)
+            if status in (403, 418, 429, 451):
+                ttl = DEFAULT_GEO_COOLDOWN_SECONDS if status in (403, 451) else DEFAULT_RATE_COOLDOWN_SECONDS
+                mark_host_geo_blocked(url, status_code=status, ttl_sec=ttl)
+                log_geo_cooldown_once(
+                    active_log,
+                    f"binance_{_host_key(url)}_{status}_{context_label}",
+                    "Binance %s host %s degraded (HTTP %s); cooling down for %ds.",
+                    context_label,
+                    _host_key(url),
+                    status,
+                    int(ttl),
+                    cooldown_sec=ttl,
+                )
+            else:
+                active_log.debug("Binance %s fetch error on %s: %s", context_label, url, exc)
+    return None
 
 
 def _default_urlopen_json(url: str, timeout: float) -> Any:

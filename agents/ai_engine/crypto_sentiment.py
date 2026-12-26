@@ -23,6 +23,7 @@ setups; strong greed confirms overbought setups.
 
 from __future__ import annotations
 
+import threading
 import time
 import logging
 from typing import TypedDict
@@ -33,8 +34,10 @@ log = logging.getLogger(__name__)
 
 _FEAR_GREED_API = "https://api.alternative.me/fng/"
 _CACHE_TTL_SECONDS = 3600   # API updates once/day; cache for 1 hour
+_ERROR_BACKOFF_SECONDS = 60.0
 
-_cache: dict = {"data": None, "fetched_at": 0.0}
+_cache_lock = threading.Lock()
+_cache: dict = {"data": None, "fetched_at": 0.0, "error_until": 0.0}
 
 
 class SentimentResult(TypedDict):
@@ -60,36 +63,55 @@ def get_fear_greed_index(timeout: int = 5) -> SentimentResult:
     """
     now = time.time()
 
-    # Return from cache if still fresh
+    # Return from cache if still fresh (thread-safe double-checked lock)
     if _cache["data"] and (now - _cache["fetched_at"]) < _CACHE_TTL_SECONDS:
         result = dict(_cache["data"])
         result["source"] = "cache"
         return result  # type: ignore[return-value]
 
-    try:
-        import requests
-        resp = requests.get(_FEAR_GREED_API, params={"limit": 1}, timeout=timeout)
-        resp.raise_for_status()
-        payload = resp.json()
+    with _cache_lock:
+        now = time.time()
+        if _cache["data"] and (now - _cache["fetched_at"]) < _CACHE_TTL_SECONDS:
+            result = dict(_cache["data"])
+            result["source"] = "cache"
+            return result  # type: ignore[return-value]
+        if now < float(_cache.get("error_until", 0.0)):
+            if _cache["data"]:
+                stale = dict(_cache["data"])
+                stale["source"] = "cache"
+                return stale  # type: ignore[return-value]
+            return _interpret(50, "Neutral", source="unavailable")
 
-        raw   = payload["data"][0]
-        value = int(raw["value"])
-        label = raw["value_classification"]
+        try:
+            import requests
+            resp = requests.get(_FEAR_GREED_API, params={"limit": 1}, timeout=timeout)
+            resp.raise_for_status()
+            payload = resp.json()
 
-        result = _interpret(value, label, source="api")
+            raw   = payload["data"][0]
+            value = int(raw["value"])
+            label = raw["value_classification"]
 
-        _cache["data"]       = result
-        _cache["fetched_at"] = now
+            result = _interpret(value, label, source="api")
 
-        log.info(
-            "Fear & Greed: %d (%s) → bias=%s contrarian_conf=%.0f%%",
-            value, label, result["sentiment_bias"], result["contrarian_conf"],
-        )
-        return result
+            _cache["data"]       = result
+            _cache["fetched_at"] = now
+            _cache["error_until"] = 0.0
 
-    except Exception as exc:
-        log.warning("Fear & Greed API unavailable (%s) — returning neutral", exc)
-        return _interpret(50, "Neutral", source="unavailable")
+            log.info(
+                "Fear & Greed: %d (%s) → bias=%s contrarian_conf=%.0f%%",
+                value, label, result["sentiment_bias"], result["contrarian_conf"],
+            )
+            return result
+
+        except Exception as exc:
+            _cache["error_until"] = now + _ERROR_BACKOFF_SECONDS
+            log.warning("Fear & Greed API unavailable (%s) — cooling off %ds", exc, int(_ERROR_BACKOFF_SECONDS))
+            if _cache["data"]:
+                stale = dict(_cache["data"])
+                stale["source"] = "cache"
+                return stale  # type: ignore[return-value]
+            return _interpret(50, "Neutral", source="unavailable")
 
 
 def compute_momentum_sentiment(df: pd.DataFrame) -> SentimentResult:

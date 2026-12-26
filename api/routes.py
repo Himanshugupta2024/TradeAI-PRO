@@ -34,6 +34,10 @@ from api.routers.portfolio import router as portfolio_router
 from api.routers.market import router as market_router
 from api.routers.prediction import router as prediction_router
 from api.routers.selector import router as selector_router
+from api.routers.orderblock import router as orderblock_router
+from api.routers.journal import router as journal_router
+from api.routers.checklist import router as checklist_router
+from api.routers.commodity import router as commodity_router
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,10 @@ router.include_router(portfolio_router)
 router.include_router(market_router)
 router.include_router(prediction_router)
 router.include_router(selector_router)
+router.include_router(orderblock_router)
+router.include_router(journal_router)
+router.include_router(checklist_router)
+router.include_router(commodity_router)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # RE-EXPORTS FOR BACKWARDS COMPATIBILITY & TEST SUITE INTEGRITY

@@ -541,16 +541,50 @@ def create_app() -> FastAPI:
 
         allow_credentials=True,
 
-        allow_methods=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
 
-        allow_headers=["*"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "X-Admin-Key",
+            "X-API-Key",
+            "X-Cron-Secret",
+            "X-Allow-Local-Autonomous",
+        ],
 
     )
 
+    _MUTATION_BUCKETS: dict[str, list[float]] = {}
+    _MUTATION_RATE_LIMIT = int(os.getenv("API_MUTATION_RATE_LIMIT_PER_MIN", "120"))
+
     @app.middleware("http")
     async def add_security_and_cache_headers(request, call_next):
-        response = await call_next(request)
         path = request.url.path
+        if (
+            request.method in ("POST", "PUT", "DELETE")
+            and _MUTATION_RATE_LIMIT > 0
+            and not path.startswith("/api/health")
+        ):
+            import time as _rl_time
+            from fastapi.responses import JSONResponse as _RLJSONResponse
+            client_ip = (
+                request.headers.get("cf-connecting-ip")
+                or (request.client.host if request.client else "unknown")
+            )
+            now_m = _rl_time.monotonic()
+            bucket = [t for t in _MUTATION_BUCKETS.get(client_ip, []) if now_m - t < 60.0]
+            if len(bucket) >= _MUTATION_RATE_LIMIT:
+                return _RLJSONResponse(
+                    status_code=429,
+                    content={"error": "Too many write requests. Please retry shortly."},
+                    headers={"Retry-After": "60", "Cache-Control": "private, no-store"},
+                )
+            bucket.append(now_m)
+            _MUTATION_BUCKETS[client_ip] = bucket
+            if len(_MUTATION_BUCKETS) > 1024:
+                _MUTATION_BUCKETS.clear()
+
+        response = await call_next(request)
         # Enforce strict private, no-store policy on error responses (status >= 400) and sensitive / stateful endpoints
         private_prefixes = (
             "/api/portfolio",
@@ -558,6 +592,11 @@ def create_app() -> FastAPI:
             "/api/paper",
             "/api/capital",
             "/api/journal",
+            "/api/checklist",
+            "/api/paper-alerts",
+            "/api/analytics/quant-validation",
+            "/api/crypto/mtf-setups",
+            "/api/commodity/mtf-setups",
             "/api/risk",
             "/api/admin",
             "/api/orders",

@@ -656,9 +656,11 @@ def test_dynamic_priority_symbols_and_screener_freshness_gate(monkeypatch, tmp_p
     assert "RELIANCE" in merged
 
     # Stale >7d bar or illiquid penny bar must be rejected
+    from datetime import datetime, timedelta
+    recent_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
     stale_df = _make_daily_df(base_price=500.0, end_date="2025-01-10")
-    illiquid_df = _make_daily_df(base_price=12.0, end_date="2026-12-04")
-    fresh_liquid_df = _make_daily_df(base_price=500.0, end_date="2026-12-04")
+    illiquid_df = _make_daily_df(base_price=12.0, end_date=recent_date)
+    fresh_liquid_df = _make_daily_df(base_price=500.0, end_date=recent_date)
     assert stock_screener._is_bar_fresh_and_liquid(stale_df) is False
     assert stock_screener._is_bar_fresh_and_liquid(illiquid_df) is False
     assert stock_screener._is_bar_fresh_and_liquid(fresh_liquid_df) is True

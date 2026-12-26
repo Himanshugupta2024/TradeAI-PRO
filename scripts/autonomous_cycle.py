@@ -1983,6 +1983,21 @@ async def run_single_autonomous_cycle(
                     await asyncio.to_thread(set_runtime_state, "latest_overview_intelligence", overview_payload)
                     await asyncio.to_thread(set_runtime_state, "latest_overview_intelligence:v1", overview_payload)
                     logger.info("💾 [AutonomousWorker] Persisted overview intelligence snapshot to overview_intelligence:v1")
+                    if getattr(settings, "ORDERBLOCK_ENABLED", True) and (is_nse_open or force_scan):
+                        try:
+                            from agents.market_intelligence.orderblock_board import build_live_orderblock_board
+                            ob_board = await asyncio.wait_for(
+                                build_live_orderblock_board(force_refresh=force_scan, now_ist=now_ist),
+                                timeout=20.0,
+                            )
+                            summary["orderblock"] = {
+                                "total_scanned": ob_board.get("total_scanned", 0),
+                                "bullish": ob_board.get("bullish_count", 0),
+                                "bearish": ob_board.get("bearish_count", 0),
+                                "choppy": ob_board.get("choppy_count", 0),
+                            }
+                        except Exception as ob_err:
+                            logger.debug("[AutonomousWorker] OrderBlock board refresh skipped (non-fatal): %s", ob_err)
             except Exception as ov_err:
                 logger.warning("[AutonomousWorker] Could not persist overview snapshot: %s", ov_err)
         except Exception as sig_err:

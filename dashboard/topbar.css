@@ -16,9 +16,9 @@
     --tb-gap: 10px;
     --tb-surface: rgba(148, 163, 184, 0.06);
     --tb-surface-hover: rgba(148, 163, 184, 0.13);
-    --tb-border: var(--border-subtle, rgba(148, 163, 184, 0.12));
-    --tb-text: var(--text-1, #f1f5f9);
-    --tb-muted: var(--text-2, #94a3b8);
+    --tb-border: var(--border-subtle, #263244);
+    --tb-text: var(--text-1, #E5E7EB);
+    --tb-muted: var(--text-2, #94A3B8);
 }
 
 /* ── Bar Container ────────────────────────────────────────────────────────── */
@@ -34,7 +34,7 @@
     justify-content: space-between !important;
     gap: var(--tb-gap) !important;
     padding: 0 14px !important;
-    background: var(--surface-glass, rgba(14, 17, 24, 0.92)) !important;
+    background: var(--surface-glass, rgba(17, 24, 39, 0.92)) !important;
     -webkit-backdrop-filter: blur(12px) saturate(130%);
     backdrop-filter: blur(12px) saturate(130%);
     border-bottom: 1px solid var(--tb-border) !important;
@@ -171,7 +171,7 @@
     font-size: 0.70rem !important;
     font-weight: 600 !important;
     letter-spacing: 0.04em;
-    color: var(--accent-brand, #22d3ee) !important;
+    color: var(--accent-brand-light, #5B8DEF) !important;
 }
 
 .mood-clock {
@@ -206,12 +206,12 @@
     gap: 6px !important;
     border-radius: var(--tb-control-radius) !important;
     border: 1px solid var(--tb-border) !important;
-    background: var(--surface-input, #0b0e14) !important;
+    background: var(--surface-input, #0D1526) !important;
 }
 
 .search-input-row:focus-within {
-    border-color: var(--border-focus, rgba(34, 211, 238, 0.65)) !important;
-    box-shadow: 0 0 0 2px var(--accent-brand-soft, rgba(34, 211, 238, 0.12)) !important;
+    border-color: var(--border-focus, rgba(41, 98, 255, 0.72)) !important;
+    box-shadow: 0 0 0 2px var(--accent-brand-soft, rgba(41, 98, 255, 0.14)) !important;
 }
 
 .mood-search-input,
@@ -315,7 +315,7 @@
 /* Keyboard focus */
 .mood-strip button:focus-visible,
 .mood-strip input:focus-visible {
-    outline: 2px solid var(--border-focus, #22d3ee);
+    outline: 2px solid var(--border-focus, #2962FF);
     outline-offset: 2px;
 }
 
@@ -347,9 +347,9 @@
     gap: 5px;
     padding: 0 10px;
     border-radius: var(--tb-radius);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    background: var(--bull-soft, rgba(16, 185, 129, 0.12));
-    color: var(--bull, #10b981);
+    border: 1px solid rgba(22, 163, 74, 0.38);
+    background: var(--bull-soft, rgba(22, 163, 74, 0.14));
+    color: var(--bull-text, #4ADE80);
     font-size: 0.72rem;
     font-weight: 700;
     cursor: pointer;

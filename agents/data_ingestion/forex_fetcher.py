@@ -11,6 +11,7 @@ more than ~8 calls per minute even when multiple endpoints are called in
 rapid succession.
 """
 import json
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional
@@ -28,9 +29,16 @@ log = get_logger(__name__)
 _IST = ZoneInfo("Asia/Kolkata")
 
 # ── In-memory caches ─────────────────────────────────────────────────────────
+_fx_lock = threading.RLock()
 _ohlcv_cache: dict[tuple[str, str], dict] = {}
 _rate_cache: dict[str, dict] = {}
 _currency_strength_cache: dict = {"data": None, "fetched_at": 0.0}
+_last_rates_source: str = "unavailable"
+
+
+def get_last_rates_source() -> str:
+    """Return the actual upstream source used by the most recent get_all_forex_rates() call."""
+    return _last_rates_source
 
 # Backoff when Twelve Data minute credits are exhausted.
 _minute_backoff_until: float = 0.0
@@ -107,12 +115,17 @@ def is_session_active(symbol: str) -> tuple[bool, str]:
     Returns: (is_active, session_name)
     """
     now_ist = datetime.now(_IST)
-    if now_ist.weekday() >= 5:
+    inr_pairs = {"USD/INR", "EUR/INR", "GBP/INR", "JPY/INR"}
+    is_inr = symbol in inr_pairs
+    is_weekend = (
+        now_ist.weekday() >= 5
+        if is_inr
+        else (now_ist.weekday() == 5 or (now_ist.weekday() == 6 and now_ist.hour < 23))
+    )
+    if is_weekend:
         return False, "CLOSED_WEEKEND"
     now_time = now_ist.strftime("%H:%M")
 
-    inr_pairs = {"USD/INR", "EUR/INR", "GBP/INR", "JPY/INR"}
-    is_inr = symbol in inr_pairs
     sessions = settings.FOREX_SESSIONS
 
     def _in_session(start: str, end: str, current: str) -> bool:
@@ -509,34 +522,52 @@ def _fetch_rate_batch(symbols: list[str], rates: dict[str, float]) -> None:
 
 def get_all_forex_rates() -> dict[str, float]:
     """Fetch live rates for all FOREX_SYMBOLS with zero missing rates."""
+    global _last_rates_source
     symbols = settings.FOREX_SYMBOLS
     rates: dict[str, float] = {}
 
-    for sym in symbols:
-        cached = _rate_cache.get(sym)
-        rates[sym] = cached["rate"] if cached else 0.0
+    with _fx_lock:
+        for sym in symbols:
+            cached = _rate_cache.get(sym)
+            rates[sym] = cached["rate"] if cached else 0.0
 
-    now_ts = time.time()
-    stale = [
-        sym for sym in symbols
-        if sym not in _rate_cache
-        or rates[sym] <= 0
-        or (now_ts - _rate_cache[sym]["fetched_at"]) / 60 >= settings.FOREX_RATE_REFRESH_MIN
-    ]
+        now_ts = time.time()
+        stale = [
+            sym for sym in symbols
+            if sym not in _rate_cache
+            or rates[sym] <= 0
+            or (now_ts - _rate_cache[sym]["fetched_at"]) / 60 >= settings.FOREX_RATE_REFRESH_MIN
+        ]
     if not stale:
+        _last_rates_source = "cache"
         return rates
 
-    # Fast single batch fetch for all stale pairs
+    # Fast single batch fetch for all stale pairs (zero-cost keyless yfinance first)
     batch_rates = _fetch_rates_yfinance_batch(stale)
     rates.update(batch_rates)
+    used_yf = bool(batch_rates)
+    used_td = False
 
-    # For any remaining unresolved pairs, try fallback batch
+    # For any remaining unresolved pairs, try Twelve Data fallback batch
     remaining = [s for s in symbols if rates.get(s, 0.0) <= 0]
     if remaining and not is_twelve_data_backed_off():
+        before_rem = {s: rates.get(s, 0.0) for s in remaining}
         _BATCH_SIZE = 7
         for i in range(0, len(remaining), _BATCH_SIZE):
             chunk = remaining[i : i + _BATCH_SIZE]
             _fetch_rate_batch(chunk, rates)
+        used_td = any(rates.get(s, 0.0) > 0 and before_rem.get(s, 0.0) <= 0 for s in remaining)
+
+    if used_yf and used_td:
+        _last_rates_source = "mixed"
+    elif used_yf:
+        _last_rates_source = "yfinance"
+    elif used_td:
+        _last_rates_source = "twelve_data"
+    elif any(v > 0 for v in rates.values()):
+        _last_rates_source = "cache"
+    else:
+        _last_rates_source = "unavailable"
 
     return rates
 
@@ -647,21 +678,20 @@ def compute_currency_strengths() -> dict:
     growth_score = strengths.get("AUD", 0) + strengths.get("GBP", 0) + strengths.get("EUR", 0)
     safe_score = strengths.get("USD", 0) + strengths.get("JPY", 0) + strengths.get("CHF", 0)
     risk_sentiment = "RISK ON" if growth_score >= safe_score else "RISK OFF"
-    _currency_strength_cache = {
-        "data": {
-            "strengths": strengths,
-            "risk_sentiment": risk_sentiment,
-            "growth_score": round(growth_score, 2),
-            "safe_haven_score": round(safe_score, 2),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        },
-        "fetched_at": now_ts,
-    }
-
-    return {
+    payload = {
         "strengths": strengths,
         "risk_sentiment": risk_sentiment,
         "growth_score": round(growth_score, 2),
         "safe_haven_score": round(safe_score, 2),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    if changes:
+        with _fx_lock:
+            _currency_strength_cache = {
+                "data": dict(payload),
+                "fetched_at": now_ts,
+            }
+    elif _currency_strength_cache.get("data"):
+        return _currency_strength_cache["data"].copy()
+
+    return payload

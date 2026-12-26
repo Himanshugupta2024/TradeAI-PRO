@@ -151,6 +151,15 @@ def _migrate_schema():
                     ("horizon", "VARCHAR(16) DEFAULT 'INTRADAY'"),
                 ],
             )
+            _add_missing_columns(
+                conn,
+                "journal_entries",
+                [
+                    ("fees_inr", "FLOAT"),
+                    ("slippage_inr", "FLOAT"),
+                    ("mistake_tag", "VARCHAR(64) DEFAULT 'NONE'"),
+                ],
+            )
             if engine.dialect.name == "postgresql":
                 try:
                     conn.execute(

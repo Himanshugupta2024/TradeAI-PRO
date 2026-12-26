@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import time
+from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
@@ -22,9 +23,18 @@ FEED_SERVICE_URL = os.environ.get("FEED_SERVICE_URL", "").rstrip("/")
 FEED_INTERNAL_TOKEN = os.environ.get("FEED_INTERNAL_TOKEN", "")
 FNO_TIMEOUT_SEC = float(os.environ.get("FNO_TIMEOUT_SEC", "2.5"))
 FNO_CACHE_TTL_SEC = 30.0
+_FNO_CACHE_MAX = 256
 
-# In-memory TTL cache: symbol -> (timestamp, data_dict)
-_FNO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+# Bounded LRU TTL cache: cache_key -> (timestamp, data_dict)
+_FNO_CACHE: OrderedDict[str, Tuple[float, Dict[str, Any]]] = OrderedDict()
+
+
+def _fno_cache_put(key: str, ts: float, value: Dict[str, Any]) -> None:
+    if key in _FNO_CACHE:
+        _FNO_CACHE.move_to_end(key)
+    _FNO_CACHE[key] = (ts, value)
+    while len(_FNO_CACHE) > _FNO_CACHE_MAX:
+        _FNO_CACHE.popitem(last=False)
 _UNDERLYINGS_CACHE: Dict[str, Any] = {"ts": 0.0, "items": []}
 _SNAPSHOT_STORE_CACHE: Dict[str, Any] = {"ts": 0.0, "store": None}
 _PERSIST_THROTTLE: Dict[str, float] = {}
@@ -255,18 +265,19 @@ async def fetch_fno_analytics(
         return cached if cached is not None else _build_atr_fallback(sym, spot, atr)
 
     now = time.monotonic()
-    cache_key = f"{sym}|{url}|{round(float(spot or 0.0), 2)}"
+    cache_key = f"{sym}|{url}|{round(float(spot or 0.0), 2)}|{round(float(days_to_expiry), 2)}"
 
     # Check cache
     if cache_key in _FNO_CACHE:
         cached_ts, cached_data = _FNO_CACHE[cache_key]
         if (now - cached_ts) < FNO_CACHE_TTL_SEC:
+            _FNO_CACHE.move_to_end(cache_key)
             return cached_data
 
     if _is_fno_short_circuited():
         cached = await asyncio.to_thread(_load_cached_fno_snapshot_sync, sym, spot, atr)
         fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
-        _FNO_CACHE[cache_key] = (now, fallback)
+        _fno_cache_put(cache_key, now, fallback)
         return fallback
 
     to = timeout or FNO_TIMEOUT_SEC
@@ -292,7 +303,7 @@ async def fetch_fno_analytics(
                 if data.get("envelope_source") in ("BOX_C_STREAM", "SHOONYA_OPTIONS_CHAIN"):
                     data.setdefault("feed_status", "LIVE_OI")
                     await asyncio.to_thread(_persist_fno_snapshot_sync, sym, data)
-                _FNO_CACHE[cache_key] = (now, data)
+                _fno_cache_put(cache_key, now, data)
                 return data
         _set_fno_unavailable_reason(f"Box C returned HTTP {resp.status_code}; showing cached/ATR corridor", cooldown_sec=30.0, transport_down=True)
     except Exception as exc:
@@ -301,7 +312,7 @@ async def fetch_fno_analytics(
 
     cached = await asyncio.to_thread(_load_cached_fno_snapshot_sync, sym, spot, atr)
     fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
-    _FNO_CACHE[cache_key] = (now, fallback)
+    _fno_cache_put(cache_key, now, fallback)
     return fallback
 
 
@@ -316,16 +327,24 @@ def fetch_fno_analytics_sync(
     sym = symbol.strip().upper().replace(".NS", "")
     url = os.environ.get("FEED_SERVICE_URL", FEED_SERVICE_URL).rstrip("/")
     if not url:
+        _set_fno_unavailable_reason("FEED_SERVICE_URL not configured on core API; using ATR volatility corridor", cooldown_sec=60.0)
         cached = _load_cached_fno_snapshot_sync(sym, spot, atr)
         return cached if cached is not None else _build_atr_fallback(sym, spot, atr)
 
     now = time.monotonic()
-    cache_key = f"{sym}|{url}|{round(float(spot or 0.0), 2)}"
+    cache_key = f"{sym}|{url}|{round(float(spot or 0.0), 2)}|{round(float(days_to_expiry), 2)}"
 
     if cache_key in _FNO_CACHE:
         cached_ts, cached_data = _FNO_CACHE[cache_key]
         if (now - cached_ts) < FNO_CACHE_TTL_SEC:
+            _FNO_CACHE.move_to_end(cache_key)
             return cached_data
+
+    if _is_fno_short_circuited():
+        cached = _load_cached_fno_snapshot_sync(sym, spot, atr)
+        fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
+        _fno_cache_put(cache_key, now, fallback)
+        return fallback
 
     to = timeout or FNO_TIMEOUT_SEC
     token = os.environ.get("FEED_INTERNAL_TOKEN", FEED_INTERNAL_TOKEN)
@@ -341,17 +360,25 @@ def fetch_fno_analytics_sync(
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict):
+                if data.get("envelope_source") == "NO_CHAIN_DATA" or (data.get("ce_wall") is None and data.get("pe_wall") is None):
+                    _set_fno_unavailable_reason(
+                        "Box C online with 0 active OI strikes (off-hours or Shoonya Static-IP/OAuth offline); displaying ATR corridor",
+                        cooldown_sec=30.0,
+                    )
                 _apply_atr_fallback_if_unbacked(data, sym, spot, atr)
                 if data.get("envelope_source") in ("BOX_C_STREAM", "SHOONYA_OPTIONS_CHAIN"):
+                    data.setdefault("feed_status", "LIVE_OI")
                     _persist_fno_snapshot_sync(sym, data)
-                _FNO_CACHE[cache_key] = (now, data)
+                _fno_cache_put(cache_key, now, data)
                 return data
+        _set_fno_unavailable_reason(f"Box C returned HTTP {resp.status_code}; showing cached/ATR corridor", cooldown_sec=30.0, transport_down=True)
     except Exception as exc:
         logger.debug("[FNOClient] Sync call failed for %s, using fallback: %s", sym, exc)
+        _set_fno_unavailable_reason("Box C feed unreachable/timed out; showing cached/ATR corridor", cooldown_sec=30.0, transport_down=True)
 
     cached = _load_cached_fno_snapshot_sync(sym, spot, atr)
     fallback = cached if cached is not None else _build_atr_fallback(sym, spot, atr)
-    _FNO_CACHE[cache_key] = (now, fallback)
+    _fno_cache_put(cache_key, now, fallback)
     return fallback
 
 
@@ -390,3 +417,48 @@ async def fetch_fno_underlyings() -> list[str]:
     except Exception:
         fallback = core + list(_DEFAULT_SPOT_ANCHORS.keys())[2:]
     return fallback
+
+
+async def fetch_fno_chain(symbol: str, *, spot: float = 0.0, wings: int = 10) -> Dict[str, Any]:
+    """
+    Fetch symmetric strike-indexed Option Chain matrix from Box C when live.
+    Returns honest PRICE_VOLUME_ONLY empty matrix (`rows: []`) when offline —
+    never fabricates strike OI, IV, or Greeks.
+    """
+    sym_clean = symbol.strip().upper().replace(".NS", "")
+    url = os.environ.get("FEED_SERVICE_URL", FEED_SERVICE_URL).rstrip("/")
+    token = os.environ.get("FEED_INTERNAL_TOKEN", FEED_INTERNAL_TOKEN)
+    headers = {"X-Internal-Token": token} if token else {}
+
+    if url and not _is_fno_short_circuited():
+        try:
+            client = _get_async_client(max(2.5, FNO_TIMEOUT_SEC))
+            resp = await client.get(
+                f"{url}/fno/chain/{sym_clean}",
+                params={"spot": spot, "wings": wings},
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and isinstance(data.get("rows"), list) and data["rows"]:
+                    data.setdefault("source", "SHOONYA_OPTIONS_CHAIN")
+                    data.setdefault("status", "live")
+                    return data
+        except Exception as exc:
+            logger.debug("[FNOClient] Chain lookup unavailable for %s: %s", sym_clean, exc)
+
+    clean_spot = round(float(spot), 2) if spot and spot > 0 else None
+    return {
+        "symbol": sym_clean,
+        "status": "unavailable",
+        "source": "PRICE_VOLUME_ONLY",
+        "reason": _default_fno_fallback_reason(),
+        "spot": clean_spot,
+        "future": None,
+        "basis_pct": None,
+        "atm_strike": None,
+        "max_oi": 0,
+        "max_vol": 0,
+        "rows": [],
+    }
+

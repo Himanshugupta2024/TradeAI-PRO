@@ -1516,3 +1516,79 @@ SELECTOR_WEIGHTS: dict[str, float] = {
     "sector_strength": float(os.getenv("SELECTOR_W_SECTOR", "0.08")),
 }
 
+# ── OrderBlock & Liquidity Terminal (Zero-Broker / Render-Free Tuned) ────────
+ORDERBLOCK_ENABLED: bool = os.getenv("ORDERBLOCK_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+ORDERBLOCK_UNIVERSE: str = os.getenv("ORDERBLOCK_UNIVERSE", "fno").strip().lower()  # "fno" | "nifty500"
+ORDERBLOCK_BOARD_LIMIT: int = max(5, int(os.getenv("ORDERBLOCK_BOARD_LIMIT", "20")))
+ORDERBLOCK_FEATURED_PER_SIDE: int = max(1, int(os.getenv("ORDERBLOCK_FEATURED_PER_SIDE", "3")))
+ORDERBLOCK_MAX_PER_SECTOR: int = max(1, int(os.getenv("ORDERBLOCK_MAX_PER_SECTOR", "2")))
+ORDERBLOCK_OB_MIN_DISPLACEMENT_MULT: float = float(os.getenv("ORDERBLOCK_OB_MIN_DISPLACEMENT_MULT", "1.5"))
+ORDERBLOCK_EQUAL_LEVEL_TOL_PCT: float = float(os.getenv("ORDERBLOCK_EQUAL_LEVEL_TOL_PCT", "0.0015"))
+ORDERBLOCK_REFRESH_MIN: int = max(1, int(os.getenv("ORDERBLOCK_REFRESH_MIN", "3")))
+ORDERBLOCK_CA_GAP_SKIP_PCT: float = float(os.getenv("ORDERBLOCK_CA_GAP_SKIP_PCT", "0.25"))
+ORDERBLOCK_CHART_CACHE_TTL_SEC: float = float(os.getenv("ORDERBLOCK_CHART_CACHE_TTL_SEC", "60.0"))
+ORDERBLOCK_CHART_CACHE_MAX: int = max(10, int(os.getenv("ORDERBLOCK_CHART_CACHE_MAX", "60")))
+
+# ── Commodity Terminal (Keyless COMEX/NYMEX Proxies · Paper-Only) ────────────
+COMMODITY_ENABLED: bool = os.getenv("COMMODITY_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+COMMODITY_RESEARCH_ALLOWED_24X7: bool = os.getenv(
+    "COMMODITY_RESEARCH_ALLOWED_24X7", "true"
+).strip().lower() in ("1", "true", "yes")
+COMMODITY_CACHE_TTL_SEC: float = float(os.getenv("COMMODITY_CACHE_TTL_SEC", "300.0"))
+COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
+    "GOLD": {
+        "yahoo_ticker": "GC=F",
+        "name": "Gold Futures Proxy",
+        "category": "PRECIOUS_METAL",
+        "usd_unit": "$/oz",
+        "mcx_unit": "₹/10g",
+        "mcx_conversion_factor": 10.0 / 31.1034768,
+        "mcx_ref_contract": "GOLDM (100g)",
+    },
+    "SILVER": {
+        "yahoo_ticker": "SI=F",
+        "name": "Silver Futures Proxy",
+        "category": "PRECIOUS_METAL",
+        "usd_unit": "$/oz",
+        "mcx_unit": "₹/1kg",
+        "mcx_conversion_factor": 1000.0 / 31.1034768,
+        "mcx_ref_contract": "SILVERM (5kg)",
+    },
+    "CRUDEOIL": {
+        "yahoo_ticker": "CL=F",
+        "name": "WTI Crude Oil Proxy",
+        "category": "ENERGY",
+        "usd_unit": "$/bbl",
+        "mcx_unit": "₹/bbl",
+        "mcx_conversion_factor": 1.0,
+        "mcx_ref_contract": "CRUDEOILM (10 bbl)",
+    },
+    "BRENT": {
+        "yahoo_ticker": "BZ=F",
+        "name": "Brent Crude Benchmark",
+        "category": "ENERGY",
+        "usd_unit": "$/bbl",
+        "mcx_unit": "₹/bbl",
+        "mcx_conversion_factor": 1.0,
+        "mcx_ref_contract": "Global Ref (No MCX Mini)",
+    },
+    "NATURALGAS": {
+        "yahoo_ticker": "NG=F",
+        "name": "Natural Gas Proxy",
+        "category": "ENERGY",
+        "usd_unit": "$/MMBtu",
+        "mcx_unit": "₹/MMBtu",
+        "mcx_conversion_factor": 1.0,
+        "mcx_ref_contract": "NATURALGAS (1250 MMBtu)",
+    },
+    "COPPER": {
+        "yahoo_ticker": "HG=F",
+        "name": "Copper Futures Proxy",
+        "category": "BASE_METAL",
+        "usd_unit": "$/lb",
+        "mcx_unit": "₹/kg",
+        "mcx_conversion_factor": 2.20462262,
+        "mcx_ref_contract": "COPPER (2500 kg)",
+    },
+}
+

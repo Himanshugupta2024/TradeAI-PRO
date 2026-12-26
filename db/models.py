@@ -678,4 +678,44 @@ class DailySelectionOutcome(Base):
         )
 
 
+# ── Manual Trading Journal (Multi-Day + Setup/Habit Tags + Heatmap) ──────────
+class JournalEntry(Base):
+    """
+    Personal discretionary / imported paper-trade journal entries supporting
+    multi-day holding periods (entry_date -> exit_date), setup & habit tags,
+    notes, and realized P&L calendar heatmap analytics.
+    """
+    __tablename__ = "journal_entries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    symbol = Column(String(40), nullable=False, index=True)
+    direction = Column(String(16), nullable=False)  # LONG | SHORT
+    quantity = Column(Float, nullable=False, default=1.0)
+    entry_price = Column(Float, nullable=False)
+    exit_price = Column(Float, nullable=False)
+    pnl_inr = Column(Float, nullable=False)
+    fees_inr = Column(Float, nullable=True)       # None => not recorded (GROSS_ONLY honesty)
+    slippage_inr = Column(Float, nullable=True)   # None => not recorded
+    entry_date = Column(String(16), nullable=False, index=True)  # YYYY-MM-DD
+    exit_date = Column(String(16), nullable=False, index=True)   # YYYY-MM-DD
+    setup_tag = Column(String(64), nullable=False, default="GENERAL", index=True)
+    habit_tag = Column(String(64), nullable=False, default="DISCIPLINED")
+    mistake_tag = Column(String(64), nullable=False, default="NONE")
+    notes = Column(Text, nullable=True)
+    source = Column(String(24), nullable=False, default="MANUAL")  # MANUAL | PAPER_IMPORT
+    external_ref = Column(String(80), nullable=True, unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_journal_exit_setup", "exit_date", "setup_tag"),
+    )
+
+    def __repr__(self):
+        return (
+            f"<JournalEntry {self.id} {self.symbol} {self.direction} "
+            f"{self.entry_date}->{self.exit_date} pnl={self.pnl_inr:.2f}>"
+        )
+
+
 

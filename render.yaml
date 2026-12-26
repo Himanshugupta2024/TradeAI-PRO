@@ -76,7 +76,7 @@ services:
       - key: PAPER_MAX_OPEN_EQUITY
         value: 5
       - key: PAPER_MAX_OPEN_GLOBAL
-        value: 4
+        value: 5
       - key: FOREX_AUTO_EXECUTE
         value: "true"
       - key: SCREENER_TASK_ENABLED

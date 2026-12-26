@@ -32,7 +32,7 @@ import xml.etree.ElementTree as ET
 urlopen = _ORIG_URLOPEN
 
 import httpx
-from fastapi import APIRouter, Query, HTTPException, Request as FastAPIRequest
+from fastapi import APIRouter, Query, HTTPException, Request as FastAPIRequest, Response
 from fastapi.responses import JSONResponse, FileResponse
 
 from config import settings
@@ -1689,25 +1689,52 @@ async def get_crypto_intelligence(force_refresh: bool = Query(False, description
             "error": str(exc),
         }
 
+import re
+
 _binance_proxy_cache = {
     "timestamp": 0.0,
     "payload": None,
 }
-_binance_symbol_cache = {}
-_binance_klines_cache = {}
+_BINANCE_PROXY_CACHE_MAX = 128
+_binance_symbol_cache: OrderedDict[str, dict] = OrderedDict()
+_binance_klines_cache: OrderedDict[str, dict] = OrderedDict()
+_BINANCE_SYMBOL_RE = re.compile(r"^[A-Z0-9]{4,20}$")
+_BINANCE_ALLOWED_INTERVALS = frozenset({
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
+})
+
+
+def _lru_cache_set(cache: OrderedDict[str, dict], key: str, value: dict, max_size: int = _BINANCE_PROXY_CACHE_MAX) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = value
+    while len(cache) > max_size:
+        cache.popitem(last=False)
+
+
+def _lru_cache_get(cache: OrderedDict[str, dict], key: str) -> dict | None:
+    item = cache.get(key)
+    if item is not None:
+        cache.move_to_end(key)
+    return item
+
 
 @router.get("/api/crypto/proxy/binance/24hr")
 async def proxy_binance_24hr(symbol: str | None = Query(default=None)):
-    """Proxy Binance 24hr ticker with 15s caching to resolve CSP and provider fetch issues (F08).
-    Supports optional ?symbol= parameter with automatic Binance Futures fallback for meme tokens (e.g. CHILLGUY).
+    """Proxy Binance 24hr ticker with bounded LRU cache, validation, and geo-cooldowns (F08).
+    Supports optional ?symbol= parameter with automatic Binance Futures fallback for meme tokens.
     """
+    from agents.data_ingestion.binance_http import is_host_in_cooldown, mark_host_geo_blocked
+
     now = time.time()
-    import httpx
 
     # Case 1: Specific symbol query (e.g. ?symbol=CHILLGUYUSDT)
     if symbol:
         sym = symbol.strip().upper()
-        cached_sym = _binance_symbol_cache.get(sym)
+        if not _BINANCE_SYMBOL_RE.match(sym):
+            return JSONResponse(status_code=400, content={"error": "Invalid symbol format.", "status": "BAD_REQUEST"})
+
+        cached_sym = _lru_cache_get(_binance_symbol_cache, sym)
         if cached_sym and (now - cached_sym["timestamp"] < 15.0):
             return JSONResponse(
                 content=cached_sym["payload"],
@@ -1715,24 +1742,29 @@ async def proxy_binance_24hr(symbol: str | None = Query(default=None)):
             )
 
         endpoints = [
-            f"https://data-api.binance.vision/api/v3/ticker/24hr?symbol={sym}",
-            f"https://api.binance.com/api/v3/ticker/24hr?symbol={sym}",
-            f"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={sym}",
+            ("https://data-api.binance.vision", f"https://data-api.binance.vision/api/v3/ticker/24hr?symbol={sym}"),
+            ("https://api.binance.com", f"https://api.binance.com/api/v3/ticker/24hr?symbol={sym}"),
+            ("https://fapi.binance.com", f"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={sym}"),
         ]
-        for url in endpoints:
-            try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for host, url in endpoints:
+                if is_host_in_cooldown(host):
+                    continue
+                try:
                     resp = await client.get(url, headers={"User-Agent": "TradeAI-Pro/1.0"})
+                    if resp.status_code in (403, 418, 429, 451):
+                        mark_host_geo_blocked(host, status_code=resp.status_code)
+                        continue
                     if resp.status_code == 200:
                         data = resp.json()
                         if isinstance(data, dict) and data.get("symbol"):
-                            _binance_symbol_cache[sym] = {"timestamp": now, "payload": data}
+                            _lru_cache_set(_binance_symbol_cache, sym, {"timestamp": now, "payload": data})
                             return JSONResponse(
                                 content=data,
                                 headers={"Cache-Control": "public, max-age=15", "X-Cache": "MISS"},
                             )
-            except Exception as exc:
-                logger.warning("Binance single ticker proxy fetch failed for %s: %s", url, exc)
+                except Exception as exc:
+                    logger.warning("Binance single ticker proxy fetch failed for %s: %s", url, exc)
 
         if cached_sym:
             return JSONResponse(
@@ -1752,19 +1784,21 @@ async def proxy_binance_24hr(symbol: str | None = Query(default=None)):
         )
 
     endpoints = [
-        "https://data-api.binance.vision/api/v3/ticker/24hr",
-        "https://api.binance.com/api/v3/ticker/24hr",
+        ("https://data-api.binance.vision", "https://data-api.binance.vision/api/v3/ticker/24hr"),
+        ("https://api.binance.com", "https://api.binance.com/api/v3/ticker/24hr"),
     ]
-    for url in endpoints:
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for host, url in endpoints:
+            if is_host_in_cooldown(host):
+                continue
+            try:
                 resp = await client.get(url, headers={"User-Agent": "TradeAI-Pro/1.0"})
+                if resp.status_code in (403, 418, 429, 451):
+                    mark_host_geo_blocked(host, status_code=resp.status_code)
+                    continue
                 if resp.status_code == 200:
                     data = resp.json()
                     if isinstance(data, list):
-                        # Merge prominent meme/futures tickers that may not exist on spot
-                        from agents.data_ingestion.binance_http import is_host_in_cooldown, mark_host_geo_blocked
-
                         if not is_host_in_cooldown("https://fapi.binance.com"):
                             try:
                                 f_resp = await client.get("https://fapi.binance.com/fapi/v1/ticker/24hr", headers={"User-Agent": "TradeAI-Pro/1.0"})
@@ -1787,8 +1821,8 @@ async def proxy_binance_24hr(symbol: str | None = Query(default=None)):
                             content=data,
                             headers={"Cache-Control": "public, max-age=15", "X-Cache": "MISS"},
                         )
-        except Exception as exc:
-            logger.warning("Binance proxy fetch failed for %s: %s", url, exc)
+            except Exception as exc:
+                logger.warning("Binance proxy fetch failed for %s: %s", url, exc)
 
     if _binance_proxy_cache["payload"]:
         return JSONResponse(
@@ -1801,15 +1835,28 @@ async def proxy_binance_24hr(symbol: str | None = Query(default=None)):
         content={"error": "Binance upstream ticker feed unavailable.", "status": "UPSTREAM_UNAVAILABLE"},
     )
 
+
 @router.get("/api/crypto/proxy/binance/klines")
-async def proxy_binance_klines(symbol: str = Query(...), interval: str = Query("1h"), limit: int = Query(80)):
-    """Proxy Binance klines with 20s caching to resolve CSP and provider fetch issues (F08).
-    Supports Spot with automatic fallback to Binance Futures for meme tokens (e.g. CHILLGUY).
+async def proxy_binance_klines(
+    symbol: str = Query(...),
+    interval: str = Query("1h"),
+    limit: int = Query(80, ge=1, le=1000),
+):
+    """Proxy Binance klines with bounded LRU cache, validation, and geo-cooldowns (F08).
+    Supports Spot with automatic fallback to Binance Futures for meme tokens.
     """
+    from agents.data_ingestion.binance_http import is_host_in_cooldown, mark_host_geo_blocked
+
     now = time.time()
     sym = symbol.strip().upper()
-    cache_key = f"{sym}_{interval}_{limit}"
-    cached = _binance_klines_cache.get(cache_key)
+    iv = interval.strip()
+    if not _BINANCE_SYMBOL_RE.match(sym):
+        return JSONResponse(status_code=400, content={"error": "Invalid symbol format.", "status": "BAD_REQUEST"})
+    if iv not in _BINANCE_ALLOWED_INTERVALS:
+        return JSONResponse(status_code=400, content={"error": f"Unsupported interval: {iv}", "status": "BAD_REQUEST"})
+
+    cache_key = f"{sym}_{iv}_{limit}"
+    cached = _lru_cache_get(_binance_klines_cache, cache_key)
     if cached and (now - cached["timestamp"] < 20.0):
         return JSONResponse(
             content=cached["payload"],
@@ -1817,25 +1864,29 @@ async def proxy_binance_klines(symbol: str = Query(...), interval: str = Query("
         )
 
     endpoints = [
-        f"https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval={interval}&limit={limit}",
-        f"https://api.binance.com/api/v3/klines?symbol={sym}&interval={interval}&limit={limit}",
-        f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={interval}&limit={limit}",
+        ("https://data-api.binance.vision", f"https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval={iv}&limit={limit}"),
+        ("https://api.binance.com", f"https://api.binance.com/api/v3/klines?symbol={sym}&interval={iv}&limit={limit}"),
+        ("https://fapi.binance.com", f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={iv}&limit={limit}"),
     ]
-    import httpx
-    for u in endpoints:
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for host, u in endpoints:
+            if is_host_in_cooldown(host):
+                continue
+            try:
                 resp = await client.get(u, headers={"User-Agent": "TradeAI-Pro/1.0"})
+                if resp.status_code in (403, 418, 429, 451):
+                    mark_host_geo_blocked(host, status_code=resp.status_code)
+                    continue
                 if resp.status_code == 200:
                     data = resp.json()
                     if isinstance(data, list):
-                        _binance_klines_cache[cache_key] = {"timestamp": now, "payload": data}
+                        _lru_cache_set(_binance_klines_cache, cache_key, {"timestamp": now, "payload": data})
                         return JSONResponse(
                             content=data,
                             headers={"Cache-Control": "public, max-age=20", "X-Cache": "MISS"},
                         )
-        except Exception as exc:
-            logger.warning("Binance klines proxy fetch failed for %s: %s", u, exc)
+            except Exception as exc:
+                logger.warning("Binance klines proxy fetch failed for %s: %s", u, exc)
 
     if cached:
         return JSONResponse(content=cached["payload"], headers={"Cache-Control": "public, max-age=5", "X-Cache": "STALE"})
@@ -2696,4 +2747,116 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
             "error": str(exc),
 
         }
+
+
+@router.get("/api/crypto/derivatives/{symbol}")
+async def get_crypto_derivatives(
+    symbol: str,
+    force_refresh: bool = Query(False, description="Bypass 120s derivatives cache"),
+):
+    """Keyless Binance Futures funding rate, mark/index basis, and OI context."""
+    from agents.execution.market_control import is_crypto_research_allowed
+    if not is_crypto_research_allowed():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex research is currently paused outside the crypto schedule under NSE Focus Mode (Section 6A)."},
+        )
+
+    from agents.data_ingestion.crypto_derivatives import fetch_crypto_derivatives_snapshot
+
+    data = await asyncio.to_thread(
+        fetch_crypto_derivatives_snapshot,
+        symbol,
+        force_refresh=force_refresh,
+    )
+    if data.get("status") == "unavailable":
+        return JSONResponse(
+            status_code=200,
+            content=data,
+            headers={"Cache-Control": "no-store"},
+        )
+    if force_refresh:
+        return JSONResponse(
+            status_code=200,
+            content=data,
+            headers={"Cache-Control": "no-store"},
+        )
+    return data
+
+
+@router.get("/api/crypto/mtf-setups")
+async def get_crypto_mtf_setups(
+    response: Response,
+    symbols: str = Query(default="BTCUSDT,ETHUSDT,SOLUSDT", description="Comma-separated USDT symbols (max 8)"),
+    mode: str = Query(default="spot", description="spot or perp"),
+    force_refresh: bool = Query(default=False),
+):
+    """
+    Multi-timeframe (1D + 4H + 15m SMC + FAPI funding/OI + 7-Step Gatekeeper)
+    Crypto setup evaluation. Strictly private, no-store because account risk state
+    is embedded in each pair's NO_TRADE / APPROVED_PAPER verdict.
+    """
+    from agents.execution.market_control import is_crypto_research_allowed
+
+    if not is_crypto_research_allowed():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex research is currently paused outside the crypto schedule under NSE Focus Mode (Section 6A)."},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    from agents.market_intelligence.crypto_mtf_scanner import normalize_mtf_symbols, scan_crypto_mtf_setups
+    from api.routers.checklist import _hydrate_engine_risk_state
+
+    sym_list = normalize_mtf_symbols(symbols)
+    if not sym_list:
+        raise HTTPException(status_code=400, detail="No valid USDT symbols provided.")
+    m_clean = str(mode or "spot").strip().lower()
+    if m_clean not in ("spot", "perp"):
+        raise HTTPException(status_code=400, detail="mode must be 'spot' or 'perp'.")
+
+    response.headers["Cache-Control"] = "private, no-store, must-revalidate"
+
+    def _run():
+        rs_payload: dict = {
+            "open_positions_count": None,
+            "consecutive_losses_today": None,
+            "circuit_breaker_active": None,
+        }
+        _hydrate_engine_risk_state(rs_payload)
+        return scan_crypto_mtf_setups(
+            sym_list,
+            mode=m_clean,
+            risk_state=rs_payload,
+            force_refresh=force_refresh,
+        )
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/api/crypto/orderflow/{symbol}")
+async def get_crypto_orderflow(
+    symbol: str,
+    response: Response,
+    force_refresh: bool = Query(default=False),
+):
+    """Keyless Binance Spot vs Perp aggTrades CVD histogram & aggressive trades tape."""
+    from agents.execution.market_control import is_crypto_research_allowed
+    if not is_crypto_research_allowed():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex research is currently paused outside the crypto schedule under NSE Focus Mode (Section 6A)."},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    from agents.data_ingestion.crypto_orderflow import fetch_crypto_orderflow_snapshot
+    data = await asyncio.to_thread(fetch_crypto_orderflow_snapshot, symbol, force_refresh=force_refresh)
+    if data.get("status") == "unavailable" or force_refresh:
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    else:
+        response.headers["Cache-Control"] = "public, max-age=10, s-maxage=15"
+    return data
+
+
+
 

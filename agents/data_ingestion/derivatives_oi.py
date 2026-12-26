@@ -14,9 +14,8 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-# Bounded in-memory derivatives cache
-_oi_cache: dict[str, Any] = {}
-_last_oi_fetch_ts: float = 0.0
+# Bounded per-symbol in-memory derivatives cache: symbol -> (timestamp, payload)
+_oi_cache_by_symbol: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SECONDS: float = 180.0  # 3 minutes
 _prev_total_oi_by_symbol: dict[str, int] = {}
 
@@ -159,21 +158,21 @@ def _fetch_derivatives_sync(index_symbol: str = "NIFTY") -> dict[str, Any]:
 
 
 async def get_derivatives_intelligence(index_symbol: str = "NIFTY", force_refresh: bool = False) -> dict[str, Any]:
-    """Get derivatives open interest and PCR intelligence asynchronously with TTL cache."""
-    global _oi_cache, _last_oi_fetch_ts
+    """Get derivatives open interest and PCR intelligence asynchronously with per-symbol TTL cache."""
+    key = (index_symbol or "NIFTY").strip().upper()
     now = time.time()
-    if not force_refresh and _oi_cache and (now - _last_oi_fetch_ts < _CACHE_TTL_SECONDS):
-        return dict(_oi_cache)
+    cached = _oi_cache_by_symbol.get(key)
+    if not force_refresh and cached is not None and (now - cached[0] < _CACHE_TTL_SECONDS):
+        return dict(cached[1])
 
     try:
         data = await asyncio.to_thread(_fetch_derivatives_sync, index_symbol)
-        _oi_cache = data
-        _last_oi_fetch_ts = now
-        return dict(_oi_cache)
+        _oi_cache_by_symbol[key] = (now, data)
+        return dict(data)
     except Exception as exc:
-        log.warning("[DerivativesOI] Async fetch error: %s", exc)
-        if _oi_cache:
-            stale = dict(_oi_cache)
+        log.warning("[DerivativesOI] Async fetch error (%s): %s", key, exc)
+        if cached is not None:
+            stale = dict(cached[1])
             stale["stale"] = True
             return stale
         return {

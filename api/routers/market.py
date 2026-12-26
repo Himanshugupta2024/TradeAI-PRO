@@ -4300,6 +4300,29 @@ async def get_fno_underlyings():
     }
 
 
+@router.get("/api/fno/chain/{symbol}")
+async def get_fno_option_chain(
+    symbol: str,
+    response: Response,
+    spot: float = 0.0,
+    wings: Annotated[int, Query(ge=1, le=20)] = 10,
+):
+    """Symmetric Call <-> Strike <-> Put Option Chain matrix (honest empty shell when Box C offline)."""
+    from api.fno_client import fetch_fno_chain
+    sym = symbol.strip().upper().replace(".NS", "")
+    resolved_spot = spot
+    if resolved_spot <= 0:
+        spots_map = await asyncio.to_thread(_resolve_fno_spots_sync, [sym])
+        if sym in spots_map:
+            resolved_spot = spots_map[sym][0]
+    data = await fetch_fno_chain(sym, spot=resolved_spot, wings=wings)
+    if data.get("status") != "live":
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    else:
+        response.headers["Cache-Control"] = "public, max-age=10, s-maxage=20"
+    return data
+
+
 @router.get("/api/fno/overview")
 async def get_fno_overview(
     universe: Annotated[str, Query(description="'core' (8 benchmarks) or 'all' (up to 40 F&O underlyings)")] = "core",

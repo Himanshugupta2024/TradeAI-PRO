@@ -355,6 +355,15 @@ def screen_broad_universe(
     candidates: list[StageACandidate] = []
     for idx, row in enumerate(preliminary):
         vol_suit = _volatility_suitability_score(row["atr_pct"], row["range_exp"])
+        open_px = float(row["open_price"] or 0.0)
+        high_px = float(row["high_price"] or 0.0)
+        low_px = float(row["low_price"] or 0.0)
+        ltp_px = float(row["ltp"] or 0.0)
+        avg_range_50 = float(row["baseline"].get("avg_range_50d") or (row["prev_close"] * row["atr_pct"] / 100.0) or 0.0)
+        up_ext = max(0.0, high_px - open_px) if open_px > 0 else 0.0
+        down_ext = max(0.0, open_px - low_px) if open_px > 0 else 0.0
+        one_dir = bool(open_px > 0 and ((up_ext > 2.0 * down_ext) or (down_ext > 2.0 * up_ext)))
+        dir_strength = round(abs(ltp_px - open_px) / avg_range_50, 2) if (one_dir and avg_range_50 > 0) else 0.0
         score_a = (
             0.22 * rvol_pcts[idx]
             + 0.20 * mom_pcts[idx]
@@ -411,6 +420,8 @@ def screen_broad_universe(
                     "sec_pct": round(sec_pcts[idx], 1),
                     "vol_suit": round(vol_suit, 1),
                     "gap_pct_rank": round(gap_pcts[idx], 1),
+                    "directional_strength": dir_strength,
+                    "is_one_directional": 1.0 if one_dir else 0.0,
                 },
                 reasons=reasons,
             )

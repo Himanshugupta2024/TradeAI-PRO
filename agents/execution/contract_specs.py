@@ -1,0 +1,367 @@
+"""
+Exchange Contract Specs & Realistic Paper-Fill Simulation (Strict Paper-Only).
+
+Provides Decimal-safe execution realism across NSE Equities, NSE Futures,
+Crypto Spot/Perp, and Forex without mutating existing NSE statutory profiles
+in `agents/execution/trade_costs.py`.
+
+All default spread/slippage/fee constants are explicitly tagged as
+`ESTIMATED_REFERENCE_PROFILE` (never represented as live broker quotes).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+from typing import Any, Dict, Optional
+
+from agents.execution.currency import to_decimal
+from agents.execution.trade_costs import estimate_trade_costs
+
+
+@dataclass(frozen=True)
+class ContractSpec:
+    market: str
+    tick_size: Decimal
+    lot_size: Decimal
+    qty_step: Decimal
+    default_spread_bps: Decimal
+    default_slippage_bps: Decimal
+    taker_fee_bps_per_side: Decimal
+    funding_interval_hours: int
+    spec_source: str = "ESTIMATED_REFERENCE_PROFILE"
+
+
+_NSE_EQUITY_SPEC = ContractSpec(
+    market="NSE_EQUITY",
+    tick_size=Decimal("0.05"),
+    lot_size=Decimal("1"),
+    qty_step=Decimal("1"),
+    default_spread_bps=Decimal("3.0"),
+    default_slippage_bps=Decimal("5.0"),
+    taker_fee_bps_per_side=Decimal("0.0"),  # covered by statutory trade_costs.py
+    funding_interval_hours=0,
+)
+
+_CRYPTO_SPOT_SPEC = ContractSpec(
+    market="CRYPTO_SPOT",
+    tick_size=Decimal("0.01"),
+    lot_size=Decimal("0.0001"),
+    qty_step=Decimal("0.0001"),
+    default_spread_bps=Decimal("4.0"),
+    default_slippage_bps=Decimal("5.0"),
+    taker_fee_bps_per_side=Decimal("10.0"),  # ~0.10% typical spot taker
+    funding_interval_hours=0,
+)
+
+_CRYPTO_PERP_SPEC = ContractSpec(
+    market="CRYPTO_PERP",
+    tick_size=Decimal("0.10"),
+    lot_size=Decimal("0.001"),
+    qty_step=Decimal("0.001"),
+    default_spread_bps=Decimal("3.0"),
+    default_slippage_bps=Decimal("5.0"),
+    taker_fee_bps_per_side=Decimal("5.0"),  # ~0.05% typical perp taker
+    funding_interval_hours=8,
+)
+
+_FOREX_MAJOR_SPEC = ContractSpec(
+    market="FOREX",
+    tick_size=Decimal("0.0001"),
+    lot_size=Decimal("1000"),  # micro-lot reference
+    qty_step=Decimal("1"),
+    default_spread_bps=Decimal("1.5"),
+    default_slippage_bps=Decimal("1.0"),
+    taker_fee_bps_per_side=Decimal("0.5"),
+    funding_interval_hours=24,
+)
+
+_FOREX_JPY_SPEC = ContractSpec(
+    market="FOREX_JPY",
+    tick_size=Decimal("0.01"),
+    lot_size=Decimal("1000"),
+    qty_step=Decimal("1"),
+    default_spread_bps=Decimal("1.5"),
+    default_slippage_bps=Decimal("1.0"),
+    taker_fee_bps_per_side=Decimal("0.5"),
+    funding_interval_hours=24,
+)
+
+_INDEX_FUTURES_SPECS: Dict[str, ContractSpec] = {
+    "NIFTY": ContractSpec(
+        market="NSE_FUTURES",
+        tick_size=Decimal("0.05"),
+        lot_size=Decimal("75"),
+        qty_step=Decimal("75"),
+        default_spread_bps=Decimal("1.5"),
+        default_slippage_bps=Decimal("2.5"),
+        taker_fee_bps_per_side=Decimal("2.0"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "BANKNIFTY": ContractSpec(
+        market="NSE_FUTURES",
+        tick_size=Decimal("0.05"),
+        lot_size=Decimal("30"),
+        qty_step=Decimal("30"),
+        default_spread_bps=Decimal("2.0"),
+        default_slippage_bps=Decimal("3.0"),
+        taker_fee_bps_per_side=Decimal("2.0"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "FINNIFTY": ContractSpec(
+        market="NSE_FUTURES",
+        tick_size=Decimal("0.05"),
+        lot_size=Decimal("65"),
+        qty_step=Decimal("65"),
+        default_spread_bps=Decimal("2.5"),
+        default_slippage_bps=Decimal("3.5"),
+        taker_fee_bps_per_side=Decimal("2.0"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+}
+
+
+_COMMODITY_DEFAULT_SPEC = ContractSpec(
+    market="COMMODITY",
+    tick_size=Decimal("0.01"),
+    lot_size=Decimal("1"),
+    qty_step=Decimal("1"),
+    default_spread_bps=Decimal("3.0"),
+    default_slippage_bps=Decimal("4.0"),
+    taker_fee_bps_per_side=Decimal("2.5"),  # estimated reference incl. brokerage/CTT proxy
+    funding_interval_hours=0,
+    spec_source="STATIC_REFERENCE_LOT_SPEC",
+)
+
+_COMMODITY_SPECS: Dict[str, ContractSpec] = {
+    "GOLD": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.10"),
+        lot_size=Decimal("10"),  # GOLDM reference (100g = 10 × 10g quotes)
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("2.0"),
+        default_slippage_bps=Decimal("3.0"),
+        taker_fee_bps_per_side=Decimal("2.0"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "SILVER": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.005"),
+        lot_size=Decimal("5"),  # SILVERM reference (5kg)
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("4.0"),
+        taker_fee_bps_per_side=Decimal("2.5"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "CRUDEOIL": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("10"),  # CRUDEOILM reference (10 bbl)
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("4.0"),
+        taker_fee_bps_per_side=Decimal("2.5"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "BRENT": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("1"),
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("4.0"),
+        taker_fee_bps_per_side=Decimal("2.5"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "NATURALGAS": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.001"),
+        lot_size=Decimal("1250"),
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("5.0"),
+        default_slippage_bps=Decimal("6.0"),
+        taker_fee_bps_per_side=Decimal("3.0"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+    "COPPER": ContractSpec(
+        market="COMMODITY",
+        tick_size=Decimal("0.0005"),
+        lot_size=Decimal("2500"),
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("4.0"),
+        taker_fee_bps_per_side=Decimal("2.5"),
+        funding_interval_hours=0,
+        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    ),
+}
+_COMMODITY_SPECS["GOLDM"] = _COMMODITY_SPECS["GOLD"]
+_COMMODITY_SPECS["SILVERM"] = _COMMODITY_SPECS["SILVER"]
+_COMMODITY_SPECS["CRUDEOILM"] = _COMMODITY_SPECS["CRUDEOIL"]
+
+
+def resolve_contract_spec(symbol: str, *, market_hint: str = "") -> ContractSpec:
+    """Resolve Decimal contract specifications for NSE, F&O, Crypto, Forex, or Commodity."""
+    sym = str(symbol or "").strip().upper()
+    hint = str(market_hint or "").strip().upper()
+
+    if hint in ("COMMODITY", "MCX") or sym in ("GC=F", "SI=F", "CL=F", "BZ=F", "NG=F", "HG=F"):
+        ticker_map = {"GC=F": "GOLD", "SI=F": "SILVER", "CL=F": "CRUDEOIL", "BZ=F": "BRENT", "NG=F": "NATURALGAS", "HG=F": "COPPER"}
+        key = ticker_map.get(sym, sym)
+        return _COMMODITY_SPECS.get(key, _COMMODITY_DEFAULT_SPEC)
+    if hint == "CRYPTO_PERP":
+        return _CRYPTO_PERP_SPEC
+    if hint == "CRYPTO" or hint == "CRYPTO_SPOT" or sym.endswith("USDT") or sym.endswith("FDUSD"):
+        return _CRYPTO_PERP_SPEC if "PERP" in sym else _CRYPTO_SPOT_SPEC
+    if hint == "FOREX" or (len(sym) == 7 and sym[3] in ("/", "_") and sym.replace("/", "").replace("_", "").isalpha()):
+        return _FOREX_JPY_SPEC if "JPY" in sym else _FOREX_MAJOR_SPEC
+
+    clean_root = sym.replace(".NS", "").replace("FUT", "").strip()
+    if hint in ("FUTURES", "FNO", "NSE_FUTURES") and clean_root in _INDEX_FUTURES_SPECS:
+        return _INDEX_FUTURES_SPECS[clean_root]
+    if clean_root in _INDEX_FUTURES_SPECS and sym.endswith("FUT"):
+        return _INDEX_FUTURES_SPECS[clean_root]
+    return _NSE_EQUITY_SPEC
+
+
+def quantize_price_to_tick(price: float | Decimal, tick_size: Decimal) -> Decimal:
+    """Round price to the nearest exchange tick size."""
+    p = to_decimal(price)
+    if tick_size <= Decimal("0"):
+        return p
+    return (p / tick_size).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * tick_size
+
+
+def quantize_qty_to_step(quantity: float | Decimal, step_size: Decimal) -> Decimal:
+    """Round quantity DOWN to exchange step/lot size so risk caps are never exceeded."""
+    q = to_decimal(quantity)
+    if q <= Decimal("0") or step_size <= Decimal("0"):
+        return Decimal("0")
+    return (q / step_size).to_integral_value(rounding=ROUND_DOWN) * step_size
+
+
+def simulate_realistic_fill(
+    direction: str,
+    reference_price: float | Decimal,
+    *,
+    spec: ContractSpec,
+    is_entry: bool = True,
+    bid: Optional[float] = None,
+    ask: Optional[float] = None,
+    slippage_bps: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Compute realistic side-aware paper fill incorporating bid/ask spread and
+    adverse slippage (BUY fills higher, SELL fills lower).
+    """
+    d = str(direction or "LONG").strip().upper()
+    is_buy = (d in ("LONG", "BUY")) if is_entry else (d in ("SHORT", "SELL"))
+    ref = to_decimal(reference_price)
+    if ref <= Decimal("0"):
+        return {"fill_price": 0.0, "spread_cost_bps": 0.0, "slippage_bps": 0.0, "source": "INVALID_PRICE"}
+
+    if bid is not None and ask is not None and bid > 0 and ask >= bid:
+        base_px = to_decimal(ask if is_buy else bid)
+        mid = (to_decimal(bid) + to_decimal(ask)) / Decimal("2")
+        spread_bps = ((to_decimal(ask) - to_decimal(bid)) / mid * Decimal("10000")) if mid > 0 else Decimal("0")
+        half_spread_bps = spread_bps / Decimal("2")
+        quote_mode = "BID_ASK_LIVE"
+    else:
+        half_spread_bps = spec.default_spread_bps / Decimal("2")
+        mult_sp = Decimal("1") + (half_spread_bps / Decimal("10000")) * (Decimal("1") if is_buy else Decimal("-1"))
+        base_px = ref * mult_sp
+        quote_mode = "ESTIMATED_SPREAD"
+
+    slip_b = to_decimal(slippage_bps) if slippage_bps is not None else spec.default_slippage_bps
+    if slip_b < Decimal("0"):
+        slip_b = Decimal("0")
+    mult_sl = Decimal("1") + (slip_b / Decimal("10000")) * (Decimal("1") if is_buy else Decimal("-1"))
+    raw_fill = base_px * mult_sl
+    tick_fill = quantize_price_to_tick(raw_fill, spec.tick_size)
+
+    return {
+        "fill_price": float(tick_fill),
+        "reference_price": float(ref),
+        "side": "BUY" if is_buy else "SELL",
+        "half_spread_bps": round(float(half_spread_bps), 3),
+        "slippage_bps": round(float(slip_b), 3),
+        "quote_mode": quote_mode,
+        "paper_only": True,
+    }
+
+
+def estimate_market_all_in_costs(
+    *,
+    symbol: str,
+    direction: str,
+    entry_price: float,
+    exit_price: float,
+    quantity: float,
+    signal_type: str = "",
+    market_hint: str = "",
+    holding_hours: float = 0.0,
+    funding_rate_8h: Optional[float] = None,
+    rollover_bps: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Estimate all-in round-trip execution cost including NSE statutory fees
+    (via `trade_costs.py`), estimated Crypto/Forex taker fees, optional Crypto
+    8h funding accrual, and optional F&O rollover cost.
+    """
+    spec = resolve_contract_spec(symbol, market_hint=market_hint)
+    qty_d = to_decimal(quantity)
+    avg_notional = ((to_decimal(entry_price) + to_decimal(exit_price)) / Decimal("2")) * qty_d
+    if avg_notional <= Decimal("0"):
+        return {
+            "market": spec.market,
+            "cost_basis": spec.spec_source,
+            "trading_fee": 0.0,
+            "funding_cost": 0.0,
+            "rollover_cost": 0.0,
+            "total_cost": 0.0,
+        }
+
+    if spec.market == "NSE_EQUITY":
+        nse_est = estimate_trade_costs(
+            entry_price=entry_price,
+            exit_price=exit_price,
+            quantity=quantity,
+            symbol=symbol,
+            signal_type=signal_type,
+        )
+        trading_fee = to_decimal(nse_est["total_cost"])
+        cost_basis = f"NSE_STATUTORY:{nse_est['profile']}"
+    else:
+        fee_bps_rt = spec.taker_fee_bps_per_side * Decimal("2")
+        trading_fee = (avg_notional * fee_bps_rt / Decimal("10000"))
+        cost_basis = f"ESTIMATED_FEE_PROFILE:{spec.market}"
+
+    funding_cost = Decimal("0")
+    if spec.funding_interval_hours > 0 and holding_hours > 0 and funding_rate_8h is not None:
+        periods = Decimal(str(math.floor(holding_hours / spec.funding_interval_hours)))
+        d = str(direction or "LONG").strip().upper()
+        # Positive funding: LONG pays (+cost), SHORT receives (-cost).
+        sign = Decimal("1") if d in ("LONG", "BUY") else Decimal("-1")
+        funding_cost = avg_notional * to_decimal(funding_rate_8h) * periods * sign
+
+    roll_cost = (avg_notional * to_decimal(max(0.0, rollover_bps)) / Decimal("10000"))
+    total = (trading_fee + funding_cost + roll_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    return {
+        "market": spec.market,
+        "cost_basis": cost_basis,
+        "trading_fee": float(trading_fee.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "funding_cost": float(funding_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "rollover_cost": float(roll_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "total_cost": float(total),
+        "spec": {k: str(v) if isinstance(v, Decimal) else v for k, v in asdict(spec).items()},
+    }
