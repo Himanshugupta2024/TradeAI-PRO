@@ -2586,6 +2586,130 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
     padding: 5px 6px 5px 8px;
   }
 }
+.cx-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs, 4px);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-num);
+  font-size: 0.62rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  max-width: 158px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cx-status-pill.is-wait { color: var(--warn-text); border-color: rgba(245, 158, 11, 0.36); background: var(--warn-soft); }
+.cx-status-pill.is-ready-long { color: #fff; border-color: #15803d; background: #15803d; }
+.cx-status-pill.is-ready-short { color: #fff; border-color: #b91c1c; background: #b91c1c; }
+.cx-status-pill.is-hit { color: var(--bear-text); border-color: rgba(239, 68, 68, 0.42); background: var(--bear-soft); }
+.cx-bell-btn { position: relative; padding-left: 6px; padding-right: 6px; }
+.cx-bell-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 99px;
+  background: #b91c1c;
+  color: #fff;
+  font-family: var(--font-num);
+  font-size: 0.56rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.cx-bell-badge[hidden] { display: none; }
+.cx-alert-menu {
+  width: min(320px, calc(100vw - 24px));
+  max-height: 76vh;
+  overflow-y: auto;
+  padding: 8px;
+  gap: 6px;
+}
+@media (max-width: 640px) {
+  .cx-alert-menu {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: 72px;
+    width: auto;
+    max-height: calc(100vh - 96px);
+    z-index: 120;
+  }
+}
+.cx-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.cx-alert-actions { display: flex; align-items: center; gap: 4px; }
+.cx-alert-sec { display: flex; flex-direction: column; gap: 4px; }
+.cx-alert-sec-lbl {
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.cx-watch-form { display: flex; gap: 4px; align-items: center; }
+.cx-watch-form select,
+.cx-watch-form input {
+  background: var(--surface-input);
+  color: var(--text-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-family: var(--font-num);
+  font-size: 0.66rem;
+}
+.cx-watch-form input { flex: 1; min-width: 0; }
+.cx-alert-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--surface-1);
+  font-size: 0.64rem;
+  cursor: pointer;
+}
+.cx-alert-row:hover { background: var(--surface-3); }
+.cx-alert-row.is-long { border-left: 3px solid var(--bull); }
+.cx-alert-row.is-short { border-left: 3px solid var(--bear); }
+.cx-alert-row.is-watch { border-left: 3px solid var(--accent-brand); }
+.cx-alert-meta {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  font-size: 0.60rem;
+}
+.cx-alert-empty {
+  color: var(--text-3);
+  font-size: 0.63rem;
+  padding: 6px 4px;
+  text-align: center;
+}
 .cx-ind-menu.is-open { display: flex; }
 .cx-ind-item {
   display: flex;
@@ -3358,6 +3482,41 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                 <div class="cx-set-row"><span>SMA</span><span style="display:flex;gap:4px;"><input type="number" id="cxSetSmaP" min="5" max="200" value="20" style="width:46px;" onchange="updateChartPref('smaPeriod', Number(this.value))"><input type="color" id="cxSetSmaCol" value="#f59e0b" onchange="updateChartColor('sma', this.value)"></span></div>
                 <div class="cx-ind-sep" style="height:1px;background:var(--border-subtle);margin:4px 0;"></div>
                 <button type="button" class="cx-ind-item" onclick="resetChartScaleAndLive()" style="width:100%;text-align:left;background:none;border:0;color:var(--accent-brand);font-weight:700;cursor:pointer;">Reset Scale &amp; Snap Live</button>
+              </div>
+            </div>
+            <button type="button" class="cx-status-pill is-wait" id="cxChartStatusPill" title="Chart entry status — click to open Signal Ticket" onclick="focusSignalTicketFromBanner()">WAIT</button>
+            <div class="cx-ind-wrap">
+              <button type="button" class="mtf-btn cx-bell-btn" id="cxAlertBellBtn" aria-expanded="false" aria-controls="cxAlertMenu" title="Paper entry alerts, 4H/1D scanner &amp; price watches" onclick="toggleAlertMenu(event)">🔔<span class="cx-bell-badge" id="cxAlertBellBadge" hidden>0</span></button>
+              <div class="cx-ind-menu cx-alert-menu" id="cxAlertMenu" role="dialog" aria-label="Paper entry alerts and watch levels">
+                <div class="cx-alert-head">
+                  <span>Entry Alerts · Paper</span>
+                  <span class="cx-alert-actions">
+                    <button type="button" class="mtf-btn" id="cxSoundToggleBtn" style="padding:1px 5px;font-size:.6rem;" title="Toggle alert sound chime" onclick="toggleAlertSound()">🔇 Mute</button>
+                    <button type="button" class="mtf-btn" id="cxScanNowBtn" style="padding:1px 5px;font-size:.6rem;" title="Scan BTC/ETH/SOL/BNB/XRP 4H &amp; 1D now" onclick="runBgCryptoEntryScan(true)">Scan 4H/1D</button>
+                  </span>
+                </div>
+                <div class="cx-alert-sec">
+                  <div class="cx-alert-sec-lbl">
+                    <span>Price Watch (<span id="cxWatchSymLbl">BTCUSDT</span>)</span>
+                    <button type="button" class="mtf-btn" id="cxQuickWatchResBtn" style="padding:0 5px;font-size:.58rem;display:none;" onclick="quickWatchNearestLevel()">+ Watch RES</button>
+                  </div>
+                  <div class="cx-watch-form">
+                    <select id="cxWatchDir" aria-label="Watch condition">
+                      <option value="ABOVE">&gt;=</option>
+                      <option value="BELOW">&lt;=</option>
+                    </select>
+                    <input type="number" id="cxWatchPrice" step="any" placeholder="Target price" aria-label="Watch target price">
+                    <button type="button" class="mtf-btn active" style="padding:2px 7px;font-size:.62rem;" onclick="addWatchAlertFromUi()">Add</button>
+                  </div>
+                  <div id="cxWatchList" style="display:flex;flex-direction:column;gap:3px;"></div>
+                </div>
+                <div class="cx-alert-sec">
+                  <div class="cx-alert-sec-lbl">
+                    <span>Recent Triggers (<span id="cxScanStatusLbl">idle</span>)</span>
+                    <button type="button" class="mtf-btn" style="padding:0 5px;font-size:.58rem;" onclick="clearAlertHistory()">Clear</button>
+                  </div>
+                  <div id="cxAlertHistoryList" style="display:flex;flex-direction:column;gap:3px;"></div>
+                </div>
               </div>
             </div>
             <button type="button" class="mtf-btn" id="btnReplayToggle" aria-pressed="false" title="Bar Replay Mode (practice on historical candles)" onclick="toggleBarReplay()">Replay</button>
@@ -4322,7 +4481,11 @@ function updateChartColor(key, hex) {
 function toggleChartSettingsMenu(ev) {
   if (ev) ev.stopPropagation();
   document.getElementById('cxIndMenu')?.classList.remove('is-open');
+  document.getElementById('cxIndMenuBtn')?.setAttribute('aria-expanded', 'false');
   document.getElementById('cxTfMenu')?.classList.remove('is-open');
+  document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxAlertMenu')?.classList.remove('is-open');
+  document.getElementById('cxAlertBellBtn')?.setAttribute('aria-expanded', 'false');
   const menu = document.getElementById('cxSettingsMenu');
   const btn = document.getElementById('cxSettingsMenuBtn');
   if (!menu) return;
@@ -5066,6 +5229,7 @@ function drawDetailChart(canvas, kd) {
   }
   ctx.textAlign = 'left';
   if (typeof renderTvSignalCard === 'function') renderTvSignalCard(selectedCoinSymbol, tf, tradeBox, tl);
+  if (typeof updateChartStatusPill === 'function') updateChartStatusPill(selectedCoinSymbol, tf, tradeBox);
   if (typeof maybeNotifyChartEntry === 'function') maybeNotifyChartEntry(selectedCoinSymbol, tf, tradeBox);
 }
 
@@ -7292,8 +7456,9 @@ function initBinanceMiniTickerStream() {
           chgEl.firstChild.nodeValue = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% `;
           chgEl.className = `coin-change ${pct >= 0 ? 'up' : 'down'}`;
         }
-        // Check active paper alerts across ALL 6 Hero Coins using exact live tick price (never 24h high/low)
+        // Check active paper alerts & custom price watches across live ticks
         _checkActiveAlertsOnTick(sym, price, price, price);
+        if (typeof _checkWatchAlertsOnTick === 'function') _checkWatchAlertsOnTick(sym, price);
       } catch (_) {}
     };
     ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -8057,13 +8222,328 @@ const _activeTrailingSlBySymbol = {};
 const _chartOverlays = { ema: true, sma: false, bb: false, vwap: false, vol: true, tl: true, rr: true, sr: true, ob: true, fvg: false, bos: false, vp: false };
 let _lastTradeBox = null;
 const _ENTRY_NOTIF_KEY = 'tradeai_entry_notifs_v1';
+const _ALERT_HIST_KEY = 'tradeai_alert_history_v1';
+const _WATCH_ALERTS_KEY = 'tradeai_watch_alerts_v1';
+const _ALERT_SOUND_KEY = 'tradeai_alert_sound_v1';
+const _BG_SCAN_SYMS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
+const _BG_SCAN_TFS = ['1d', '4h'];
 const _entryNotifSeen = new Set((() => {
   try {
     const raw = JSON.parse(localStorage.getItem(_ENTRY_NOTIF_KEY) || '[]');
     return Array.isArray(raw) ? raw.slice(-50) : [];
   } catch (_) { return []; }
 })());
+let _alertHistory = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_ALERT_HIST_KEY) || '[]');
+    return Array.isArray(raw) ? raw.slice(0, 30) : [];
+  } catch (_) { return []; }
+})();
+let _watchAlerts = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_WATCH_ALERTS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.slice(0, 20) : [];
+  } catch (_) { return []; }
+})();
+let _alertSoundEnabled = (() => {
+  try { return localStorage.getItem(_ALERT_SOUND_KEY) === '1'; } catch (_) { return false; }
+})();
+let _unreadAlertCount = 0;
+let _bgScanBusy = false;
+let _nearestWatchCandidate = null;
 let _entryBannerTimer = null;
+
+function _saveAlertStorage() {
+  try { localStorage.setItem(_ALERT_HIST_KEY, JSON.stringify(_alertHistory.slice(0, 30))); } catch (_) {}
+  try { localStorage.setItem(_WATCH_ALERTS_KEY, JSON.stringify(_watchAlerts.slice(0, 20))); } catch (_) {}
+}
+
+function _playEntryChime(isShort) {
+  if (!_alertSoundEnabled) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ac = new AC();
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isShort ? 440 : 660, ac.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(isShort ? 330 : 880, ac.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.06, ac.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.24);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start();
+    osc.stop(ac.currentTime + 0.25);
+  } catch (_) {}
+}
+
+function _syncAlertBellBadge() {
+  const b = document.getElementById('cxAlertBellBadge');
+  if (!b) return;
+  if (_unreadAlertCount > 0) {
+    b.textContent = _unreadAlertCount > 9 ? '9+' : String(_unreadAlertCount);
+    b.hidden = false;
+  } else {
+    b.hidden = true;
+  }
+}
+
+function _syncSoundBtn() {
+  const btn = document.getElementById('cxSoundToggleBtn');
+  if (!btn) return;
+  btn.textContent = _alertSoundEnabled ? '🔔 Sound' : '🔇 Mute';
+  btn.classList.toggle('active', _alertSoundEnabled);
+}
+
+function toggleAlertSound() {
+  _alertSoundEnabled = !_alertSoundEnabled;
+  try { localStorage.setItem(_ALERT_SOUND_KEY, _alertSoundEnabled ? '1' : '0'); } catch (_) {}
+  _syncSoundBtn();
+  if (_alertSoundEnabled) _playEntryChime(false);
+}
+
+function toggleAlertMenu(ev) {
+  if (ev) ev.stopPropagation();
+  document.getElementById('cxIndMenu')?.classList.remove('is-open');
+  document.getElementById('cxIndMenuBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxTfMenu')?.classList.remove('is-open');
+  document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxSettingsMenu')?.classList.remove('is-open');
+  document.getElementById('cxSettingsMenuBtn')?.setAttribute('aria-expanded', 'false');
+  const menu = document.getElementById('cxAlertMenu');
+  const btn = document.getElementById('cxAlertBellBtn');
+  if (!menu) return;
+  const open = menu.classList.toggle('is-open');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    if (window.innerWidth <= 640 && btn && typeof btn.getBoundingClientRect === 'function') {
+      const topPx = Math.max(12, Math.min(window.innerHeight - 240, Math.round(btn.getBoundingClientRect().bottom + 6)));
+      menu.style.top = `${topPx}px`;
+    } else {
+      menu.style.top = '';
+    }
+    _unreadAlertCount = 0;
+    _syncAlertBellBadge();
+    renderAlertCenter();
+  }
+}
+
+function _jumpToAlertSymbolTf(sym, tf) {
+  document.getElementById('cxAlertMenu')?.classList.remove('is-open');
+  document.getElementById('cxAlertBellBtn')?.setAttribute('aria-expanded', 'false');
+  const targetTf = String(tf || '1d').toLowerCase();
+  if (targetTf && targetTf !== signalTimeframe) setDetailChartTf(targetTf);
+  if (sym && sym !== selectedCoinSymbol) void selectCoinFromUI(sym, false);
+}
+
+function renderAlertCenter() {
+  _syncSoundBtn();
+  const symLbl = document.getElementById('cxWatchSymLbl');
+  if (symLbl) symLbl.textContent = selectedCoinSymbol || 'BTCUSDT';
+  const qBtn = document.getElementById('cxQuickWatchResBtn');
+  if (qBtn) {
+    if (_nearestWatchCandidate && _nearestWatchCandidate.symbol === (selectedCoinSymbol || 'BTCUSDT')) {
+      const bo = window.TradeAIBreakout;
+      const pTxt = bo && bo.fmtPrice ? bo.fmtPrice(_nearestWatchCandidate.price) : String(_nearestWatchCandidate.price);
+      qBtn.textContent = `+ Watch ${_nearestWatchCandidate.dir === 'ABOVE' ? '>' : '<'} ${pTxt}`;
+      qBtn.style.display = 'inline-flex';
+    } else {
+      qBtn.style.display = 'none';
+    }
+  }
+  const wList = document.getElementById('cxWatchList');
+  if (wList) {
+    const activeW = _watchAlerts.filter((w) => !w.triggered);
+    wList.innerHTML = activeW.length
+      ? activeW.map((w) => {
+          const bo = window.TradeAIBreakout;
+          const pTxt = bo && bo.fmtPrice ? bo.fmtPrice(w.price) : String(w.price);
+          return `<div class="cx-alert-row is-watch" onclick="_jumpToAlertSymbolTf('${escapeHtml(w.symbol)}','${escapeHtml(w.tf || signalTimeframe)}')">` +
+            `<div><strong>${escapeHtml(w.symbol)} ${w.dir === 'ABOVE' ? '>=' : '<='} ${escapeHtml(pTxt)}</strong><div class="cx-alert-meta">Watch · live tick</div></div>` +
+            `<button type="button" class="cx-entry-banner-close" title="Remove watch" onclick="event.stopPropagation();removeWatchAlert('${escapeHtml(w.id)}')">×</button>` +
+          `</div>`;
+        }).join('')
+      : `<div class="cx-alert-empty">No active price watches yet.</div>`;
+  }
+  const hList = document.getElementById('cxAlertHistoryList');
+  if (hList) {
+    hList.innerHTML = _alertHistory.length
+      ? _alertHistory.map((item) => {
+          const cls = item.kind === 'WATCH' ? 'is-watch' : (item.direction === 'SHORT' ? 'is-short' : 'is-long');
+          const tStr = item.ts ? new Date(item.ts).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
+          return `<div class="cx-alert-row ${cls}" onclick="_jumpToAlertSymbolTf('${escapeHtml(item.symbol)}','${escapeHtml(item.tf || '1d')}')">` +
+            `<div style="min-width:0;"><strong>${escapeHtml(item.title)}</strong><div class="cx-alert-meta">${escapeHtml(item.detail)}</div></div>` +
+            `<span class="cx-alert-meta" style="flex:none;">${escapeHtml(tStr)}</span>` +
+          `</div>`;
+        }).join('')
+      : `<div class="cx-alert-empty">No validated entries yet — waits for clean R:R &amp; 4H/1D breakouts.</div>`;
+  }
+}
+
+function addWatchAlertFromUi() {
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  const dir = document.getElementById('cxWatchDir')?.value === 'BELOW' ? 'BELOW' : 'ABOVE';
+  const pxInput = document.getElementById('cxWatchPrice');
+  const px = Number(pxInput?.value);
+  if (!Number.isFinite(px) || px <= 0) {
+    if (typeof showToast === 'function') showToast('Enter a valid watch target price.', 'info');
+    return;
+  }
+  const id = `w_${sym}_${dir}_${px}_${Date.now()}`;
+  _watchAlerts.unshift({ id, symbol: sym, tf: signalTimeframe, dir, price: px, triggered: false, createdAt: Date.now() });
+  _watchAlerts = _watchAlerts.slice(0, 20);
+  _saveAlertStorage();
+  if (pxInput) pxInput.value = '';
+  renderAlertCenter();
+  if (typeof showToast === 'function') showToast(`Watch added: ${sym} ${dir === 'ABOVE' ? '>=' : '<='} ${px}`, 'info');
+}
+
+function quickWatchNearestLevel() {
+  if (!_nearestWatchCandidate) return;
+  const { symbol, dir, price } = _nearestWatchCandidate;
+  if (_watchAlerts.some((w) => !w.triggered && w.symbol === symbol && w.dir === dir && Math.abs(w.price - price) <= Math.max(1e-8, price * 0.0005))) {
+    if (typeof showToast === 'function') showToast('Watch already active at that level.', 'info');
+    return;
+  }
+  _watchAlerts.unshift({ id: `w_${symbol}_${dir}_${price}_${Date.now()}`, symbol, tf: signalTimeframe, dir, price, triggered: false, createdAt: Date.now() });
+  _watchAlerts = _watchAlerts.slice(0, 20);
+  _saveAlertStorage();
+  renderAlertCenter();
+  if (typeof showToast === 'function') showToast(`Watch added: ${symbol} ${dir === 'ABOVE' ? '>=' : '<='} ${price}`, 'info');
+}
+
+function removeWatchAlert(id) {
+  _watchAlerts = _watchAlerts.filter((w) => w.id !== id);
+  _saveAlertStorage();
+  renderAlertCenter();
+}
+
+function clearAlertHistory() {
+  _alertHistory = [];
+  _unreadAlertCount = 0;
+  _saveAlertStorage();
+  _syncAlertBellBadge();
+  renderAlertCenter();
+}
+
+function _emitEntryNotification({ id, kind = 'ENTRY', sym, tf, direction, srcLabel, entryTxt, slTxt, tp1Txt, rrTxt, titleOverride, detailOverride }) {
+  const isShort = direction === 'SHORT';
+  const dirArrow = kind === 'WATCH' ? '⏰' : (isShort ? '▼' : '▲');
+  const title = titleOverride || `${dirArrow} ${direction} ${sym} · ${String(tf || '').toUpperCase()} (${srcLabel})`;
+  const detail = detailOverride || `Entry ${entryTxt} · SL ${slTxt} · TP1 ${tp1Txt} · ${rrTxt}`;
+  _alertHistory.unshift({ id, kind, symbol: sym, tf: String(tf || '1d').toLowerCase(), direction, title, detail, ts: Date.now() });
+  _alertHistory = _alertHistory.slice(0, 30);
+  _saveAlertStorage();
+  if (!document.getElementById('cxAlertMenu')?.classList.contains('is-open')) {
+    _unreadAlertCount++;
+    _syncAlertBellBadge();
+  } else {
+    renderAlertCenter();
+  }
+  const banner = document.getElementById('cxEntryBanner');
+  if (banner) {
+    banner.classList.toggle('is-short', isShort);
+    banner.innerHTML =
+      `<div class="cx-entry-banner-body" onclick="_jumpToAlertSymbolTf('${escapeHtml(sym)}','${escapeHtml(String(tf || '1d').toLowerCase())}')" title="Open chart for this alert">` +
+        `<div class="cx-entry-banner-top">` +
+          `<span class="cx-entry-banner-dir">${escapeHtml(title)}</span>` +
+          `<span class="cx-entry-banner-tag">${kind === 'WATCH' ? 'WATCH HIT' : 'PAPER ONLY'}</span>` +
+        `</div>` +
+        `<div class="cx-entry-banner-nums">${escapeHtml(detail)}</div>` +
+      `</div>` +
+      `<button type="button" class="cx-entry-banner-close" aria-label="Dismiss entry notification" onclick="dismissChartEntryBanner()">×</button>`;
+    banner.classList.add('is-on');
+    if (_entryBannerTimer) clearTimeout(_entryBannerTimer);
+    _entryBannerTimer = setTimeout(dismissChartEntryBanner, 14000);
+  }
+  const toastMsg = `${title} — ${detail}`;
+  if (typeof showToast === 'function') showToast(toastMsg, 'alert');
+  _playEntryChime(isShort);
+  if (notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification(kind === 'WATCH' ? 'TradeAI PRO — Watch Triggered' : 'TradeAI PRO — Paper Entry', { body: toastMsg, icon: '/favicon.ico' });
+    } catch (_) {}
+  }
+}
+
+function _checkWatchAlertsOnTick(sym, price) {
+  if (!_watchAlerts.length || !Number.isFinite(price) || price <= 0) return;
+  const bo = window.TradeAIBreakout;
+  const fmtP = (v) => (bo && typeof bo.fmtPrice === 'function' ? bo.fmtPrice(v) : String(v ?? '—'));
+  let changed = false;
+  for (const w of _watchAlerts) {
+    if (w.triggered || w.symbol !== sym) continue;
+    const hit = (w.dir === 'ABOVE' && price >= w.price) || (w.dir === 'BELOW' && price <= w.price);
+    if (!hit) continue;
+    w.triggered = true;
+    changed = true;
+    _emitEntryNotification({
+      id: w.id,
+      kind: 'WATCH',
+      sym,
+      tf: w.tf || signalTimeframe,
+      direction: w.dir === 'ABOVE' ? 'LONG' : 'SHORT',
+      srcLabel: 'WATCH',
+      titleOverride: `⏰ WATCH HIT: ${sym} ${w.dir === 'ABOVE' ? '>=' : '<='} ${fmtP(w.price)}`,
+      detailOverride: `Live tick ${fmtP(price)} crossed level — check R:R before entry.`,
+    });
+  }
+  if (changed) _saveAlertStorage();
+}
+
+function updateChartStatusPill(sym, tf, box) {
+  const pill = document.getElementById('cxChartStatusPill');
+  if (!pill) return;
+  // Track nearest blocking RES/SUP level for 1-click watch
+  _nearestWatchCandidate = null;
+  const bo = window.TradeAIBreakout;
+  const kd = typeof getKlineData === 'function' ? getKlineData(sym, tf) : null;
+  const norm = kd ? normalizeKlineKd(kd) : null;
+  if (bo && norm && norm.closes.length >= 16) {
+    const lvls = bo.detectKeyLevels({ o: norm.opens, h: norm.highs, l: norm.lows, c: norm.closes, v: norm.volumes }, 4, 4);
+    const livePx = Number(norm.closes[norm.closes.length - 1]);
+    const resList = lvls.filter((x) => x.kind === 'RES' && x.price > livePx).sort((a, b) => a.price - b.price);
+    const supList = lvls.filter((x) => x.kind === 'SUP' && x.price < livePx).sort((a, b) => b.price - a.price);
+    if (box && box.direction === 'SHORT' && supList.length) {
+      _nearestWatchCandidate = { symbol: sym, dir: 'BELOW', price: Number(supList[0].price) };
+    } else if (resList.length) {
+      _nearestWatchCandidate = { symbol: sym, dir: 'ABOVE', price: Number(resList[0].price) };
+    }
+  }
+  pill.className = 'cx-status-pill';
+  if (!box) {
+    pill.classList.add('is-wait');
+    pill.textContent = 'WAIT · NO BREAK';
+    pill.title = `${sym} ${String(tf || '').toUpperCase()}: No confirmed breakout or OB setup yet.`;
+    return;
+  }
+  const dec = String(box.signalDecision || box.status || '').toUpperCase();
+  if (box.valid === true && (dec === 'BUY_SETUP' || dec === 'SELL_SETUP')) {
+    pill.classList.add(box.direction === 'LONG' ? 'is-ready-long' : 'is-ready-short');
+    pill.textContent = box.direction === 'LONG' ? '▲ LONG READY' : '▼ SHORT READY';
+    pill.title = `Validated paper ${box.direction} setup on ${sym} ${String(tf || '').toUpperCase()} — click for Signal Ticket.`;
+    return;
+  }
+  if (dec === 'SL_HIT' || dec === 'EXPIRED' || dec === 'INVALID_TRADE_PLAN') {
+    pill.classList.add('is-hit');
+    pill.textContent = dec === 'SL_HIT' ? 'SL HIT' : dec;
+    pill.title = box.blockReason || dec;
+    return;
+  }
+  pill.classList.add('is-wait');
+  const rawWhy = String(box.blockReason || dec || 'NO_TRADE');
+  let shortWhy = 'NO SETUP';
+  if (rawWhy.includes('TIMEFRAME_15M_DISABLED')) shortWhy = '15m OFF';
+  else if (rawWhy.includes('OPPOSING_LEVEL_TOO_CLOSE')) shortWhy = 'RES/SUP CLOSE';
+  else if (rawWhy.includes('COST_R_EXCEEDS_MAX')) shortWhy = 'HIGH COST_R';
+  else if (rawWhy.includes('FILL_RR_BELOW_MIN')) shortWhy = 'LOW FILL R:R';
+  else if (rawWhy.includes('CHOPPY')) shortWhy = 'CHOPPY';
+  else if (dec === 'WAIT_FOR_PULLBACK') shortWhy = 'WAIT PULLBACK';
+  else if (dec === 'WAIT_FOR_RETEST') shortWhy = 'WAIT RETEST';
+  pill.textContent = `WAIT · ${shortWhy}`;
+  pill.title = `${sym} ${String(tf || '').toUpperCase()}: ${rawWhy}`;
+}
 
 function dismissChartEntryBanner() {
   if (_entryBannerTimer) { clearTimeout(_entryBannerTimer); _entryBannerTimer = null; }
@@ -8099,41 +8579,106 @@ function maybeNotifyChartEntry(sym, tf, box) {
 
   const bo = window.TradeAIBreakout;
   const fmtP = (v) => (bo && typeof bo.fmtPrice === 'function' ? bo.fmtPrice(v) : String(v ?? '—'));
-  const isShort = box.direction === 'SHORT';
-  const dirArrow = isShort ? '▼' : '▲';
   const srcLabel = src === 'LOCKED_ALERT' ? 'LOCKED' : (src === 'OB_SETUP' ? 'OB SMC' : 'TL BREAK');
   const rrTxt = box.netRr1 != null ? `1:${box.netRr1} net` : (box.rr1 != null ? `1:${box.rr1}` : '—');
-  const entryTxt = fmtP(box.entry);
-  const slTxt = fmtP(box.sl);
-  const tp1Txt = fmtP(box.tp1);
+  _emitEntryNotification({
+    id: sigId,
+    kind: 'ENTRY',
+    sym,
+    tf: tfU,
+    direction: box.direction,
+    srcLabel,
+    entryTxt: fmtP(box.entry),
+    slTxt: fmtP(box.sl),
+    tp1Txt: fmtP(box.tp1),
+    rrTxt,
+  });
+}
 
-  const banner = document.getElementById('cxEntryBanner');
-  if (banner) {
-    banner.classList.toggle('is-short', isShort);
-    banner.innerHTML =
-      `<div class="cx-entry-banner-body" onclick="focusSignalTicketFromBanner()" title="Jump to Signal Ticket">` +
-        `<div class="cx-entry-banner-top">` +
-          `<span class="cx-entry-banner-dir">${dirArrow} ${escapeHtml(box.direction)} ENTRY</span>` +
-          `<strong>${escapeHtml(sym)} · ${escapeHtml(tfU)}</strong>` +
-          `<span class="cx-entry-banner-tag">${escapeHtml(srcLabel)}</span>` +
-          `<span class="cx-entry-banner-tag">PAPER ONLY</span>` +
-        `</div>` +
-        `<div class="cx-entry-banner-nums">Entry ${escapeHtml(entryTxt)} · SL ${escapeHtml(slTxt)} · TP1 ${escapeHtml(tp1Txt)} · ${escapeHtml(rrTxt)}</div>` +
-      `</div>` +
-      `<button type="button" class="cx-entry-banner-close" aria-label="Dismiss entry notification" onclick="dismissChartEntryBanner()">×</button>`;
-    banner.classList.add('is-on');
-    if (_entryBannerTimer) clearTimeout(_entryBannerTimer);
-    _entryBannerTimer = setTimeout(dismissChartEntryBanner, 14000);
-  }
+function _detectDonchian55Closed(norm) {
+  if (!norm || !Array.isArray(norm.closes) || norm.closes.length < 60) return null;
+  const end = norm.closes.length - 2; // strictly last closed bar
+  const priorHi = Math.max(...norm.highs.slice(end - 55, end));
+  const priorLo = Math.min(...norm.lows.slice(end - 55, end));
+  const cl = Number(norm.closes[end]);
+  const prevCl = Number(norm.closes[end - 1]);
+  if (cl > priorHi && prevCl <= priorHi) return { direction: 'LONG', level: priorHi, idx: end };
+  if (cl < priorLo && prevCl >= priorLo) return { direction: 'SHORT', level: priorLo, idx: end };
+  return null;
+}
 
-  const toastMsg = `${dirArrow} Paper Entry: ${box.direction} ${sym} ${tfU} @ ${entryTxt} (SL ${slTxt} · TP1 ${tp1Txt} · ${rrTxt} · ${srcLabel})`;
-  if (typeof showToast === 'function') showToast(toastMsg, 'alert');
-  if (notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification('TradeAI PRO — Paper Entry', { body: toastMsg, icon: '/favicon.ico' });
-    } catch (_) {}
+async function runBgCryptoEntryScan(manual = false) {
+  if (_bgScanBusy || (document.hidden && !manual)) return;
+  const bo = window.TradeAIBreakout;
+  if (!bo) return;
+  _bgScanBusy = true;
+  const stEl = document.getElementById('cxScanStatusLbl');
+  const btnEl = document.getElementById('cxScanNowBtn');
+  if (stEl) stEl.textContent = 'scanning…';
+  if (btnEl) btnEl.disabled = true;
+  let hits = 0;
+  try {
+    for (const sym of _BG_SCAN_SYMS) {
+      for (const tf of _BG_SCAN_TFS) {
+        try {
+          await fetchKlines(sym, tf);
+          const kd = getKlineData(sym, tf);
+          const norm = kd ? normalizeKlineKd(kd) : null;
+          if (!norm || norm.closes.length < 60) continue;
+          const closed = {
+            o: norm.opens.slice(0, -1), h: norm.highs.slice(0, -1),
+            l: norm.lows.slice(0, -1), c: norm.closes.slice(0, -1),
+            v: norm.volumes.slice(0, -1), t: norm.times.slice(0, -1),
+          };
+          const lastTs = closed.t[closed.t.length - 1] || '';
+          const livePx = Number(norm.closes[norm.closes.length - 1]);
+          // 1. Validated trendline breakout (same strict rules as Signal Ticket)
+          const tl = bo.detectTrendlineBreakout(closed, 3, 3);
+          const box = tl && tl.broken
+            ? bo.buildTradeBoxLevels(closed, tl, null, { fullCloses: closed.c, strictFilters: true, returnBlocked: false, tf, symbol: sym, market: 'CRYPTO', currentPrice: livePx, lastCandleTs: lastTs })
+            : null;
+          if (box && box.valid === true && (box.signalDecision === 'BUY_SETUP' || box.signalDecision === 'SELL_SETUP')) {
+            maybeNotifyChartEntry(sym, tf, box);
+            hits++;
+          }
+          // 2. DONCHIAN_55 1D trend breakout (validated across 10y rolling WF audit)
+          if (tf === '1d') {
+            const d55 = _detectDonchian55Closed(norm);
+            if (d55) {
+              const atr = bo.calcAtr14(closed.h, closed.l, closed.c);
+              const entry = Number(norm.closes[d55.idx]);
+              const risk = Math.max(atr * 1.35, entry * 0.0025);
+              const sl = d55.direction === 'LONG' ? entry - risk : entry + risk;
+              const tp1 = d55.direction === 'LONG' ? entry + risk * 2.0 : Math.max(1e-6, entry - risk * 2.0);
+              const sigId = `d55_${sym}_${d55.direction}_${String(lastTs)}`;
+              if (!_entryNotifSeen.has(sigId)) {
+                _entryNotifSeen.add(sigId);
+                try { localStorage.setItem(_ENTRY_NOTIF_KEY, JSON.stringify([..._entryNotifSeen].slice(-50))); } catch (_) {}
+                _emitEntryNotification({
+                  id: sigId, kind: 'ENTRY', sym, tf: '1D', direction: d55.direction,
+                  srcLabel: 'DONCHIAN 55D',
+                  entryTxt: bo.fmtPrice(entry), slTxt: bo.fmtPrice(sl), tp1Txt: bo.fmtPrice(tp1), rrTxt: '1:2.0 gross',
+                });
+                hits++;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    const ts = new Date().toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    if (stEl) stEl.textContent = `${ts} · ${hits} live`;
+    if (manual && typeof showToast === 'function') {
+      showToast(`4H/1D scan complete: ${hits} validated setup(s) across ${_BG_SCAN_SYMS.length} majors.`, 'info');
+    }
+  } finally {
+    _bgScanBusy = false;
+    if (btnEl) btnEl.disabled = false;
   }
 }
+
+setTimeout(() => { void runBgCryptoEntryScan(false); }, 6500);
+setInterval(() => { void runBgCryptoEntryScan(false); }, 5 * 60 * 1000);
 let _lastTrendline = null;
 let _lastSignalQuality = null;
 let _lastCardText = '';
@@ -8168,6 +8713,10 @@ function toggleTfMoreMenu(ev, force) {
   if (ev) ev.stopPropagation();
   document.getElementById('cxIndMenu')?.classList.remove('is-open');
   document.getElementById('cxIndMenuBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxSettingsMenu')?.classList.remove('is-open');
+  document.getElementById('cxSettingsMenuBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxAlertMenu')?.classList.remove('is-open');
+  document.getElementById('cxAlertBellBtn')?.setAttribute('aria-expanded', 'false');
   const menu = document.getElementById('cxTfMenu');
   const btn = document.getElementById('cxTfMoreBtn');
   if (!menu) return;
@@ -8301,6 +8850,8 @@ function toggleIndicatorMenu(ev) {
   document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
   document.getElementById('cxSettingsMenu')?.classList.remove('is-open');
   document.getElementById('cxSettingsMenuBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('cxAlertMenu')?.classList.remove('is-open');
+  document.getElementById('cxAlertBellBtn')?.setAttribute('aria-expanded', 'false');
   const menu = document.getElementById('cxIndMenu');
   const btn = document.getElementById('cxIndMenuBtn');
   if (!menu) return;
@@ -8318,6 +8869,8 @@ document.addEventListener('click', (e) => {
     document.getElementById('cxTfMoreBtn')?.setAttribute('aria-expanded', 'false');
     document.getElementById('cxSettingsMenu')?.classList.remove('is-open');
     document.getElementById('cxSettingsMenuBtn')?.setAttribute('aria-expanded', 'false');
+    document.getElementById('cxAlertMenu')?.classList.remove('is-open');
+    document.getElementById('cxAlertBellBtn')?.setAttribute('aria-expanded', 'false');
   }
 });
 
