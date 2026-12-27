@@ -1699,7 +1699,7 @@
     const tlOpposesBox = Boolean(opts.trendline && opts.trendline.broken && rawBox && rawDir && !rawBox.isReference && !boxBlocked && _normDir(opts.trendline.direction) !== rawDir);
     if (refBoxDraw) {
       const rxStart = L + Math.max(0, n - rrProjBars) * slotW;
-      const rxEnd = Math.min(L + plotW - 2, rxStart + Math.max(46, rrProjBars * slotW));
+      const rxEnd = L + plotW - 6;
       const _refLine = (px, lbl, stroke, fg, border, dash = [5, 4]) => {
         if (px == null || !Number.isFinite(Number(px))) return;
         const y = priceY(Number(px));
@@ -1741,7 +1741,7 @@
         : Math.max(0, n - rrProjBars);
       const startIx = Math.max(0, Math.min(n - 2, anchorIx));
       const xStart = L + startIx * slotW;
-      const projRight = Math.min(L + plotW - 2, L + (startIx + rrProjBars) * slotW);
+      const projRight = Math.min(L + plotW - 6, Math.max(L + (startIx + rrProjBars) * slotW, L + n * slotW));
       const boxW = Math.max(46, projRight - xStart);
       const yEntry = priceY(box.entry);
       const ySl = priceY(box.sl);

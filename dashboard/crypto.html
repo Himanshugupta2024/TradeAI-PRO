@@ -3263,7 +3263,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
               <div class="cx-ind-menu" id="cxSettingsMenu" role="menu">
                 <div class="cx-ind-sec-lbl">Layout &amp; Density</div>
                 <div class="cx-set-row"><span>Density</span><span style="display:flex;gap:2px;"><button type="button" class="mtf-btn" style="padding:1px 5px;font-size:.64rem;" onclick="setCandleDensity(140)">Tight</button><button type="button" class="mtf-btn" style="padding:1px 5px;font-size:.64rem;" onclick="setCandleDensity(90)">Std</button><button type="button" class="mtf-btn" style="padding:1px 5px;font-size:.64rem;" onclick="setCandleDensity(45)">Wide</button></span></div>
-                <div class="cx-set-row"><span>Right margin</span><input type="number" id="cxSetRightMargin" min="0" max="24" value="8" style="width:52px;" onchange="updateChartPref('rightMargin', Number(this.value))"></div>
+                <div class="cx-set-row"><span>Right margin</span><input type="number" id="cxSetRightMargin" min="0" max="16" value="6" style="width:52px;" onchange="updateChartPref('rightMargin', Number(this.value))"></div>
                 <div class="cx-ind-sec-lbl">R:R Trade Box</div>
                 <div class="cx-set-row"><span>Proj. bars</span><input type="number" id="cxSetRrProj" min="8" max="45" value="18" style="width:52px;" onchange="updateChartPref('rrProjBars', Number(this.value))"></div>
                 <div class="cx-set-row"><span>Shade α</span><input type="number" id="cxSetRrAlpha" min="0.03" max="0.22" step="0.01" value="0.08" style="width:52px;" onchange="updateChartPref('rrOpacity', Number(this.value))"></div>
@@ -4058,7 +4058,7 @@ let _drawHoverPt = null;
 const DRAWINGS_KEY = 'tradeai_chart_drawings_v1';
 const IND_TPL_KEY = 'tradeai_chart_ind_templates_v1';
 const _chartPrefs = {
-  rightMargin: 8,
+  rightMargin: 6,
   rrProjBars: 18,
   rrOpacity: 0.08,
   emaFastPeriod: 50,
@@ -4217,7 +4217,7 @@ function setOscillatorMode(mode) {
 }
 function updateChartPref(key, val) {
   if (!Number.isFinite(val)) return;
-  if (key === 'rightMargin') _chartPrefs.rightMargin = clamp(Math.round(val), 0, 24);
+  if (key === 'rightMargin') _chartPrefs.rightMargin = clamp(Math.round(val), 0, 16);
   else if (key === 'rrProjBars') _chartPrefs.rrProjBars = clamp(Math.round(val), 8, 45);
   else if (key === 'rrOpacity') _chartPrefs.rrOpacity = clamp(val, 0.03, 0.24);
   else if (key === 'emaFastPeriod') _chartPrefs.emaFastPeriod = clamp(Math.round(val), 5, 150);
@@ -4545,7 +4545,7 @@ function drawDetailChart(canvas, kd) {
   const priceBot = showVol ? volTop - 6 : volBot;
   const plotW = W - L - R;
   const rightMargin = _chartPanOffset <= 0
-    ? clamp(Number(_chartPrefs.rightMargin || 0) - _chartPanOffset, 0, 52)
+    ? clamp(Number(_chartPrefs.rightMargin != null ? _chartPrefs.rightMargin : 6) - _chartPanOffset, 0, 18)
     : 0;
 
   // Compute breakout trendline & Position Tool R:R levels BEFORE y-scale so nothing clips
@@ -4666,12 +4666,16 @@ function drawDetailChart(canvas, kd) {
     minP = Math.min(minP, tradeBox.sl, scaleTp);
     maxP = Math.max(maxP, tradeBox.sl, scaleTp);
   }
+  const plotH = Math.max(40, priceBot - T);
+  const topPadPx = Math.min(40, Math.max(28, Math.round(plotH * 0.055)));
+  const botPadPx = Math.min(18, Math.max(10, Math.round(plotH * 0.025)));
+  const usableH = Math.max(20, plotH - topPadPx - botPadPx);
   const baseRng = maxP - minP || 1e-12;
   const midP = (minP + maxP) / 2 + _chartYOffset * baseRng;
-  const halfSpan = ((baseRng * 1.21) / 2) * clamp(_chartYScale, 0.35, 3.5);
-  minP = midP - halfSpan * 0.92;
-  maxP = midP + halfSpan * 1.08;
-  const span = maxP - minP;
+  const pricePerPx = (baseRng / usableH) * clamp(_chartYScale, 0.35, 3.5);
+  maxP = midP + pricePerPx * ((plotH / 2) + (topPadPx - botPadPx) / 2);
+  minP = midP - pricePerPx * ((plotH / 2) - (topPadPx - botPadPx) / 2);
+  const span = Math.max(maxP - minP, 1e-12);
 
   const priceY = (p) => T + ((maxP - p) / span) * (priceBot - T);
   const yToPrice = (y) => maxP - ((y - T) / Math.max(1, priceBot - T)) * span;
@@ -5086,6 +5090,7 @@ async function selectCoinFromUI(symbol, scroll = true) {
   }
   selectedCoinSymbol = normalized;
   detailChartHoverIx = null;
+  _chartPanOffset = 0;
   _chartYScale = 1.0;
   _chartYOffset = 0.0;
   refreshActiveCoinHighlights();
@@ -6479,7 +6484,7 @@ function attachDetailChartHover() {
       const norm = normalizeKlineKd(detailChartLastKd);
       const maxBars = norm ? Math.max(20, norm.closes.length) : 220;
       _chartVisibleBars = clamp(Math.round(dragStartBars * Math.exp(-dx / 180)), 20, maxBars);
-      _chartPanOffset = clamp(_chartPanOffset, -28, Math.max(0, maxBars - _chartVisibleBars));
+      _chartPanOffset = clamp(_chartPanOffset, -12, Math.max(0, maxBars - _chartVisibleBars));
       _redraw();
       _syncChartMetaZoomText();
       return;
@@ -6492,7 +6497,7 @@ function attachDetailChartHover() {
       const shift = Math.round(dx / barPx);
       const norm = normalizeKlineKd(detailChartLastKd);
       const maxPan = norm ? Math.max(0, norm.closes.length - Math.min(_chartVisibleBars, norm.closes.length)) : 0;
-      const nextPan = clamp(dragStartPan + shift, -28, maxPan);
+      const nextPan = clamp(dragStartPan + shift, -12, maxPan);
       const priceH = Math.max(60, (last.priceBot - last.T) * (rect.height / Math.max(last.H, 1)));
       const nextYOff = clamp(dragStartYOffset + (dy / priceH) * _chartYScale, -1.6, 1.6);
       if (nextPan !== _chartPanOffset || Math.abs(nextYOff - _chartYOffset) > 0.002) {
@@ -7973,6 +7978,7 @@ let _activeAlertCount = 0;
 
 function setDetailChartTf(tf, skipSave) {
   signalTimeframe = String(tf || '1h').toLowerCase();
+  _chartPanOffset = 0;
   _chartYScale = 1.0;
   _chartYOffset = 0.0;
   const primary = ['5m', '15m', '1h', '4h', '1d'];
