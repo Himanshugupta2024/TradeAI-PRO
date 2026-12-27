@@ -179,23 +179,101 @@ def test_pytorch_guard_prevents_torch_import(monkeypatch):
 
 
 def test_get_model_status_sidecar_awareness(monkeypatch):
+    from unittest.mock import MagicMock
+    import api.ml_client as mlc
     from agents.ai_engine.ensemble import get_model_status
+
+    mlc.reset_ml_sidecar_state()
+    monkeypatch.delenv("SERVICE_ROLE", raising=False)
     monkeypatch.setenv("LIGHTWEIGHT_API_MODE", "true")
+    monkeypatch.setattr(mlc, "ML_SIDECAR_HEALTH_TTL_SEC", 30.0)
 
-    # 1. With ML_SIDECAR_URL set -> reports active sidecar models
-    monkeypatch.setenv("ML_SIDECAR_URL", "https://trading-ml-8umr.onrender.com")
-    status_with_sidecar = get_model_status()
-    assert status_with_sidecar["sidecar_active"] is True
-    assert status_with_sidecar["active_inference_mode"] == "ML_SIDECAR_ENSEMBLE"
-    assert "3/4 ML" in status_with_sidecar["badge_short"] or "Hybrid" in status_with_sidecar["badge_short"]
-    assert "XGBoost" in status_with_sidecar["badge_text"]
-    assert status_with_sidecar["models_executing"]["xgboost"] is True
-    assert status_with_sidecar["models_executing"]["lightgbm"] is True
+    get_calls = {"n": 0}
+    probe_state = {"status_code": 200, "payload": {}}
 
-    # 2. Without ML_SIDECAR_URL set -> honest fallback to lightweight heuristic
+    def fake_get(url, timeout=None):
+        get_calls["n"] += 1
+        resp = MagicMock()
+        resp.status_code = probe_state["status_code"]
+        resp.json.return_value = probe_state["payload"]
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.get = fake_get
+    monkeypatch.setattr(mlc, "_get_sync_client", lambda to: mock_client)
+
+    # 1. Reachable + models_ready -> reports real model flags from Box B + TTL cache avoids repeat GET
+    monkeypatch.setenv("ML_SIDECAR_URL", "https://mock-box-b.example")
+    probe_state["status_code"] = 200
+    probe_state["payload"] = {
+        "status": "ok",
+        "models_ready": True,
+        "models": {
+            "xgboost": True,
+            "lightgbm": True,
+            "lstm": False,
+            "logistic": True,
+            "meta_learner": True,
+            "calibrator": True,
+        },
+    }
+    status_live = get_model_status()
+    status_cached = get_model_status()
+    assert get_calls["n"] == 1
+    assert status_live["sidecar_active"] is True
+    assert status_live["sidecar_reachable"] is True
+    assert status_live["active_inference_mode"] == "ML_SIDECAR_ENSEMBLE"
+    assert status_live["fitted_count"] == 3
+    assert "3/4 ML" in status_live["badge_short"]
+    assert "XGBoost" in status_live["badge_text"]
+    assert status_live["models_executing"]["xgboost"] is True
+    assert status_live["models_executing"]["lightgbm"] is True
+    assert status_live["models_executing"]["lstm"] is False
+    assert status_live["last_inference"] is None
+    assert status_cached["sidecar_active"] is True
+
+    # 2. HTTP 503 (e.g. Render Service Suspended) -> honest fallback, sidecar_active=False
+    mlc.reset_ml_sidecar_state()
+    probe_state["status_code"] = 503
+    probe_state["payload"] = {}
+    status_503 = get_model_status()
+    assert status_503["sidecar_active"] is False
+    assert status_503["sidecar_configured"] is True
+    assert status_503["sidecar_reachable"] is False
+    assert status_503["sidecar_error"] == "HTTP 503"
+    assert status_503["active_inference_mode"] == "LIGHTWEIGHT_BASELINE"
+    assert status_503["models_executing"]["xgboost"] is False
+    assert "HTTP 503" in status_503["badge_text"]
+    assert "Offline" in status_503["badge_short"]
+
+    # 3. Reachable 200 but models_ready=False -> warming, not active
+    mlc.reset_ml_sidecar_state()
+    probe_state["status_code"] = 200
+    probe_state["payload"] = {"status": "ok", "models_ready": False, "models": {}}
+    status_warming = get_model_status()
+    assert status_warming["sidecar_active"] is False
+    assert status_warming["sidecar_reachable"] is True
+    assert status_warming["sidecar_models_ready"] is False
+    assert status_warming["sidecar_error"] == "models_warming"
+
+    # 4. Open circuit skips HTTP GET
+    mlc.reset_ml_sidecar_state()
+    calls_before = get_calls["n"]
+    mlc._record_sidecar_failure("TEST", RuntimeError("down"))
+    mlc._record_sidecar_failure("TEST", RuntimeError("down"))
+    status_open = get_model_status()
+    assert get_calls["n"] == calls_before
+    assert status_open["sidecar_active"] is False
+    assert "down" in (status_open["sidecar_error"] or "")
+
+    # 5. Without ML_SIDECAR_URL set -> no network call, lightweight fallback
+    mlc.reset_ml_sidecar_state()
+    calls_before = get_calls["n"]
     monkeypatch.delenv("ML_SIDECAR_URL", raising=False)
     status_fallback = get_model_status()
-    assert status_fallback.get("sidecar_active") is not True
+    assert get_calls["n"] == calls_before
+    assert status_fallback.get("sidecar_active") is False
+    assert status_fallback.get("sidecar_configured") is False
     assert "Lightweight" in status_fallback["mode"]
     assert "⚡" in status_fallback["badge_short"]
 

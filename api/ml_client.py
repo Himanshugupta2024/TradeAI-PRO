@@ -9,7 +9,9 @@ import asyncio
 import io
 import logging
 import os
+import threading
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import httpx
@@ -23,6 +25,8 @@ ML_INTERNAL_TOKEN = os.environ.get("ML_INTERNAL_TOKEN", "")
 ML_SIDECAR_TIMEOUT_SEC = float(os.environ.get("ML_SIDECAR_TIMEOUT_SEC", "10.0"))
 ML_SIDECAR_COOLDOWN_SEC = float(os.environ.get("ML_SIDECAR_COOLDOWN_SEC", "60.0"))
 ML_SIDECAR_FAILURES_TO_TRIP = int(os.environ.get("ML_SIDECAR_FAILURES_TO_TRIP", "2"))
+ML_SIDECAR_HEALTH_TTL_SEC = float(os.environ.get("ML_SIDECAR_HEALTH_TTL_SEC", "30.0"))
+ML_SIDECAR_HEALTH_TIMEOUT_SEC = float(os.environ.get("ML_SIDECAR_HEALTH_TIMEOUT_SEC", "2.5"))
 
 # Persistent HTTP clients with connection pooling to eliminate TCP/TLS handshake latency
 _LIMITS = httpx.Limits(max_keepalive_connections=5, max_connections=10, keepalive_expiry=30.0)
@@ -32,15 +36,21 @@ _last_warn_time: float = 0.0
 _consecutive_failures: int = 0
 _cooldown_until: float = 0.0
 _last_error: Optional[str] = None
+_last_inference_at: Optional[str] = None
+_health_lock = threading.Lock()
+_health_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 
 def reset_ml_sidecar_state() -> None:
-    """Reset in-process ML sidecar circuit breaker and warn throttle state."""
-    global _last_warn_time, _consecutive_failures, _cooldown_until, _last_error
+    """Reset in-process ML sidecar circuit breaker, health probe cache, and warn throttle state."""
+    global _last_warn_time, _consecutive_failures, _cooldown_until, _last_error, _last_inference_at
     _last_warn_time = 0.0
     _consecutive_failures = 0
     _cooldown_until = 0.0
     _last_error = None
+    _last_inference_at = None
+    with _health_lock:
+        _health_cache.clear()
 
 
 def get_ml_sidecar_diagnostics() -> Dict[str, Any]:
@@ -52,6 +62,7 @@ def get_ml_sidecar_diagnostics() -> Dict[str, Any]:
         "consecutive_failures": _consecutive_failures,
         "timeout_sec": ML_SIDECAR_TIMEOUT_SEC,
         "last_error": _last_error,
+        "last_inference_at": _last_inference_at,
     }
 
 
@@ -60,10 +71,103 @@ def _is_circuit_open() -> bool:
 
 
 def _record_sidecar_success() -> None:
-    global _consecutive_failures, _cooldown_until, _last_error
+    global _consecutive_failures, _cooldown_until, _last_error, _last_inference_at
     _consecutive_failures = 0
     _cooldown_until = 0.0
     _last_error = None
+    _last_inference_at = datetime.now(timezone.utc).isoformat()
+
+
+def probe_sidecar_health_sync(
+    timeout: Optional[float] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Probe Box B `/health` with a short TTL cache so telemetry reflects live reachability."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if os.environ.get("SERVICE_ROLE") == "ml_sidecar":
+        return {
+            "configured": False,
+            "reachable": False,
+            "models_ready": False,
+            "models": {},
+            "probe_error": "self_role",
+            "checked_at": now_iso,
+            "cached": False,
+        }
+
+    url = os.environ.get("ML_SIDECAR_URL", ML_SIDECAR_URL).rstrip("/")
+    if not url:
+        return {
+            "configured": False,
+            "reachable": False,
+            "models_ready": False,
+            "models": {},
+            "probe_error": None,
+            "checked_at": None,
+            "cached": False,
+        }
+
+    if _is_circuit_open():
+        return {
+            "configured": True,
+            "reachable": False,
+            "models_ready": False,
+            "models": {},
+            "probe_error": _last_error or "circuit_open",
+            "checked_at": now_iso,
+            "cached": False,
+        }
+
+    ttl = max(0.0, ML_SIDECAR_HEALTH_TTL_SEC)
+    now_mono = time.monotonic()
+    if not force and ttl > 0.0:
+        with _health_lock:
+            cached_entry = _health_cache.get(url)
+            if cached_entry is not None and (now_mono - cached_entry[0]) < ttl:
+                result = dict(cached_entry[1])
+                result["cached"] = True
+                return result
+
+    to = timeout if timeout is not None else ML_SIDECAR_HEALTH_TIMEOUT_SEC
+    reachable = False
+    models_ready = False
+    models_map: Dict[str, bool] = {}
+    probe_error: Optional[str] = None
+    try:
+        client = _get_sync_client(to)
+        resp = client.get(f"{url}/health", timeout=to)
+        if resp.status_code == 200:
+            h_data = resp.json()
+            if isinstance(h_data, dict) and h_data.get("status") in ("ok", "healthy", "alive"):
+                reachable = True
+                models_ready = bool(h_data.get("models_ready", False))
+                raw_models = h_data.get("models")
+                if isinstance(raw_models, dict):
+                    nested = raw_models.get("models")
+                    src_map = nested if isinstance(nested, dict) else raw_models
+                    for k in ("xgboost", "lightgbm", "lstm", "logistic", "meta_learner", "calibrator"):
+                        if k in src_map:
+                            models_map[k] = bool(src_map[k])
+            else:
+                probe_error = "invalid_health_payload"
+        else:
+            probe_error = f"HTTP {resp.status_code}"
+    except Exception as exc:
+        probe_error = f"{type(exc).__name__}: {exc}"[:120]
+        logger.debug("[ML-Sidecar] Health probe failed for %s: %s", url, exc)
+
+    result = {
+        "configured": True,
+        "reachable": reachable,
+        "models_ready": models_ready,
+        "models": models_map,
+        "probe_error": probe_error,
+        "checked_at": now_iso,
+        "cached": False,
+    }
+    with _health_lock:
+        _health_cache[url] = (time.monotonic(), dict(result))
+    return result
 
 
 def _record_sidecar_failure(symbol: str, exc: Exception) -> None:

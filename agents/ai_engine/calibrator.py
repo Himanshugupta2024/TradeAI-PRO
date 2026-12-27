@@ -77,11 +77,18 @@ class ProbabilityCalibrator:
                 if hasattr(cal, "a_"):
                     a_val = float(cal.a_)
                     b_val = float(getattr(cal, "b_", 0.0))
-                    if not (np.isfinite(a_val) and np.isfinite(b_val)) or abs(a_val) < 1e-6:
+                    # sklearn _SigmoidCalibration uses p = 1 / (1 + exp(a_*f + b_)):
+                    # valid monotonic calibration requires strictly negative a_.
+                    # a_ >= -1e-6 is either flat or inverted (higher raw -> lower calibrated).
+                    if not (np.isfinite(a_val) and np.isfinite(b_val)) or a_val >= -1e-6:
                         return True
                 elif hasattr(cal, "y_thresholds_"):
                     y_th = np.asarray(cal.y_thresholds_, dtype=np.float64)
-                    if y_th.size < 2 or not np.all(np.isfinite(y_th)) or float(np.ptp(y_th)) < 1e-4:
+                    if (
+                        y_th.size < 2
+                        or not np.all(np.isfinite(y_th))
+                        or float(y_th[-1] - y_th[0]) < 1e-4
+                    ):
                         return True
 
         n_feat = getattr(self._calibrator, "n_features_in_", None)

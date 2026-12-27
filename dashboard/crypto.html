@@ -1864,6 +1864,15 @@ body {
   color: var(--accent-brand-ink) !important;
   border-color: var(--accent-brand) !important;
 }
+.mtf-btn:disabled,
+.mtf-btn.active:disabled {
+  background: var(--surface-3) !important;
+  color: var(--text-3, #64748b) !important;
+  border-color: var(--border-subtle) !important;
+  opacity: 0.55 !important;
+  cursor: not-allowed !important;
+  box-shadow: none !important;
+}
 .coin-detail-title {
   font-size: 0.96rem !important;
   font-weight: 600 !important;
@@ -2611,8 +2620,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   border-color: var(--border-subtle);
 }
 .tv-watch-body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 150px;
   overflow-y: auto;
   padding: 0;
 }
@@ -2735,6 +2744,9 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   border-top: 1px solid var(--border-subtle);
   padding: 6px 10px 8px;
   background: var(--surface-2);
+  max-height: 54vh;
+  overflow-y: auto;
+  flex-shrink: 1;
 }
 .tv-ticket-wrap.is-collapsed { padding-bottom: 6px; }
 .tv-ticket-wrap.is-collapsed #tvSignalCard { display: none; }
@@ -2888,7 +2900,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   }
   .tv-ticker-strip .market-bar.cx-telemetry {
     flex-wrap: wrap !important;
-    gap: 4px 10px !important;
+    gap: 2px 8px !important;
+    font-size: 0.64rem !important;
   }
   .tv-workspace,
   .tv-workspace.tv-dock-collapsed,
@@ -3034,7 +3047,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   <div class="crypto-search-wrap" id="cryptoSearchWrap">
     <div class="crypto-search-box">
       <svg class="crypto-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-      <input type="text" id="cryptoSearchInput" class="crypto-search-input" placeholder="Search symbol (BTC, SOL)..." autocomplete="off" spellcheck="false" aria-label="Search crypto symbol">
+      <input type="text" id="cryptoSearchInput" class="crypto-search-input" placeholder="Search BTC, ETH…" autocomplete="off" spellcheck="false" aria-label="Search crypto symbol">
       <kbd class="crypto-search-kbd" id="cryptoSearchKbd">/</kbd>
       <button type="button" id="cryptoSearchClear" class="crypto-search-clear" style="display:none" aria-label="Clear search">×</button>
     </div>
@@ -5474,7 +5487,7 @@ function renderPrediction(tickerMap, gainersOrCount, losersOrCount, fallbackReas
   else if (ethPct <= -2) { score -= 0.8; reasons.push(`ETH ${ethPct.toFixed(2)}%`); }
 
   score += breadth * 2.0;
-  reasons.push(`breadth ${(breadth * 100).toFixed(0)}%`);
+  reasons.push(`net breadth ${(breadth * 100) >= 0 ? '+' : ''}${(breadth * 100).toFixed(0)}% (${gCount}↑/${lCount}↓)`);
 
   if (fg != null) {
     if (fg < 30) { score += 0.7; reasons.push(`Fear&Greed ${fg} (contrarian bullish)`); }
@@ -5527,24 +5540,37 @@ async function isCryptoPredictionAllowed() {
   return true;
 }
 
+let _predFetchCtrl = null;
+let _predFetchSeq = 0;
+
 async function fetchCalculatedPrediction() {
+  if (_predFetchCtrl) {
+    try { _predFetchCtrl.abort('superseded'); } catch { /* ignore */ }
+  }
+  const seq = ++_predFetchSeq;
+  const controller = new AbortController();
+  _predFetchCtrl = controller;
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort('timeout'); }, 8000);
   try {
     if (!(await isCryptoPredictionAllowed())) {
       return { _blockedReason: 'History: paused during NSE session (Section 6A Focus Mode)' };
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${API}/api/crypto/prediction?timeframe=${encodeURIComponent(signalTimeframe)}`, {
       signal: controller.signal
     });
-    clearTimeout(timer);
+    if (seq !== _predFetchSeq) return { _aborted: true };
     if (!res.ok) {
       return { _blockedReason: res.status === 403 ? 'History: gated under Section 6A NSE Focus Mode' : `History: server returned HTTP ${res.status}` };
     }
     const data = await res.json();
     return data;
   } catch (err) {
-    return { _blockedReason: err?.name === 'AbortError' ? 'History: server timeout (>8s) — local telemetry active' : 'History: server unreachable — local telemetry active' };
+    if (seq !== _predFetchSeq) return { _aborted: true };
+    return { _blockedReason: (timedOut || err?.name === 'AbortError') ? 'History: server timeout (>8s) — local telemetry active' : 'History: server unreachable — local telemetry active' };
+  } finally {
+    clearTimeout(timer);
+    if (_predFetchCtrl === controller) _predFetchCtrl = null;
   }
 }
 
@@ -6041,10 +6067,18 @@ function renderFuturesPanel(futuresCtx) {
   const panel = document.getElementById('futuresPanel');
   const grid = document.getElementById('futuresGrid');
   if (!panel || !grid) return;
-  const syms = (futuresCtx && futuresCtx.per_symbol) || [];
-  if (!syms.length) { panel.style.display = 'none'; return; }
+  const allSyms = (futuresCtx && futuresCtx.per_symbol) || [];
+  if (!allSyms.length) { panel.style.display = 'none'; return; }
+  const activeKey = String(document.getElementById('ofSymbolSelect')?.value || selectedCoinSymbol || 'BTCUSDT')
+    .toUpperCase()
+    .replace('/', '');
+  const matched = allSyms.filter(fc => String(fc.symbol || '').toUpperCase().replace('/', '') === activeKey);
   panel.style.display = '';
-  grid.innerHTML = syms.map(fc => {
+  if (!matched.length) {
+    grid.innerHTML = `<div class="futures-cell" style="grid-column:1/-1;opacity:.8;">Perp futures context unavailable for <strong>${escapeHtml(activeKey)}</strong>.</div>`;
+    return;
+  }
+  grid.innerHTML = matched.map(fc => {
     const sym = escapeHtml(String(fc.symbol || '').replace('/USDT', ''));
     const fr = fc.funding_rate_pct != null ? Number(fc.funding_rate_pct).toFixed(4) : '—';
     const frCls = fc.funding_label === 'HIGH_POSITIVE' ? 'warn' : fc.funding_label === 'HIGH_NEGATIVE' ? 'positive' : '';
@@ -6167,6 +6201,8 @@ async function fetchAll(manual = false) {
     }
     refreshActiveCoinHighlights();
     await renderSelectedCoinChart();
+    const earlyOverlay = document.getElementById('loadingOverlay');
+    if (earlyOverlay && !earlyOverlay.classList.contains('hidden')) earlyOverlay.classList.add('hidden');
 
     // Market mood (full-universe breadth, preserves authoritative server mood across ticks)
     const btc = tickerMap['BTCUSDT'];
@@ -6199,7 +6235,9 @@ async function fetchAll(manual = false) {
 
     // Prefer backend calculated model (live market + news + context), fallback to local heuristic.
     const modelPayload = await fetchCalculatedPrediction();
-    if (modelPayload && modelPayload.prediction) {
+    if (modelPayload && modelPayload._aborted) {
+      // superseded by a newer fetch — leave UI untouched
+    } else if (modelPayload && modelPayload.prediction) {
       renderPredictionFromServer(modelPayload);
     } else {
       renderPrediction(tickerMap, allGainersCount, allLosersCount, modelPayload?._blockedReason || '');
@@ -7346,8 +7384,13 @@ function renderMemeGrid() {
     const norm    = normalizeCryptoAction(c.signal);
     const sigLc   = norm.cls;
     const sigTxt  = norm.label;
-    const isUp    = (c.change_24h || 0) >= 0;
-    const changeTxt = `${isUp ? '+' : ''}${Number(c.change_24h || 0).toFixed(2)}%`;
+    const liveTick = tickerCache?.[String(c.base || '').toUpperCase() + 'USDT'];
+    const liveChg = liveTick && Number.isFinite(Number(liveTick.priceChangePercent)) ? Number(liveTick.priceChangePercent) : null;
+    const chgVal = liveChg !== null ? liveChg : Number(c.change_24h || 0);
+    const chgSrc = liveChg !== null ? '24h' : '24h cached';
+    const livePx = liveTick && Number.isFinite(Number(liveTick.lastPrice)) && Number(liveTick.lastPrice) > 0 ? Number(liveTick.lastPrice) : Number(c.price || 0);
+    const isUp    = chgVal >= 0;
+    const changeTxt = `${isUp ? '+' : ''}${chgVal.toFixed(2)}%`;
     const rsi     = c.rsi != null ? Number(c.rsi).toFixed(1) : null;
     const rsiCls  = !rsi ? 'normal' : rsi < 35 ? 'oversold' : rsi > 65 ? 'overbought' : 'normal';
     const rsiPct  = rsi ? Math.min(100, Number(rsi)) : 50;
@@ -7368,8 +7411,8 @@ function renderMemeGrid() {
           <span class="meme-signal-badge ${sigLc}">${escapeHtml(sigTxt)}</span>
         </div>
 
-        <div class="meme-price">${fmtMemePrice(c.price)}</div>
-        <div class="meme-change ${isUp ? 'up' : 'down'}">${changeTxt} (24h)</div>
+        <div class="meme-price">${fmtMemePrice(livePx)}</div>
+        <div class="meme-change ${isUp ? 'up' : 'down'}">${changeTxt} (${chgSrc})</div>
 
         ${rsi ? `
         <div class="meme-rsi-wrap">
@@ -7589,11 +7632,18 @@ async function loadBacktestIntelPanel(force) {
     }
     const dNews = await rNews.json();
     const ev = dNews.event_risk || {};
-    const patNames = (ta.patterns || []).map((p) => p.pattern).concat((ta.candle_patterns || []).map((p) => p.pattern)).concat((ta.divergences || []).map((p) => p.type));
+    const dv = (dTa && dTa.derivatives) || null;
+    const patSummary = (ta.patterns || []).map((p) => `${p.pattern}${p.target_measured ? `→${_mtfFmtPrice(p.target_measured)}` : ''}`)
+      .concat((ta.candle_patterns || []).map((p) => p.pattern))
+      .concat((ta.divergences || []).map((p) => p.type));
+    const va = ta.volume_analysis || {};
     const patLine = ta.status === 'OK'
-      ? `Patterns: ${patNames.length ? patNames.join(', ') : 'None'} · MACD: ${(ta.macd && ta.macd.state) || '—'} · RSI: ${ta.rsi14 ?? '—'} · SupWick×${ta.support_defenses || 0} / ResWick×${ta.resistance_rejections || 0}`
+      ? `Patterns: ${patSummary.length ? patSummary.join(', ') : 'None'} · Vol: ${va.vol_ratio != null ? `${va.vol_ratio}× (${va.confirmation})` : '—'} · MACD: ${(ta.macd && ta.macd.state) || '—'} · RSI: ${ta.rsi14 ?? '—'}`
       : 'Patterns: DATA_UNAVAILABLE';
-    if (evBox) evBox.innerHTML = `${escapeHtml(patLine)}<br>Event risk: <strong>${escapeHtml(ev.action || 'DATA_UNAVAILABLE')}</strong> · News Sentiment: <strong>${escapeHtml(dNews.sentiment || 'UNKNOWN')}</strong> (${dNews.sentiment_score ?? 0}) · Fresh: ${(dNews.stats && dNews.stats.fresh_count) || 0}/${(dNews.stats && dNews.stats.total_verified) || 0}`;
+    const derivLine = dv && dv.status !== 'unavailable'
+      ? `OI: ${dv.open_interest_base ?? '—'} · L/S: ${dv.long_short_ratio ?? '—'} · Top: ${dv.top_trader_ls_ratio ?? '—'} · Taker B/S: ${dv.taker_buy_sell_ratio ?? '—'} (${dv.positioning_signal || '—'} · ${dv.source || ''})`
+      : '';
+    if (evBox) evBox.innerHTML = `${escapeHtml(patLine)}${derivLine ? `<br>${escapeHtml(derivLine)}` : ''}<br>Event risk: <strong>${escapeHtml(ev.action || 'DATA_UNAVAILABLE')}</strong> (${escapeHtml(ev.calendar_source || '—')}) · News: <strong>${escapeHtml(dNews.sentiment || 'UNKNOWN')}</strong> (${dNews.sentiment_score ?? 0}) · Fresh: ${(dNews.stats && dNews.stats.fresh_count) || 0}/${(dNews.stats && dNews.stats.total_verified) || 0}`;
     if (newsBox) {
       const items = Array.isArray(dNews.items) ? dNews.items.slice(0, 8) : [];
       newsBox.innerHTML = items.length
@@ -8391,7 +8441,12 @@ function renderTvSignalCard(sym, tf, box, tl) {
   const atrBufTxt = box.atrBuffer != null ? bo.fmtPrice(box.atrBuffer) : '—';
   const qtyTxt = sz && sz.fxMissing ? 'FX pending' : (sz && sz.qty != null ? String(sz.qty) : '—');
   const riskAmtTxt = sz ? `₹${sz.riskAmountInr.toLocaleString('en-IN')} (${sz.riskPct}%)` : '—';
-  const rr1Txt = box.netRr1 != null ? `1:${box.netRr1} net` : (box.rr1 != null ? `1:${box.rr1} gross` : '—');
+  const is15mOff = boxDec === 'TIMEFRAME_15M_DISABLED' || String(box.blockReason || '').includes('TIMEFRAME_15M_DISABLED');
+  const rr1Txt = is15mOff
+    ? '— (15m off)'
+    : (box.netRr1 != null ? `1:${box.netRr1} net` : (box.rr1 != null ? `1:${box.rr1} gross` : '—'));
+  const fillRrVal = (!is15mOff && box.rrAtFill != null) ? Number(box.rrAtFill) : null;
+  const fillRrTxt = is15mOff ? '—' : (fillRrVal != null ? `1:${fillRrVal.toFixed(2)}` : (box.netRr1 != null ? `1:${box.netRr1}` : (box.rr1 != null ? `1:${box.rr1} gross` : '—')));
   const alignTxt = tlOpposesBox ? `Opposing TL (${tl.direction}) ignored` : (tl && tl.broken ? `TL ${tl.direction} aligned` : srcLabel);
   const entryConfirmTxt = box.source === 'LOCKED_ALERT' ? 'Locked alert' : (box.source === 'OB_SETUP' ? 'Server OB/MTF' : (boxDec === 'WAIT_FOR_PULLBACK' ? `Extended (${box.entryExtensionAtr || '>1'} ATR)` : (boxDec === 'WAIT_FOR_RETEST' ? 'Awaiting retest' : 'Candle close')));
   const qualScoreTxt = (boxQ && boxQ.score != null) ? `${boxQ.score}/100 (not validated)` : 'not validated';
@@ -8414,7 +8469,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
       <span class="mtf-pill ${badge.cls}" title="Signal decision · ${escapeHtml(provBadge)}">${escapeHtml(badge.text)}</span>
     </div>
     ${tlOpposesBox ? `<div style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">OPPOSING TL (${escapeHtml(tl.direction)}) IGNORED · Owner: ${escapeHtml(srcLabel)}</div>` : ''}
-    ${isInactive && blockList.length ? `<div style="font-size:.61rem;color:var(--bear-text,#f87171);background:var(--bear-soft,rgba(239,68,68,0.12));border:1px solid rgba(239,68,68,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${escapeHtml(blockList[0])}</div>` : ''}
+    ${isInactive && blockList.length ? `<div style="font-size:.61rem;color:var(--bear-text,#f87171);background:var(--bear-soft,rgba(239,68,68,0.12));border:1px solid rgba(239,68,68,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${escapeHtml(blockList.join(' · '))}</div>` : ''}
     <div style="display:grid;gap:4px;font-size:.64rem;margin-bottom:.28rem;">
       <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
         <div style="font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">Trade Quality · ${escapeHtml(provBadge)}</div>
@@ -8446,6 +8501,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
           ${tp2Row}
           ${tp3Row}
           <div style="display:flex;justify-content:space-between;color:var(--text-2);margin-top:2px;">
+            <span>Fill R:R: <strong style="color:${fillRrVal != null && fillRrVal < 1.5 ? 'var(--bear-text,#f87171)' : 'var(--text-1)'};">${escapeHtml(fillRrTxt)}</strong></span>
             <span>Qty: <strong style="color:var(--text-1);">${escapeHtml(qtyTxt)}</strong></span>
             <span>Trail: <strong style="color:var(--text-1);">${escapeHtml(box.trailMode || _slTpPrefs.trailMode)}</strong></span>
           </div>
@@ -8487,7 +8543,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
     <div class="tv-sig-actions">
       <button type="button" class="mtf-btn" onclick="copyTvSignalCard()">Copy card</button>
       <button type="button" class="mtf-btn" onclick="downloadChartSnapshot()">Snapshot</button>
-      <button type="button" class="mtf-btn active" ${isInactive ? 'disabled title="Blocked/invalid/stopped setups cannot be tracked"' : ''} onclick="trackCurrentSignalCard()">Track setup</button>
+      <button type="button" class="mtf-btn${isInactive ? '' : ' active'}" ${isInactive ? 'disabled title="Blocked/invalid/stopped setups cannot be tracked"' : ''} onclick="trackCurrentSignalCard()">Track setup</button>
       <button type="button" class="mtf-btn" onclick="sendLatestAlertTelegram()">Telegram</button>
     </div>`;
 }

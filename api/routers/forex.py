@@ -69,13 +69,12 @@ except ImportError:
     _scan_cache = {}
 
 @router.get("/api/forex/rates")
-
 async def get_forex_rates():
-    from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
-    if not is_crypto_forex_enabled():
+    from agents.execution.market_control import is_crypto_research_allowed
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only FX conversion rates are disabled under NSE Focus Mode (Section 6A)."}
         )
 
     """Return live rates for all configured forex pairs."""

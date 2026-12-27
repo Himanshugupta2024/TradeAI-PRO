@@ -37,8 +37,8 @@ python-telegram-bot>=20.0
 # XGBoost: cap below 2.1 on Linux so pip does not pull nvidia-nccl-cu12 (large GPU
 # stack; can slow/OOM or hang startup on small Render free instances).
 xgboost>=2.0.0,<2.1.0
-# scikit-learn (GradientBoosting fallback + label utilities)
-scikit-learn>=1.4.0
+# scikit-learn: pin minor version so trained .pkl artifacts stay compatible across CI/local/Render
+scikit-learn>=1.10.0,<1.11.0
 lightgbm>=4.0.0
 # PyTorch LSTM — requires Python <=3.12 (install in a separate venv)
 # python3.12 -m venv venv_torch && venv_torch\Scripts\activate

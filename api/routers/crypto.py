@@ -2498,7 +2498,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         score += breadth * 2.0
 
-        reasons.append(f"breadth {(breadth * 100):.0f}%")
+        reasons.append(f"net breadth {(breadth * 100):+.0f}% ({gainers_n}↑/{losers_n}↓)")
 
         if fg_value is not None:
 

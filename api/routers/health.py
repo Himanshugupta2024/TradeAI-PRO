@@ -732,7 +732,7 @@ async def record_edge_telemetry_probe(
                 ai_info.get("sidecar_active", False) or ai_info.get("sidecar_models", {})
             )
         except Exception:
-            sidecar_active = bool(os.environ.get("ML_SIDECAR_URL", "").strip())
+            sidecar_active = False
 
     asyncio.create_task(
         asyncio.to_thread(

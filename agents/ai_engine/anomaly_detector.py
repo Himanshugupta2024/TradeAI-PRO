@@ -141,6 +141,10 @@ class MarketAnomalyDetector:
         self._is_fitted: bool = False
         self._load_if_available()
 
+    @property
+    def is_fitted(self) -> bool:
+        return self._is_fitted
+
     def _load_if_available(self) -> None:
         if os.path.exists(self.model_path):
             try:

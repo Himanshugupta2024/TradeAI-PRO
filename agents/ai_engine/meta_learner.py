@@ -143,6 +143,19 @@ class MetaStackingLearner:
             return True
         if float(np.max(np.abs(coef_arr))) < 1e-3:
             return True
+        flat = coef_arr.ravel()
+        if flat.size == len(META_FEATURE_NAMES):
+            prob_idx = [
+                META_FEATURE_NAMES.index(col)
+                for col in ("xgb_prob", "lgbm_prob", "lstm_prob", "logit_prob", "stat_score")
+            ]
+            other_idx = [i for i in range(flat.size) if i not in prob_idx]
+            prob_sum = float(np.sum(flat[prob_idx]))
+            max_other = float(np.max(np.abs(flat[other_idx]))) if other_idx else 0.0
+            # Reject meta-learners whose base probability votes are net-inverted
+            # or drowned out by context/regime nuisance terms.
+            if prob_sum <= 0.0 or (max_other > 0.0 and prob_sum < 0.25 * max_other):
+                return True
         return False
 
     def fit(

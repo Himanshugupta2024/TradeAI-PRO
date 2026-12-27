@@ -1084,49 +1084,100 @@ def get_model_status() -> dict:
     from datetime import datetime, timezone
     now_ts = datetime.now(timezone.utc).isoformat()
 
-    if _is_lightweight_mode() or bool(os.environ.get("ML_SIDECAR_URL", "").strip()):
-        ml_sidecar_url = os.environ.get("ML_SIDECAR_URL", "").strip()
-        if ml_sidecar_url and os.environ.get("SERVICE_ROLE") != "ml_sidecar":
-            return {
-                "mode": "ML Sidecar Ensemble (XGBoost + LightGBM + Meta-Learner + Calibrator)",
-                "active_inference_mode": "ML_SIDECAR_ENSEMBLE",
-                "fitted_count": 3,
-                "executing_in_memory": True,
-                "total_ml_models": 4,
-                "statistical_heuristic": False,
-                "xgboost_fitted": True,
-                "lightgbm_fitted": True,
-                "lstm_fitted": False,
-                "logistic_fitted": True,
-                "meta_learner_fitted": True,
-                "calibrator_fitted": True,
-                "calibration_status": {
-                    "calibrated": True,
-                    "method": "Sigmoid Scaling (Platt)",
-                },
-                "model_availability": {
-                    "xgboost": True,
-                    "lightgbm": True,
-                    "lstm": False,
-                    "logistic": True,
-                    "meta_learner": True,
-                    "calibrator": True,
-                },
-                "models_executing": {
-                    "xgboost": True,
-                    "lightgbm": True,
-                    "lstm": False,
-                    "logistic": True,
-                    "meta_learner": True,
-                    "calibrator": True,
-                },
-                "badge_text": "AI Engine: Dedicated Sidecar (XGBoost, LightGBM, Logistic + Meta-Learner, 3/4 ML Active)",
-                "badge_short": "🧠 AI: Hybrid (3/4 ML)",
-                "lightweight_mode": True,
-                "sidecar_active": True,
-                "last_inference": now_ts,
-            }
+    sidecar_meta: dict[str, Any] = {
+        "sidecar_active": False,
+        "sidecar_configured": False,
+        "sidecar_reachable": False,
+        "sidecar_models_ready": False,
+        "sidecar_error": None,
+        "sidecar_last_checked": None,
+    }
+    ml_sidecar_url = os.environ.get("ML_SIDECAR_URL", "").strip()
+    if ml_sidecar_url and os.environ.get("SERVICE_ROLE") != "ml_sidecar":
+        sidecar_meta["sidecar_configured"] = True
+        last_infer_at = None
+        try:
+            from api.ml_client import get_ml_sidecar_diagnostics, probe_sidecar_health_sync
+            probe = probe_sidecar_health_sync()
+            diag = get_ml_sidecar_diagnostics()
+            last_infer_at = diag.get("last_inference_at")
+            reachable = bool(probe.get("reachable", False))
+            models_ready = bool(probe.get("models_ready", False))
+            probe_err = probe.get("probe_error")
+            sidecar_meta.update({
+                "sidecar_reachable": reachable,
+                "sidecar_models_ready": models_ready,
+                "sidecar_last_checked": probe.get("checked_at"),
+                "sidecar_error": probe_err or ("models_warming" if reachable and not models_ready else None),
+            })
+            if reachable and models_ready:
+                remote_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
+                xgb_ok = bool(remote_models.get("xgboost", False))
+                lgbm_ok = bool(remote_models.get("lightgbm", False))
+                lstm_ok = bool(remote_models.get("lstm", False))
+                logit_ok = bool(remote_models.get("logistic", False))
+                meta_ok = bool(remote_models.get("meta_learner", False))
+                calib_ok = bool(remote_models.get("calibrator", False))
+                fitted_count = sum([xgb_ok, lgbm_ok, lstm_ok, logit_ok])
+                active_names = [
+                    nm for nm, ok in (
+                        ("XGBoost", xgb_ok),
+                        ("LightGBM", lgbm_ok),
+                        ("LSTM", lstm_ok),
+                        ("Logistic", logit_ok),
+                    ) if ok
+                ]
+                if meta_ok:
+                    active_names.append("Meta-Learner")
+                label = ", ".join(active_names) if active_names else "no ML models fitted"
+                return {
+                    "mode": f"ML Sidecar Ensemble ({' + '.join(active_names)})" if active_names else "ML Sidecar (No ML models active)",
+                    "active_inference_mode": "ML_SIDECAR_ENSEMBLE",
+                    "fitted_count": fitted_count,
+                    "executing_in_memory": fitted_count > 0,
+                    "total_ml_models": 4,
+                    "statistical_heuristic": fitted_count == 0,
+                    "xgboost_fitted": xgb_ok,
+                    "lightgbm_fitted": lgbm_ok,
+                    "lstm_fitted": lstm_ok,
+                    "logistic_fitted": logit_ok,
+                    "meta_learner_fitted": meta_ok,
+                    "calibrator_fitted": calib_ok,
+                    "calibration_status": {
+                        "calibrated": calib_ok,
+                        "method": "Sigmoid Scaling (Platt)" if calib_ok else "None",
+                    },
+                    "model_availability": {
+                        "xgboost": xgb_ok,
+                        "lightgbm": lgbm_ok,
+                        "lstm": lstm_ok,
+                        "logistic": logit_ok,
+                        "meta_learner": meta_ok,
+                        "calibrator": calib_ok,
+                    },
+                    "models_executing": {
+                        "xgboost": xgb_ok,
+                        "lightgbm": lgbm_ok,
+                        "lstm": lstm_ok,
+                        "logistic": logit_ok,
+                        "meta_learner": meta_ok,
+                        "calibrator": calib_ok,
+                    },
+                    "badge_text": f"AI Engine: Dedicated Sidecar ({label}, {fitted_count}/4 ML Active)",
+                    "badge_short": f"🧠 AI: Hybrid ({fitted_count}/4 ML)",
+                    "lightweight_mode": _is_lightweight_mode(),
+                    "sidecar_active": True,
+                    "sidecar_configured": True,
+                    "sidecar_reachable": True,
+                    "sidecar_models_ready": True,
+                    "sidecar_error": None,
+                    "sidecar_last_checked": probe.get("checked_at"),
+                    "last_inference": last_infer_at,
+                }
+        except Exception as sc_err:
+            sidecar_meta["sidecar_error"] = f"{type(sc_err).__name__}: {sc_err}"[:120]
 
+    if _is_lightweight_mode():
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         models_dir = os.path.join(base_dir, "models")
 
@@ -1142,6 +1193,11 @@ def get_model_status() -> dict:
 
         mode = "Lightweight Mode (Statistical Heuristic + Calibrator)" if calib_disk else "Lightweight Mode (Statistical Heuristic)"
         badge_short = "⚡ Lightweight • Calibrated" if calib_disk else "⚡ Lightweight Mode"
+        badge_text = f"AI Engine: {mode}"
+        if sidecar_meta["sidecar_configured"]:
+            sc_err = sidecar_meta["sidecar_error"] or "unreachable"
+            badge_text = f"AI Engine: Lightweight Baseline (Sidecar offline: {sc_err})"
+            badge_short = "⚡ Sidecar Offline"
 
         return {
             "mode": mode,
@@ -1176,9 +1232,10 @@ def get_model_status() -> dict:
                 "meta_learner": False,
                 "calibrator": calib_disk,
             },
-            "badge_text": f"AI Engine: {mode}",
+            "badge_text": badge_text,
             "badge_short": badge_short,
             "lightweight_mode": True,
+            **sidecar_meta,
             "last_inference": now_ts,
         }
 

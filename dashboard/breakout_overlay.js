@@ -1920,7 +1920,8 @@
     }
     const rightPlaced = layoutAnnotations(rightQueue, minLblY, maxLblY, 15);
     for (const it of rightPlaced) {
-      _drawLabelChip(ctx, it.text, L + plotW - 10, it.y, it.anchorY, it.fg, chipBg, it.border, 'right');
+      const xAnchor = it.text && it.text.startsWith('REF ENT') ? L + plotW - 4 : L + plotW - 10;
+      _drawLabelChip(ctx, it.text, xAnchor, it.y, it.anchorY, it.fg, chipBg, it.border, 'right');
     }
 
     // Live dashed horizontal LTP guide line (TradingView #089981 / #F23645)

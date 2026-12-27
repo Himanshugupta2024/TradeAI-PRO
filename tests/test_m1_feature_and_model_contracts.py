@@ -300,3 +300,56 @@ def test_calibrator_degeneracy_directional_and_series_indexing(tmp_path):
     metrics = cal_ok.evaluate_quality(X_cal, y_cal)
     assert 0.0 <= metrics["brier_score"] <= 1.0
     assert 0.0 <= metrics["expected_calibration_error"] <= 1.0
+
+
+def test_calibrator_rejects_inverted_platt_slope(tmp_path):
+    from sklearn.linear_model import LogisticRegression
+    from agents.ai_engine.calibrator import ProbabilityCalibrator
+
+    X_cal = pd.DataFrame({"f1": np.linspace(-2.0, 2.0, 40), "f2": np.linspace(0.1, 0.9, 40)})
+    y_up = np.asarray((X_cal["f1"] > 0).astype(int))
+    y_inv = 1 - y_up
+
+    # Base model fitted on true labels, calibrated on inverted labels -> a_ > 0
+    base = LogisticRegression().fit(X_cal, y_up)
+    cal_path = tmp_path / "inv_cal.pkl"
+    cal_inv = ProbabilityCalibrator(model_path=str(cal_path))
+    cal_inv.fit_calibration(base, X_cal, y_inv, save=True)
+    assert cal_inv.is_degenerate() is True
+    assert not cal_path.exists()
+    assert np.allclose(cal_inv.calibrate(X_cal), 0.50)
+
+
+def test_meta_learner_rejects_dominated_or_inverted_weights(tmp_path):
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from agents.ai_engine.meta_learner import META_FEATURE_NAMES, MetaStackingLearner
+
+    rng = np.random.default_rng(7)
+    n = 80
+    # Construct target driven purely by adx_norm (nuisance), opposing base probability votes
+    X = pd.DataFrame(rng.uniform(0.2, 0.8, size=(n, len(META_FEATURE_NAMES))), columns=META_FEATURE_NAMES)
+    y = (X["adx_norm"] < 0.5).astype(int).values
+    for col in ("xgb_prob", "lgbm_prob", "logit_prob", "stat_score"):
+        X[col] = np.where(y == 1, 0.35, 0.65) + rng.normal(0, 0.02, n)
+
+    pipe = Pipeline([("scaler", StandardScaler()), ("clf", LogisticRegression(C=0.5, random_state=42))])
+    pipe.fit(X, y)
+    bad_path = tmp_path / "bad_meta.pkl"
+    with open(bad_path, "wb") as f:
+        pickle.dump(pipe, f)
+
+    meta = MetaStackingLearner(model_path=str(bad_path))
+    assert meta.is_degenerate() is True
+    assert meta.predict_meta(X.iloc[[0]])["meta_active"] is False
+
+
+def test_anomaly_detector_exposes_is_fitted_property(tmp_path):
+    from agents.ai_engine.anomaly_detector import MarketAnomalyDetector
+
+    det = MarketAnomalyDetector(model_path=str(tmp_path / "missing_anom.pkl"))
+    assert hasattr(det, "is_fitted")
+    assert det.is_fitted is False
+    det._is_fitted = True
+    assert det.is_fitted is True
