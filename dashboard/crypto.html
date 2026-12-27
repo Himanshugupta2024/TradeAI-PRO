@@ -2432,6 +2432,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 .cx-meta-reset:hover { background: var(--surface-3); }
 @media (max-width: 820px) {
   .tv-chart-stage .coin-detail-meta { flex-wrap: wrap; white-space: normal; }
+  .cx-meta-metrics { flex-wrap: wrap; gap: 4px 10px; }
   .cx-meta-kpi + .cx-meta-kpi { padding-left: 0; border-left: 0; }
 }
 /* Indicator Popover Menu */
@@ -2501,6 +2502,90 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   pointer-events: none;
 }
 .cx-draw-hint.is-on { display: inline-flex; }
+.cx-entry-banner {
+  position: absolute;
+  left: 12px;
+  bottom: 70px;
+  z-index: 9;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100% - 104px));
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--bull);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-md);
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  line-height: 1.25;
+  backdrop-filter: blur(8px);
+}
+.cx-entry-banner.is-on { display: flex; }
+.cx-entry-banner.is-short { border-left-color: var(--bear); }
+.cx-entry-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  cursor: pointer;
+}
+.cx-entry-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cx-entry-banner-dir {
+  font-family: var(--font-num);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--bull-text);
+}
+.cx-entry-banner.is-short .cx-entry-banner-dir { color: var(--bear-text); }
+.cx-entry-banner-tag {
+  font-family: var(--font-num);
+  font-size: 0.58rem;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-2);
+}
+.cx-entry-banner-nums {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.64rem;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cx-entry-banner-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  flex: none;
+}
+.cx-entry-banner-close:hover {
+  color: var(--text-1);
+  background: var(--surface-3);
+}
+@media (max-width: 600px) {
+  .cx-entry-banner {
+    left: 8px;
+    bottom: 52px;
+    max-width: calc(100% - 92px);
+    padding: 5px 6px 5px 8px;
+  }
+}
 .cx-ind-menu.is-open { display: flex; }
 .cx-ind-item {
   display: flex;
@@ -3284,6 +3369,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
           <canvas id="coinDetailCanvas" class="coin-detail-canvas" role="img" aria-label="OHLC candles and volume from Binance"></canvas>
           <div class="coin-detail-chart-hud" id="coinDetailChartHud" aria-hidden="true"></div>
           <div class="cx-draw-hint" id="cxDrawHint"></div>
+          <div class="cx-entry-banner" id="cxEntryBanner" role="status" aria-live="polite"></div>
         </div>
         <div id="cxReplayBar" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 10px;background:var(--surface-2);border-top:1px solid var(--border-subtle);font-size:0.68rem;">
           <span class="mtf-pill warn" style="font-size:0.6rem;">BAR REPLAY (HISTORICAL)</span>
@@ -4498,7 +4584,7 @@ function drawDetailChart(canvas, kd) {
   const isDesktop = window.innerWidth >= 1024;
   const H = isFs
     ? Math.max(460, window.innerHeight - 150)
-    : (isDesktop && wrapH >= 240 ? Math.max(280, Math.min(760, wrapH)) : 320);
+    : (wrapH >= 220 ? Math.max(240, Math.min(760, wrapH)) : 300);
   const tf = String(signalTimeframe || '1h');
 
   canvas.width = Math.max(1, Math.round(W * dpr));
@@ -4514,7 +4600,7 @@ function drawDetailChart(canvas, kd) {
   if (_replayActive) _syncReplayUi(rawTotalBars);
   const totalBars = activeTotalBars;
   const visBars = clamp(_chartVisibleBars, Math.min(20, totalBars), totalBars);
-  _chartPanOffset = clamp(_chartPanOffset, -28, Math.max(0, totalBars - visBars));
+  _chartPanOffset = clamp(_chartPanOffset, -12, Math.max(0, totalBars - visBars));
   const effBackPan = Math.max(0, _chartPanOffset);
   const endIx = totalBars - effBackPan;
   const startIx = Math.max(0, endIx - visBars);
@@ -4980,6 +5066,7 @@ function drawDetailChart(canvas, kd) {
   }
   ctx.textAlign = 'left';
   if (typeof renderTvSignalCard === 'function') renderTvSignalCard(selectedCoinSymbol, tf, tradeBox, tl);
+  if (typeof maybeNotifyChartEntry === 'function') maybeNotifyChartEntry(selectedCoinSymbol, tf, tradeBox);
 }
 
 function refreshActiveCoinHighlights() {
@@ -7969,6 +8056,84 @@ const _mtfActiveBySymbol = {};
 const _activeTrailingSlBySymbol = {};
 const _chartOverlays = { ema: true, sma: false, bb: false, vwap: false, vol: true, tl: true, rr: true, sr: true, ob: true, fvg: false, bos: false, vp: false };
 let _lastTradeBox = null;
+const _ENTRY_NOTIF_KEY = 'tradeai_entry_notifs_v1';
+const _entryNotifSeen = new Set((() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_ENTRY_NOTIF_KEY) || '[]');
+    return Array.isArray(raw) ? raw.slice(-50) : [];
+  } catch (_) { return []; }
+})());
+let _entryBannerTimer = null;
+
+function dismissChartEntryBanner() {
+  if (_entryBannerTimer) { clearTimeout(_entryBannerTimer); _entryBannerTimer = null; }
+  const el = document.getElementById('cxEntryBanner');
+  if (el) el.classList.remove('is-on');
+}
+
+function focusSignalTicketFromBanner() {
+  const wrap = document.getElementById('tvSignalGrid');
+  if (wrap && wrap.classList.contains('is-collapsed') && typeof toggleSignalTicket === 'function') {
+    toggleSignalTicket();
+  }
+  document.getElementById('tvSignalCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  dismissChartEntryBanner();
+}
+
+function maybeNotifyChartEntry(sym, tf, box) {
+  if (!box || _replayActive) return;
+  if (box.valid !== true || box.isReference === true) return;
+  const dec = String(box.signalDecision || '').toUpperCase();
+  if (dec !== 'BUY_SETUP' && dec !== 'SELL_SETUP') return;
+  const src = String(box.source || '').toUpperCase();
+  if (!['OB_SETUP', 'TRENDLINE_BREAKOUT', 'LOCKED_ALERT'].includes(src)) return;
+  const tfU = String(box.sourceTf || tf || '').toUpperCase();
+  if (tfU === '15M' && src !== 'LOCKED_ALERT') return;
+  const sigId = String(box.signalId || '');
+  if (!sigId || _entryNotifSeen.has(sigId)) return;
+
+  _entryNotifSeen.add(sigId);
+  try {
+    localStorage.setItem(_ENTRY_NOTIF_KEY, JSON.stringify([..._entryNotifSeen].slice(-50)));
+  } catch (_) {}
+
+  const bo = window.TradeAIBreakout;
+  const fmtP = (v) => (bo && typeof bo.fmtPrice === 'function' ? bo.fmtPrice(v) : String(v ?? '—'));
+  const isShort = box.direction === 'SHORT';
+  const dirArrow = isShort ? '▼' : '▲';
+  const srcLabel = src === 'LOCKED_ALERT' ? 'LOCKED' : (src === 'OB_SETUP' ? 'OB SMC' : 'TL BREAK');
+  const rrTxt = box.netRr1 != null ? `1:${box.netRr1} net` : (box.rr1 != null ? `1:${box.rr1}` : '—');
+  const entryTxt = fmtP(box.entry);
+  const slTxt = fmtP(box.sl);
+  const tp1Txt = fmtP(box.tp1);
+
+  const banner = document.getElementById('cxEntryBanner');
+  if (banner) {
+    banner.classList.toggle('is-short', isShort);
+    banner.innerHTML =
+      `<div class="cx-entry-banner-body" onclick="focusSignalTicketFromBanner()" title="Jump to Signal Ticket">` +
+        `<div class="cx-entry-banner-top">` +
+          `<span class="cx-entry-banner-dir">${dirArrow} ${escapeHtml(box.direction)} ENTRY</span>` +
+          `<strong>${escapeHtml(sym)} · ${escapeHtml(tfU)}</strong>` +
+          `<span class="cx-entry-banner-tag">${escapeHtml(srcLabel)}</span>` +
+          `<span class="cx-entry-banner-tag">PAPER ONLY</span>` +
+        `</div>` +
+        `<div class="cx-entry-banner-nums">Entry ${escapeHtml(entryTxt)} · SL ${escapeHtml(slTxt)} · TP1 ${escapeHtml(tp1Txt)} · ${escapeHtml(rrTxt)}</div>` +
+      `</div>` +
+      `<button type="button" class="cx-entry-banner-close" aria-label="Dismiss entry notification" onclick="dismissChartEntryBanner()">×</button>`;
+    banner.classList.add('is-on');
+    if (_entryBannerTimer) clearTimeout(_entryBannerTimer);
+    _entryBannerTimer = setTimeout(dismissChartEntryBanner, 14000);
+  }
+
+  const toastMsg = `${dirArrow} Paper Entry: ${box.direction} ${sym} ${tfU} @ ${entryTxt} (SL ${slTxt} · TP1 ${tp1Txt} · ${rrTxt} · ${srcLabel})`;
+  if (typeof showToast === 'function') showToast(toastMsg, 'alert');
+  if (notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification('TradeAI PRO — Paper Entry', { body: toastMsg, icon: '/favicon.ico' });
+    } catch (_) {}
+  }
+}
 let _lastTrendline = null;
 let _lastSignalQuality = null;
 let _lastCardText = '';

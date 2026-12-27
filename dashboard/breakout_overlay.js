@@ -1789,19 +1789,48 @@
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(xStart, yEntry); ctx.lineTo(xStart + boxW, yEntry); ctx.stroke();
 
+      // Crisp TradingView-style entry marker arrow anchored at the entry candle
+      const markerX = Math.max(L + 8, Math.min(L + plotW - 10, L + (startIx + 0.5) * slotW));
+      const isLongBox = box.direction === 'LONG';
+      const markerCol = isLongBox ? '#089981' : '#F23645';
+      const markerHalo = isLongBox ? 'rgba(8,153,129,0.22)' : 'rgba(242,54,69,0.22)';
+      if (yEntry >= T + 6 && yEntry <= priceBot - 6) {
+        ctx.fillStyle = markerHalo;
+        ctx.beginPath();
+        ctx.arc(markerX, yEntry, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = markerCol;
+        ctx.strokeStyle = isLight ? '#FFFFFF' : '#0B1220';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (isLongBox) {
+          ctx.moveTo(markerX, yEntry + 2);
+          ctx.lineTo(markerX - 5, yEntry + 11);
+          ctx.lineTo(markerX + 5, yEntry + 11);
+        } else {
+          ctx.moveTo(markerX, yEntry - 2);
+          ctx.lineTo(markerX - 5, yEntry - 11);
+          ctx.lineTo(markerX + 5, yEntry - 11);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
       if (boxW >= 100) {
-        const entryTxt = isLiveAlert ? `ACTIVE ${fmtPrice(box.entry)}` : `ENTRY ${fmtPrice(box.entry)}`;
+        const srcTag = isLiveAlert ? 'ACTIVE' : (box.source === 'OB_SETUP' ? 'OB ENTRY' : 'TL ENTRY');
+        const entryTxt = `${isLongBox ? '▲' : '▼'} ${srcTag} ${fmtPrice(box.entry)}`;
         ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         const etw = ctx.measureText(entryTxt).width;
         const ex = xStart + 4;
-        const ey = Math.max(minLblY, Math.min(maxLblY, yEntry - 6));
-        ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(11,18,32,0.88)';
+        const ey = Math.max(minLblY, Math.min(maxLblY, isLongBox ? yEntry - 11 : yEntry + 11));
+        ctx.fillStyle = isLight ? 'rgba(255,255,255,0.94)' : 'rgba(11,18,32,0.90)';
         _roundRectPath(ctx, ex, ey - 5, etw + 8, 12, 2);
         ctx.fill();
-        ctx.strokeStyle = isLiveAlert ? 'rgba(245,158,11,0.75)' : 'rgba(91, 141, 239, 0.65)';
-        ctx.lineWidth = 0.7;
+        ctx.strokeStyle = isLiveAlert ? 'rgba(245,158,11,0.75)' : (isLongBox ? 'rgba(8,153,129,0.72)' : 'rgba(242,54,69,0.72)');
+        ctx.lineWidth = 0.8;
         ctx.stroke();
-        ctx.fillStyle = isLiveAlert ? (isLight ? '#B45309' : '#FBBF24') : (isLight ? '#1D4ED8' : '#93C5FD');
+        ctx.fillStyle = isLiveAlert ? (isLight ? '#B45309' : '#FBBF24') : (isLongBox ? (isLight ? '#047857' : '#34D399') : (isLight ? '#B91C1C' : '#FCA5A5'));
         ctx.textAlign = 'left';
         ctx.fillText(entryTxt, ex + 4, ey + 3.8);
       }
