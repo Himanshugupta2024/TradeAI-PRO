@@ -8,7 +8,7 @@ annotated-types==0.7.0
 anyio==4.12.1
 attrs==25.4.0
 beautifulsoup4==4.14.3
-ccxt==4.5.43
+ccxt==4.5.99
 certifi==2026.2.25
 cffi==2.0.0
 charset-normalizer==3.4.6
@@ -36,7 +36,7 @@ huggingface_hub==1.10.2
 idna==3.11
 iniconfig==2.3.0
 Jinja2==3.1.6
-joblib==1.5.3
+joblib==1.6.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 lightgbm==4.7.0
@@ -55,7 +55,7 @@ nsepython==2.97
 numba==0.61.2
 numpy==2.2.6
 packaging==26.0
-pandas==3.0.1
+pandas==3.1.2
 pandas-ta==0.4.71b0
 peewee==4.0.2
 pillow==12.2.0
@@ -91,8 +91,8 @@ requests==2.32.5
 rich==14.3.3
 rpds-py==0.30.0
 safetensors==0.7.0
-scikit-learn==1.8.0
-scipy==1.17.1
+scikit-learn==1.10.0
+scipy==1.18.1
 setuptools==70.2.0
 shellingham==1.5.4
 six==1.17.0
@@ -141,4 +141,4 @@ watchdog==5.0.3
 websockets==16.0
 xgboost==2.0.3
 yarl==1.23.0
-yfinance==1.2.0
+yfinance==1.9.0
