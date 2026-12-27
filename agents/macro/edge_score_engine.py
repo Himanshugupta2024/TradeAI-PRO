@@ -525,42 +525,54 @@ class EdgeScoreEngine:
         """
         risk_score, risk_regime = self._get_risk_score_and_regime()
 
-        # 1. Macro score
+        # 1. Macro score — keyless Yahoo proxy (DXY / US10Y) if FRED returns 0.0, else UNAVAILABLE
         macro_val = self.macro_scorer.get_macro_score()
+        macro_source = "FRED Economic Data"
+        macro_status = "LIVE" if macro_val != 0.0 else "UNAVAILABLE"
+        macro_detail = f"FRED Economic Yield & Macro score: {macro_val:+.1f}"
+        if macro_val == 0.0:
+            proxy_score = self._fetch_keyless_fx_macro_proxy(symbol)
+            if proxy_score is not None:
+                macro_val = proxy_score
+                macro_status = "DELAYED"
+                macro_source = "YAHOO_PROXY (DXY/^TNX)"
+                macro_detail = f"Keyless DXY+US10Y macro proxy bias: {macro_val:+.1f}"
         f_macro = FactorReading(
             name="macro",
             label="Macro Environment",
-            value=macro_val,
-            status="LIVE" if macro_val != 0.0 else "DELAYED",
+            value=macro_val if macro_status != "UNAVAILABLE" else None,
+            status=macro_status,
             weight=self.weights["macro"],
-            effective_weight=self.weights["macro"],
-            detail=f"FRED Economic Yield & Macro score: {macro_val:+.1f}",
-            source="FRED Economic Data",
+            effective_weight=self.weights["macro"] if macro_status != "UNAVAILABLE" else 0.0,
+            detail=macro_detail if macro_status != "UNAVAILABLE" else "FRED key unset and macro proxy unavailable (excluded from denominator)",
+            source=macro_source,
         )
 
         # 2. COT score
         cot_score = self.cot_scorer.get_cot_score(symbol)
+        cot_valid = cot_score is not None
         f_cot = FactorReading(
             name="cot",
             label="COT Positioning",
             value=cot_score,
-            status="EOD",
+            status="EOD" if cot_valid else "UNAVAILABLE",
             weight=self.weights["cot"],
-            effective_weight=self.weights["cot"],
-            detail=f"Institutional Commercial vs Non-commercial bias: {cot_score:+.1f}",
+            effective_weight=self.weights["cot"] if cot_valid else 0.0,
+            detail=f"Institutional Commercial vs Non-commercial bias: {cot_score:+.1f}" if cot_valid else "COT positioning unavailable",
             source="CFTC Commitments of Traders",
         )
 
-        # 3. Sentiment score
+        # 3. Sentiment score (HTTP 403 / empty -> UNAVAILABLE so weights re-normalize cleanly)
         sent_val = self.sentiment_scorer.get_sentiment_score(symbol)
+        sent_ok = sent_val is not None and sent_val != 0.0
         f_sent = FactorReading(
             name="sentiment",
             label="Retail Sentiment",
-            value=sent_val,
-            status="LIVE" if sent_val != 0.0 else "DELAYED",
+            value=sent_val if sent_ok else None,
+            status="LIVE" if sent_ok else "UNAVAILABLE",
             weight=self.weights["sentiment"],
-            effective_weight=self.weights["sentiment"],
-            detail=f"Retail Positioning Contrarian bias: {sent_val:+.1f}",
+            effective_weight=self.weights["sentiment"] if sent_ok else 0.0,
+            detail=f"Retail Positioning Contrarian bias: {sent_val:+.1f}" if sent_ok else "External retail sentiment feed blocked/unavailable (excluded from denominator)",
             source="Forex Retail Sentiment",
         )
 
@@ -873,6 +885,52 @@ class EdgeScoreEngine:
         if normalized.endswith(".NS") or normalized.startswith("^"):
             return normalized
         return f"{normalized}.NS"
+
+    def _fetch_keyless_fx_macro_proxy(self, symbol: str) -> Optional[float]:
+        """Free keyless macro bias from direct Yahoo Chart v8 (DX-Y.NYB + ^TNX).
+
+        Positive DXY/US10Y trend favors USD pairs (USD/INR, USD/JPY, USD/CAD) and
+        pressures EUR/GBP/AUD base pairs. Returns None if Yahoo is unreachable.
+        """
+        import httpx
+
+        sym = str(symbol or "").upper().replace("-", "/")
+        if "/" not in sym:
+            return None
+        base, quote = sym.split("/", 1)
+        usd_sign = 1.0 if base == "USD" else (-1.0 if quote == "USD" else 0.0)
+        if usd_sign == 0.0:
+            return None
+
+        def _ret_5d(ticker: str) -> Optional[float]:
+            for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+                try:
+                    r = httpx.get(
+                        f"{host}/v8/finance/chart/{ticker}",
+                        params={"range": "1mo", "interval": "1d"},
+                        headers={"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.0"},
+                        timeout=4.0,
+                    )
+                    if r.status_code != 200:
+                        continue
+                    res = (r.json().get("chart") or {}).get("result") or []
+                    closes = [float(x) for x in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if x is not None] if res else []
+                    if len(closes) >= 6 and closes[-6] > 0:
+                        return (closes[-1] - closes[-6]) / closes[-6] * 100.0
+                except Exception:
+                    continue
+            return None
+
+        dxy_ret = _ret_5d("DX-Y.NYB")
+        tnx_ret = _ret_5d("^TNX")
+        if dxy_ret is None and tnx_ret is None:
+            return None
+        raw = 0.0
+        if dxy_ret is not None:
+            raw += max(-100.0, min(100.0, dxy_ret * 40.0)) * (0.7 if tnx_ret is not None else 1.0)
+        if tnx_ret is not None:
+            raw += max(-100.0, min(100.0, tnx_ret * 15.0)) * (0.3 if dxy_ret is not None else 1.0)
+        return round(max(-100.0, min(100.0, raw * usd_sign)), 1)
 
     def _normalize_momentum_value(self, value_pct: float, scale_pct: float) -> float:
         """Normalize percent move into bounded score range [-100, +100]."""

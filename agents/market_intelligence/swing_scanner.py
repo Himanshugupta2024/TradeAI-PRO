@@ -657,6 +657,14 @@ def _finalize_swing_targets(setup: SwingSetup, entry: float) -> None:
 
     setup.fib_tp1 = 0.0
     setup.fib_tp2 = 0.0
+    # Mark NSE cash overnight SHORT setups explicitly as "futures only"
+    if setup.direction == "SHORT":
+        from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+        if bool(_get_rule_switches().get("nse_cash_no_overnight_short", True)):
+            setup.indicators["trade_eligibility"] = "futures only"
+            setup.indicators["futures_only"] = True
+            if "futures only" not in str(setup.entry_note or "").lower():
+                setup.entry_note = ((setup.entry_note + " · ") if setup.entry_note else "") + "futures only (NSE cash disallows overnight SHORT)"
 
 
 def apply_swing_regime_gate(

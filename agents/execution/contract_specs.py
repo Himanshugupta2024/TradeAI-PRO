@@ -299,6 +299,35 @@ def simulate_realistic_fill(
     }
 
 
+def compute_roundtrip_cost_breakdown(symbol: str, *, market_hint: str = "") -> Dict[str, Any]:
+    """Single source of truth for round-trip fees + spread + slippage bps matching backtest fills."""
+    from agents.backtester.costs import DELIVERY
+
+    spec = resolve_contract_spec(symbol, market_hint=market_hint)
+    if spec.market == "NSE_EQUITY":
+        fee_bps_rt = round(float(DELIVERY.roundtrip_bps()), 2)
+        fee_source = "NSE_DELIVERY_STATUTORY"
+    else:
+        fee_bps_rt = round(float(spec.taker_fee_bps_per_side * Decimal("2")), 2)
+        fee_source = spec.spec_source
+    # simulate_realistic_fill charges half-spread + slippage on entry and exit
+    spread_bps_rt = round(float(spec.default_spread_bps), 2)
+    slippage_bps_rt = round(float(spec.default_slippage_bps * Decimal("2")), 2)
+    slip_spread_bps_rt = round(spread_bps_rt + slippage_bps_rt, 2)
+    total_bps_rt = round(fee_bps_rt + slip_spread_bps_rt, 2)
+    return {
+        "spec": spec,
+        "market": spec.market,
+        "fee_bps_rt": fee_bps_rt,
+        "spread_bps_rt": spread_bps_rt,
+        "slippage_bps_rt": slippage_bps_rt,
+        "slip_spread_bps_rt": slip_spread_bps_rt,
+        "total_bps_rt": total_bps_rt,
+        "total_frac_rt": total_bps_rt / 10000.0,
+        "cost_source": f"BACKTEST_MATCH_{fee_source}",
+    }
+
+
 def estimate_market_all_in_costs(
     *,
     symbol: str,

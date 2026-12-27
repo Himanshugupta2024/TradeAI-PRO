@@ -157,6 +157,87 @@ def get_ist_session_phase(dt: Optional[Union[datetime, str]] = None) -> str:
 
 
 
+MARKET_BUCKETS: tuple[str, ...] = (
+    "ORDERBLOCK",
+    "FNO",
+    "CRYPTO",
+    "FOREX",
+    "COMMODITY",
+    "INDEX_MOVERS",
+)
+MARKET_BUCKET_LABELS: dict[str, str] = {
+    "ORDERBLOCK": "OrderBlock (SMC)",
+    "FNO": "F&O Desk (OI)",
+    "CRYPTO": "Crypto",
+    "FOREX": "Forex",
+    "COMMODITY": "Commodities (MCX*)",
+    "INDEX_MOVERS": "Index Movers",
+}
+_COMMODITY_ROOTS = ("GC=F", "SI=F", "CL=F", "BZ=F", "NG=F", "HG=F", "GOLD", "SILVER", "CRUDEOIL", "BRENT", "NATURALGAS", "COPPER", "MCX")
+_INDEX_ROOTS = ("^NSEI", "^NSEBANK", "^BSESN", "NIFTY50", "BANKNIFTY_IDX", "SENSEX")
+
+
+def classify_market_bucket(
+    *,
+    asset_class: Optional[str] = None,
+    symbol: str = "",
+    signal_type: str = "",
+) -> str:
+    """Map any trade/alert metadata into one of the 6 canonical market terminal buckets."""
+    ac = str(asset_class or "").strip().upper()
+    sym = str(symbol or "").strip().upper()
+    sig = str(signal_type or "").strip().upper()
+
+    if ac in MARKET_BUCKETS:
+        return ac
+    if ac in ("SMC", "OB", "OB_SETUP", "ORDER_BLOCK"):
+        return "ORDERBLOCK"
+    if ac in ("FUTURES", "NSE_FUTURES", "INDEX_FUTURES", "OPTIONS", "F&O"):
+        return "FNO"
+    if ac in ("CRYPTO_SPOT", "CRYPTO_PERP"):
+        return "CRYPTO"
+    if ac in ("FX", "CURRENCY"):
+        return "FOREX"
+    if ac in ("MCX", "COMMODITIES", "METAL", "ENERGY"):
+        return "COMMODITY"
+    if ac in ("INDEX", "INDICES", "NSE_INDEX"):
+        return "INDEX_MOVERS"
+
+    if sym.endswith("USDT") or sym.endswith("FDUSD") or "/USDT" in sym:
+        return "CRYPTO"
+    if sym.endswith("=X") or (len(sym) == 7 and sym[3] in ("/", "_") and sym.replace("/", "").replace("_", "").isalpha()):
+        return "FOREX"
+    if any(k in sym for k in _COMMODITY_ROOTS):
+        return "COMMODITY"
+    if sym.endswith("FUT") or sym.endswith("OPT") or any(k in sig for k in ("FNO", "OPTION", "FUTURE")):
+        return "FNO"
+    if sym in _INDEX_ROOTS or "INDEX_MOVER" in sig:
+        return "INDEX_MOVERS"
+    if "OB" in sig or "ORDERBLOCK" in sig or "SMC" in sig:
+        return "ORDERBLOCK"
+    if ac in ("EQUITY", "NSE", "NSE_EQUITY"):
+        return "ORDERBLOCK"
+    return "ORDERBLOCK"
+
+
+def _infer_asset_class(symbol: str, signal_type: str = "") -> str:
+    sym = str(symbol or "").strip().upper()
+    sig = str(signal_type or "").strip().upper()
+    if sym.endswith("USDT") or "/USDT" in sym or sym.endswith("FDUSD"):
+        return "CRYPTO"
+    if sym.endswith("=X") or (len(sym) == 7 and sym[3] in ("/", "_") and sym.replace("/", "").replace("_", "").isalpha()):
+        return "FOREX"
+    if any(k in sym for k in _COMMODITY_ROOTS):
+        return "COMMODITY"
+    if sym.endswith("FUT") or sym.endswith("OPT") or any(k in sig for k in ("FNO", "OPTION", "FUTURE")):
+        return "FNO"
+    if sym in _INDEX_ROOTS or "INDEX_MOVER" in sig:
+        return "INDEX_MOVERS"
+    if "OB" in sig or "ORDERBLOCK" in sig or "SMC" in sig:
+        return "ORDERBLOCK"
+    return "EQUITY"
+
+
 def _get_pg_session():
     """Return a new SQLAlchemy session bound to the main database engine."""
     from db.connection import SessionLocal
@@ -495,12 +576,12 @@ class TradeOutcomeLogger:
                 environment = "LEGACY_INCOMPLETE"
                 log.warning("Trade %s has compromised stop/target geometry -> marked %s", symbol, environment)
 
-        # Auto-detect asset class if not provided
+        # Auto-detect asset class if not provided (supports all 6 market terminals)
         if not asset_class:
-            if "/" in symbol:
-                asset_class = "CRYPTO"
-            else:
-                asset_class = "EQUITY"
+            asset_class = _infer_asset_class(symbol, signal_type)
+        else:
+            ac_u = str(asset_class).strip().upper()
+            asset_class = classify_market_bucket(asset_class=ac_u, symbol=symbol, signal_type=signal_type) if ac_u not in ("EQUITY",) else "EQUITY"
 
         try:
             from db.models import TradeOutcome
@@ -604,23 +685,27 @@ class FeedbackAnalyser:
     Exclusively evaluates genuine 'PAPER_FORWARD' records.
     """
 
-    def run(self, lookback: int = 500) -> dict:
+    def run(self, lookback: int = 500, asset_class: Optional[str] = None) -> dict:
         """
         Run analysis on the last `lookback` trades from PostgreSQL.
-        Returns structured insights dict.
+        Exclusively evaluates genuine 'PAPER_FORWARD' records.
+        Optional `asset_class` filters to a single market bucket so markets never mix.
         """
         try:
             from db.models import TradeOutcome
             session = _get_pg_session()
             try:
                 # Query ONLY PAPER_FORWARD records (excludes LEGACY_INCOMPLETE and TEST)
-                rows = session.query(TradeOutcome).filter(
+                q = session.query(TradeOutcome).filter(
                     TradeOutcome.environment == "PAPER_FORWARD",
                     ~TradeOutcome.symbol.like("TEST%"),
                     ~TradeOutcome.symbol.like("MOCK%"),
                     ~TradeOutcome.symbol.like("DEMO%"),
                     ~TradeOutcome.symbol.like("SIM_%"),
-                ).order_by(TradeOutcome.id.desc()).limit(lookback).all()
+                )
+                if asset_class:
+                    q = q.filter(TradeOutcome.asset_class == str(asset_class).strip().upper())
+                rows = q.order_by(TradeOutcome.id.desc()).limit(lookback).all()
 
                 if not rows:
                     return _empty_insights()
@@ -1023,6 +1108,10 @@ class WeightAdapter:
         except Exception as exc:
             log.debug("WeightAdapter DB backup failed: %s", exc)
 
+        # Never overwrite the live repository weights file during pytest runs
+        if os.environ.get("PYTEST_CURRENT_TEST") and _WEIGHTS_PATH == Path("config/learned_weights.json"):
+            log.debug("Skipping production learned_weights.json write under pytest")
+            return
         try:
             _WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(_WEIGHTS_PATH, new_weights, indent=2)
@@ -2043,6 +2132,126 @@ def _empty_insights() -> dict:
         "best_regime":        "—",
         "optimal_rsi_zone":   "—",
         "insights_at":        datetime.now(tz=_IST).isoformat(),
+    }
+
+
+def get_multi_market_learning_status() -> dict[str, Any]:
+    """Return honest per-market self-learning status across all 6 Market Terminals."""
+    min_trades = int(PAPER_TRADING_UNLOCK_MIN_TRADES)
+    try:
+        from agents.ai_engine.ml_promotion_gate import load_active_ml_gate
+        ml_gate = load_active_ml_gate()
+    except Exception as exc:
+        ml_gate = {
+            "approved": False,
+            "ml_weight": 0.0,
+            "badge": "ML Gated (status error)",
+            "reasons": [str(exc)],
+            "metrics": {},
+        }
+
+    saved_weights = {}
+    try:
+        if _WEIGHTS_PATH.exists():
+            saved_weights = json.loads(_WEIGHTS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        saved_weights = {}
+
+    db_pf_by_bucket: dict[str, list[float]] = {b: [] for b in MARKET_BUCKETS}
+    db_inc_by_bucket: dict[str, int] = {b: 0 for b in MARKET_BUCKETS}
+    db_error: Optional[str] = None
+    try:
+        from db.models import TradeOutcome
+        session = _get_pg_session()
+        try:
+            rows = session.query(TradeOutcome).filter(
+                ~TradeOutcome.symbol.like("TEST%"),
+                ~TradeOutcome.symbol.like("MOCK%"),
+                ~TradeOutcome.symbol.like("DEMO%"),
+                ~TradeOutcome.symbol.like("SIM_%"),
+            ).all()
+            for r in rows:
+                b = classify_market_bucket(
+                    asset_class=getattr(r, "asset_class", None),
+                    symbol=str(getattr(r, "symbol", "") or ""),
+                    signal_type=str(getattr(r, "signal_type", "") or ""),
+                )
+                env = str(getattr(r, "environment", "") or "")
+                if env == "PAPER_FORWARD":
+                    db_pf_by_bucket[b].append(float(getattr(r, "pnl_pct", 0.0) or 0.0))
+                elif env == "LEGACY_INCOMPLETE":
+                    db_inc_by_bucket[b] += 1
+        finally:
+            session.close()
+    except Exception as exc:
+        db_error = str(exc)
+
+    alert_active: dict[str, int] = {b: 0 for b in MARKET_BUCKETS}
+    alert_closed: dict[str, int] = {b: 0 for b in MARKET_BUCKETS}
+    try:
+        from agents.execution.signal_lifecycle import list_paper_alerts
+        al_data = list_paper_alerts(limit=50)
+        for a in (al_data.get("alerts") or []):
+            b = classify_market_bucket(
+                asset_class=a.get("market"),
+                symbol=str(a.get("symbol") or ""),
+                signal_type=str(a.get("strategy_variant") or ""),
+            )
+            if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT"):
+                alert_active[b] += 1
+            else:
+                alert_closed[b] += 1
+    except Exception as exc:
+        log.debug("Multi-market alert counts unavailable: %s", exc)
+
+    feed_map = {
+        "ORDERBLOCK": "YAHOO_CHART_V8 (delayed)",
+        "FNO": "YAHOO_CHART_V8 (index proxy, delayed)",
+        "CRYPTO": "BINANCE_SPOT (live completed)",
+        "FOREX": "YAHOO_CHART_V8 (delayed)",
+        "COMMODITY": "YAHOO_CHART_V8 (proxy, delayed)",
+        "INDEX_MOVERS": "YAHOO_CHART_V8 (delayed)",
+    }
+
+    markets: list[dict[str, Any]] = []
+    total_pf = 0
+    for b in MARKET_BUCKETS:
+        pnls = db_pf_by_bucket[b]
+        n = len(pnls)
+        total_pf += n
+        wins = sum(1 for p in pnls if p > 0)
+        markets.append({
+            "bucket": b,
+            "label": MARKET_BUCKET_LABELS[b],
+            "paper_forward_trades": n,
+            "legacy_incomplete_trades": db_inc_by_bucket[b],
+            "unlock_min_trades": min_trades,
+            "learning_state": _learning_state_label(n),
+            "win_rate_pct": round(wins / n * 100.0, 1) if n > 0 else None,
+            "avg_pnl_pct": round(sum(pnls) / n, 3) if n > 0 else None,
+            "active_alerts": alert_active[b],
+            "closed_alerts": alert_closed[b],
+            "auto_feed_connected": True,
+            "bar_feed": feed_map[b],
+            "ml_gate_approved": bool(ml_gate.get("approved")),
+            "ml_gate_badge": str(ml_gate.get("badge") or "ML Gated"),
+        })
+
+    return {
+        "status": "ok" if db_error is None else "degraded",
+        "db_error": db_error,
+        "paper_only": True,
+        "unlock_min_trades": min_trades,
+        "total_paper_forward_trades": total_pf,
+        "weights_snapshot": {
+            "learning_state": saved_weights.get("_learning_state", "COLD_START"),
+            "total_trades": saved_weights.get("_total_trades", 0),
+            "updated_at": saved_weights.get("_updated_at"),
+            "bounds": saved_weights.get("_bounds", [1.0, 1.0]),
+        },
+        "ml_gate": ml_gate,
+        "markets": markets,
+        "updated_at": datetime.now(tz=_IST).isoformat(),
     }
 
 

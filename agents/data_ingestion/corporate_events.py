@@ -74,8 +74,6 @@ def _fetch_announcements_sync() -> dict[str, list[dict[str, Any]]]:
     events_map: dict[str, list[dict[str, Any]]] = {}
     try:
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
 
         req = urllib.request.Request(
             "https://www.nseindia.com/api/corporate-announcements?index=equities",

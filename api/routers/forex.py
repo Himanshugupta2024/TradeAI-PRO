@@ -31,14 +31,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["forex"])
 _FOREX_PAIR_RE = re.compile(r"^[A-Z]{3}[/_][A-Z]{3}$")
-_FOREX_ALLOWED_INTERVALS = frozenset({"1h", "4h", "1day"})
+_FOREX_ALLOWED_INTERVALS = frozenset({"5m", "15m", "1h", "4h", "1day", "1d"})
 
 # Fallback definitions if fetcher is missing
 try:
     from agents.data_ingestion.forex_fetcher import (
         get_all_forex_rates,
         get_forex_ohlcv,
+        get_global_live_quotes,
         get_last_rates_source,
+        get_twelve_data_quota_status,
     )
     from agents.market_intelligence.forex_scanner import (
         is_forex_scanning,
@@ -51,6 +53,10 @@ except ImportError:
         return {}
     def get_last_rates_source():
         return "unavailable"
+    def get_global_live_quotes(*args, **kwargs):
+        return {"quotes": [], "fx_majors": [], "spot_metals": [], "source": "UNAVAILABLE", "freshness": "UNAVAILABLE", "paper_only": True}
+    def get_twelve_data_quota_status():
+        return {"key_configured": False, "credits_used_today": 0, "credits_limit": 800, "live_soft_cap": 720, "backed_off": False}
     def get_forex_ohlcv(*args, **kwargs):
         import pandas as pd
         return pd.DataFrame()
@@ -77,6 +83,8 @@ async def get_forex_rates():
     try:
 
         rates = await asyncio.to_thread(get_all_forex_rates)
+        src = get_last_rates_source()
+        quota = get_twelve_data_quota_status()
 
         return {
 
@@ -84,7 +92,15 @@ async def get_forex_rates():
 
             "updated_at": datetime.now(timezone.utc).isoformat(),
 
-            "source": get_last_rates_source(),
+            "source": src,
+
+            "freshness": "LIVE" if src == "twelve_data" else ("DELAYED" if src in ("yfinance", "mixed", "cache") else "UNAVAILABLE"),
+
+            "key_configured": quota.get("key_configured", False),
+
+            "credits_used_today": quota.get("credits_used_today", 0),
+
+            "credits_limit": quota.get("credits_limit", 800),
 
             "paper_only": True,
 
@@ -95,6 +111,30 @@ async def get_forex_rates():
         logger.error("Forex rates error: %s", e)
 
         return JSONResponse(status_code=503, content={"error": str(e), "rates": {}})
+
+
+@router.get("/api/forex/live-quotes")
+async def get_forex_live_quotes(force: bool = Query(False, description="Force refresh if server cache is >=60s old")):
+    """Paced batch live quotes for global FX majors + spot Gold/Silver (XAU/USD, XAG/USD). Paper-only."""
+    if not is_crypto_forex_enabled():
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+        )
+    try:
+        payload = await asyncio.to_thread(get_global_live_quotes, force_refresh=force)
+        is_live = payload.get("freshness") == "LIVE" and payload.get("source") in ("TWELVE_DATA", "MIXED")
+        headers = {
+            "Cache-Control": "private, max-age=15" if is_live else "no-store, no-cache, must-revalidate, max-age=0"
+        }
+        return JSONResponse(status_code=200, content=payload, headers=headers)
+    except Exception as e:
+        logger.error("Forex live quotes error: %s", type(e).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Global live quotes unavailable", "quotes": [], "freshness": "UNAVAILABLE", "paper_only": True},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
 
 @router.get("/api/forex/signals")
 
@@ -457,9 +497,9 @@ async def get_forex_ohlcv_endpoint(
 
     symbol: str,
 
-    interval: str = Query("4h", description="Candle interval: 1h, 4h, 1day"),
+    interval: str = Query("4h", description="Candle interval: 5m, 15m, 1h, 4h, 1day"),
 
-    bars: int = Query(100, ge=10, le=500, description="Number of candles to return"),
+    bars: int = Query(120, ge=10, le=500, description="Number of candles to return"),
 
 ):
     if not is_crypto_forex_enabled():
@@ -483,14 +523,19 @@ async def get_forex_ohlcv_endpoint(
             raise HTTPException(status_code=400, detail=f"Invalid forex symbol format: {symbol}")
         iv = interval.strip()
         if iv not in _FOREX_ALLOWED_INTERVALS:
-            raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}. Allowed: 1h, 4h, 1day")
+            raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}. Allowed: 5m, 15m, 1h, 4h, 1day")
+        if iv == "1d":
+            iv = "1day"
         display_symbol = norm.replace("_", "/")
 
         df = await asyncio.to_thread(get_forex_ohlcv, display_symbol, iv, bars)
 
         if df.empty:
-
-            return {"symbol": display_symbol, "interval": iv, "candles": []}
+            return JSONResponse(
+                status_code=200,
+                content={"symbol": display_symbol, "interval": iv, "candles": [], "count": 0, "freshness": "UNAVAILABLE", "source": "unavailable"},
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+            )
 
         records = df.assign(
 
@@ -507,6 +552,12 @@ async def get_forex_ohlcv_endpoint(
             "candles": records,
 
             "count": len(records),
+
+            "freshness": "DELAYED",
+
+            "source": "YAHOO_CHART_V8",
+
+            "paper_only": True,
 
         }
 

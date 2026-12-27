@@ -1,0 +1,40 @@
+{
+  "version": "1.1.0",
+  "cases": [
+    {
+      "name": "crypto_vda_be_1_to_2",
+      "market": "CRYPTO",
+      "capital_inr": 100000,
+      "risk_pct": 0.5,
+      "entry": 50000,
+      "sl": 49500,
+      "tp1": 51000,
+      "fx_to_inr": 85.0,
+      "expected_be_pre_tax_pct": 33.3,
+      "expected_be_post_tax_pct": 42.1,
+      "expected_qty": 0.011765
+    },
+    {
+      "name": "nse_inr_exact_sizing",
+      "market": "NSE_EQUITY",
+      "capital_inr": 100000,
+      "risk_pct": 0.5,
+      "entry": 100,
+      "sl": 96,
+      "tp1": 108,
+      "fx_to_inr": 1.0,
+      "expected_be_pre_tax_pct": 33.3,
+      "expected_be_post_tax_pct": null,
+      "expected_qty": 125
+    },
+    {
+      "name": "round_nudge_btc_long",
+      "type": "round_nudge",
+      "sl": 50000,
+      "direction": "LONG",
+      "atr": 300,
+      "ref_price": 50800,
+      "expected_nudged": true
+    }
+  ]
+}

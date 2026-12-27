@@ -48,7 +48,7 @@ def test_normalize_symbols_caps_at_8():
     assert syms[0] == "BTCUSDT" and syms[1] == "ETHUSDT"
 
 
-def test_mtf_approved_paper_vs_conflicted_and_funding_veto():
+def test_mtf_approved_paper_vs_conflicted_and_funding_veto(monkeypatch):
     reset_crypto_mtf_cache()
     now = datetime(2026, 12, 26, 13, 0, tzinfo=timezone.utc)
     healthy_rs = {"open_positions_count": 0, "consecutive_losses_today": 0, "circuit_breaker_active": False}
@@ -66,6 +66,23 @@ def test_mtf_approved_paper_vs_conflicted_and_funding_veto():
         "status": "live", "oi_mode": "LIVE_OI", "funding_rate": 0.0001,
         "funding_rate_pct": 0.01, "funding_signal": "NEUTRAL", "basis_pct": 0.02, "open_interest_usd": 1e9,
     }
+    # Default rule switch disables 15m signals explicitly
+    res_15m_blocked = evaluate_crypto_mtf_symbol(
+        "ETHUSDT", mode="perp", risk_state=healthy_rs, spot_fetcher=bull_spot_fetcher, deriv_fetcher=neutral_deriv, now_utc=now
+    )
+    assert res_15m_blocked["decision"] == "NO_TRADE"
+    assert any("TIMEFRAME_15M_DISABLED" in r for r in res_15m_blocked["checklist"]["blocking_reasons"])
+
+    # With switch turned off, rest of MTF pipeline approves clean setup
+    monkeypatch.setattr(
+        "agents.execution.dynamic_sl_tp.get_rule_switches",
+        lambda overrides=None: {
+            "cost_filter_enabled": False, "use_backtest_cost_model": False,
+            "disable_15m_signals": False, "nse_cash_no_overnight_short": False,
+            "enforce_fill_rr_gate": False, "disable_quality_score_gating": True,
+            "force_hybrid_stop_mode": True,
+        },
+    )
     res_ok = evaluate_crypto_mtf_symbol(
         "ETHUSDT", mode="perp", risk_state=healthy_rs, spot_fetcher=bull_spot_fetcher, deriv_fetcher=neutral_deriv, now_utc=now
     )

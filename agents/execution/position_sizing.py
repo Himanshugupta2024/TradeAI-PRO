@@ -51,9 +51,12 @@ def regime_adjusted_risk_pct(base_risk: float, regime=None) -> float:
     elif regime_name in ("risk_on", "trending"):
         adjusted = base_risk * 1.25
         log.debug("RISK_ON / TRENDING: risk increased %.2f%% → %.2f%%", base_risk, adjusted)
-    elif regime_name == "neutral":
-        adjusted = base_risk * 0.65
-        log.debug("NEUTRAL: risk scaled %.2f%% → %.2f%%", base_risk, adjusted)
+    elif regime_name in ("choppy", "event_blackout"):
+        adjusted = 0.0
+        log.debug("CHOPPY / EVENT_BLACKOUT: risk halted %.2f%% → 0.00%% (NO_TRADE)", base_risk)
+    elif regime_name in ("ranging", "neutral"):
+        adjusted = base_risk * 0.65 if regime_name == "neutral" else base_risk * 0.75
+        log.debug("RANGING / NEUTRAL: risk scaled %.2f%% → %.2f%%", base_risk, adjusted)
     else:
         adjusted = base_risk
 
@@ -413,4 +416,49 @@ def calculate_forex_position(
         "lot_size": round(lot_size, 2),
         "sl_pips": round(sl_pips, 1),
         "risk_amount_inr": round(risk_amount, 2),
+    }
+
+
+CORRELATION_CLUSTERS = {
+    "CRYPTO_MAJORS": frozenset({"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT"}),
+    "NSE_BANKS": frozenset({"HDFCBANK", "ICICIBANK", "SBIN", "AXISBANK", "KOTAKBANK", "INDUSINDBK"}),
+    "NSE_IT": frozenset({"TCS", "INFY", "WIPRO", "HCLTECH", "TECHM", "LTIM"}),
+}
+
+
+def check_cluster_correlation_cap(
+    candidate_symbol: str,
+    candidate_direction: str,
+    candidate_risk_pct: float,
+    open_positions: Iterable[dict],
+    *,
+    max_cluster_risk_pct: float = 2.0,
+) -> dict:
+    """Block piling same-direction risk into tightly correlated symbols (> max_cluster_risk_pct)."""
+    sym = str(candidate_symbol or "").strip().upper().replace(".NS", "")
+    direction = str(candidate_direction or "").strip().upper()
+    cluster_name = next((name for name, members in CORRELATION_CLUSTERS.items() if sym in members), None)
+    if not cluster_name:
+        return {"allowed": True, "cluster": None, "existing_risk_pct": 0.0, "projected_risk_pct": round(float(candidate_risk_pct), 3), "cap_pct": max_cluster_risk_pct}
+
+    members = CORRELATION_CLUSTERS[cluster_name]
+    existing_risk = 0.0
+    matched: list[str] = []
+    for pos in open_positions or []:
+        p_sym = str(pos.get("symbol") or "").strip().upper().replace(".NS", "")
+        p_dir = str(pos.get("direction") or "").strip().upper()
+        if p_sym in members and p_dir == direction:
+            existing_risk += float(pos.get("risk_pct") or 1.0)
+            matched.append(p_sym)
+
+    projected = round(existing_risk + float(candidate_risk_pct), 3)
+    allowed = projected <= float(max_cluster_risk_pct) + 1e-9
+    return {
+        "allowed": allowed,
+        "cluster": cluster_name,
+        "matched_open": matched,
+        "existing_risk_pct": round(existing_risk, 3),
+        "projected_risk_pct": projected,
+        "cap_pct": float(max_cluster_risk_pct),
+        "reason": None if allowed else f"Correlated {cluster_name} {direction} exposure {projected:.2f}% exceeds cap {max_cluster_risk_pct:.2f}%",
     }

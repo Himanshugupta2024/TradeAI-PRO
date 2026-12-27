@@ -15,6 +15,161 @@
     return Number(v).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
   }
 
+  // ── Global Live FX & Spot Metals (Twelve Data paced + Yahoo fallback) ─────
+  function _fxDec(sym) {
+    if (sym === 'USD/JPY') return 3;
+    if (sym === 'XAU/USD' || sym === 'XAG/USD') return 2;
+    return 5;
+  }
+
+  window.loadFxLiveQuotes = async function (forceRefresh = false) {
+    const body = document.getElementById('fxLiveQuotesBody');
+    const badge = document.getElementById('fxLiveSourceBadge');
+    const quotaBadge = document.getElementById('fxLiveCreditsBadge');
+    if (!body) return;
+    try {
+      const q = forceRefresh ? '?force=true' : '';
+      const res = await fetch(`${API_BASE}/api/forex/live-quotes${q}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (badge) { badge.textContent = res.status === 403 ? 'STANDBY: NSE FOCUS' : 'UNAVAILABLE'; badge.className = `ob-badge ${res.status === 403 ? 'muted' : 'bear'}`; }
+        body.innerHTML = `<div class="ob-empty">${esc(data.error || `HTTP ${res.status}`)}</div>`;
+        return;
+      }
+
+      const used = Number(data.credits_used_today || 0);
+      const softCap = Number(data.live_soft_cap || 720);
+      const limit = Number(data.credits_limit || 800);
+      if (quotaBadge) {
+        quotaBadge.textContent = data.key_configured
+          ? `TD ${used}/${softCap} (${limit} cap)`
+          : 'KEYLESS FALLBACK';
+        quotaBadge.className = `ob-badge ${data.key_configured ? (used >= softCap ? 'warn' : 'muted') : 'warn'}`;
+      }
+
+      const src = String(data.source || 'UNAVAILABLE').toUpperCase();
+      const fresh = String(data.freshness || 'UNAVAILABLE').toUpperCase();
+      const closedNote = !data.fx_market_open && fresh === 'LIVE' ? ' · CLOSED LAST' : '';
+      if (badge) {
+        const label = src === 'TWELVE_DATA'
+          ? `TWELVE DATA LIVE${closedNote}`
+          : (src === 'MIXED'
+            ? `TD + YAHOO${closedNote}`
+            : (src === 'YAHOO_FALLBACK'
+              ? (data.key_configured ? 'YAHOO DELAYED (BACKUP)' : 'YAHOO DELAYED (NO KEY)')
+              : 'UNAVAILABLE'));
+        badge.textContent = label;
+        badge.className = `ob-badge ${fresh === 'LIVE' ? 'bull' : (fresh === 'DELAYED' ? 'warn' : 'bear')}`;
+      }
+
+      const quotes = Array.isArray(data.quotes) ? data.quotes : [];
+      if (!quotes.length) {
+        body.innerHTML = '<div class="ob-empty">Global FX / Spot Metals quotes unavailable right now. No synthetic prices shown.</div>';
+        return;
+      }
+
+      const tiles = quotes.map((item) => {
+        const dec = _fxDec(item.symbol);
+        const chg = item.change_pct != null ? Number(item.change_pct) : null;
+        const chgCls = chg == null ? '' : (chg >= 0 ? 'ob-bull' : 'ob-bear');
+        const isMetal = item.kind === 'METAL';
+        const qSrc = String(item.source || '').toUpperCase();
+        const tag = qSrc === 'TWELVE_DATA' ? 'LIVE' : 'DELAYED';
+        const tagCls = qSrc === 'TWELVE_DATA' ? 'bull' : 'warn';
+        const tsStr = item.as_of_utc ? new Date(item.as_of_utc).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—';
+        return `<div class="ob-metric-box" role="button" tabindex="0" title="Load ${esc(item.symbol)} chart" onclick="window.loadFxChart && window.loadFxChart('${esc(item.symbol)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.loadFxChart&&window.loadFxChart('${esc(item.symbol)}');}" style="min-width:0;cursor:pointer;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+            <span style="font-weight:700;color:var(--text-1);">${esc(item.symbol)}</span>
+            <span class="ob-badge ${tagCls}" style="font-size:0.56rem;padding:1px 5px;">${tag}</span>
+          </div>
+          <strong class="ob-num" style="display:block;font-size:0.96rem;margin-top:2px;">${isMetal ? '$' : ''}${fmt(item.price, dec)}</strong>
+          <small class="ob-num ${chgCls}" style="display:block;font-size:0.66rem;">${chg != null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '—'} · ${esc(tsStr)}</small>
+          ${item.proxy_note ? `<small style="display:block;font-size:0.6rem;color:var(--text-2);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(item.proxy_note)}">${esc(item.proxy_note)}</small>` : ''}
+        </div>`;
+      }).join('');
+
+      const cacheNote = data.cached ? `Cached (${Math.round(Number(data.cache_age_sec || 0))}s / ${data.cache_ttl_sec || 90}s TTL)` : 'Fresh upstream batch';
+      body.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:0.5rem;">${tiles}</div>
+        <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;font-size:0.66rem;color:var(--text-2);margin-top:0.45rem;">
+          <span>Paper-only quotes · Session: ${esc(data.fx_session || '—')} (${data.fx_market_open ? 'OPEN' : 'WEEKEND / CLOSED'})</span>
+          <span>${esc(cacheNote)} · Auto-refresh 180s (tab visible)</span>
+        </div>`;
+    } catch (err) {
+      if (badge) { badge.textContent = 'ERROR'; badge.className = 'ob-badge bear'; }
+      body.innerHTML = `<div class="ob-empty">Global live quotes error: ${esc(err.message)}</div>`;
+    }
+  };
+
+  let _fxLiveTimer = null;
+  function _startFxLivePoller() {
+    if (_fxLiveTimer) return;
+    _fxLiveTimer = setInterval(() => {
+      if (document.hidden) return;
+      const tabEl = document.getElementById('forexTab');
+      if (tabEl && tabEl.classList.contains('active')) {
+        void window.loadFxLiveQuotes(false);
+      }
+    }, 180_000);
+  }
+
+  // ── Interactive Forex & Spot Metals Candlestick Chart (shared TradeAIChartEngine) ──
+  const _fxChart = { symbol: 'EUR/USD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false } };
+  const _fxChartIds = { canvas: 'fxChartCanvas', wrap: 'fxChartWrap', hud: 'fxChartHud', meta: 'fxChartMeta' };
+
+  function _fxChartDec(sym, v) {
+    if (sym === 'USD/JPY') return 3;
+    if (sym === 'XAU/USD' || sym === 'XAG/USD') return 2;
+    return Math.abs(Number(v || 0)) >= 20 ? 3 : 5;
+  }
+  const _fxChartOpts = { decFn: _fxChartDec, activeTabId: 'forexTab', pricePrefix: '', emptyText: 'No Forex OHLCV candles available right now.' };
+  function _drawFxChart() {
+    if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(_fxChart, _fxChartIds, _fxChartOpts);
+  }
+  function _bindFxChartEvents() {
+    if (window.TradeAIChartEngine) window.TradeAIChartEngine.bindOhlcvChartEvents(_fxChart, _fxChartIds, _fxChartOpts);
+  }
+
+  window.loadFxChart = async function (symbolOverride, tfOverride) {
+    _bindFxChartEvents();
+    const sel = document.getElementById('fxChartSymbolSelect');
+    const title = document.getElementById('fxChartTitle');
+    const badge = document.getElementById('fxChartSourceBadge');
+    if (symbolOverride) _fxChart.symbol = String(symbolOverride).trim().toUpperCase().replace('_', '/');
+    else if (sel && sel.value) _fxChart.symbol = String(sel.value).trim().toUpperCase().replace('_', '/');
+    if (tfOverride) _fxChart.tf = String(tfOverride).trim();
+    if (sel) sel.value = _fxChart.symbol;
+    if (title) title.textContent = `${_fxChart.symbol} Chart`;
+    document.querySelectorAll('#fxChartTfBtns [data-fx-tf]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-fx-tf') === _fxChart.tf);
+    });
+    if (badge) { badge.textContent = 'LOADING…'; badge.className = 'ob-badge muted'; }
+    const urlSym = _fxChart.symbol.replace('/', '_');
+    try {
+      const res = await fetch(`${API_BASE}/api/forex/ohlcv/${encodeURIComponent(urlSym)}?interval=${encodeURIComponent(_fxChart.tf)}&bars=160`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        _fxChart.candles = [];
+        if (badge) { badge.textContent = res.status === 403 ? 'STANDBY' : 'ERROR'; badge.className = `ob-badge ${res.status === 403 ? 'muted' : 'bear'}`; }
+        _drawFxChart();
+        return;
+      }
+      _fxChart.candles = Array.isArray(data.candles) ? data.candles : [];
+      _fxChart.panOffset = 0;
+      _fxChart.hoverIx = null;
+      const fresh = String(data.freshness || 'DELAYED').toUpperCase();
+      if (badge) {
+        badge.textContent = _fxChart.candles.length ? `${fresh} · ${String(data.source || 'YAHOO').replace('YAHOO_CHART_V8', 'YAHOO')}` : 'UNAVAILABLE';
+        badge.className = `ob-badge ${_fxChart.candles.length ? (fresh === 'LIVE' ? 'bull' : 'warn') : 'bear'}`;
+      }
+      _drawFxChart();
+    } catch (_) {
+      _fxChart.candles = [];
+      if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'ob-badge bear'; }
+      _drawFxChart();
+    }
+  };
+
   // ── #4 Institutional FX Macro Terminal ────────────────────────────────────
   window.loadFxMacroTerminal = async function () {
     const el = document.getElementById('fxMacroTerminalBody');
@@ -174,6 +329,44 @@
     return Math.abs(Number(v || 0)) < 1 ? 4 : 2;
   }
 
+  // ── Interactive Commodity Candlestick Chart (shared TradeAIChartEngine) ──
+  const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false } };
+  const _commChartOpts = { decFn: _commDec, activeTabId: 'commodityTab', pricePrefix: '$', emptyText: 'No commodity OHLCV candles available right now.' };
+  function _drawOhlcvChart(st, ids) {
+    if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(st, ids, _commChartOpts);
+  }
+
+  const _commChartIds = { canvas: 'commChartCanvas', wrap: 'commChartWrap', hud: 'commChartHud', meta: 'commChartMeta' };
+  window.loadCommodityChart = async function (symbolOverride, tfOverride) {
+    const sel = document.getElementById('commChartSymbolSelect');
+    const title = document.getElementById('commChartTitle');
+    const badge = document.getElementById('commChartSourceBadge');
+    if (symbolOverride) _commChart.symbol = String(symbolOverride).trim().toUpperCase();
+    else if (sel && sel.value) _commChart.symbol = String(sel.value).trim().toUpperCase();
+    if (tfOverride) _commChart.tf = String(tfOverride).trim();
+    if (sel) sel.value = _commChart.symbol;
+    if (title) title.textContent = `${_commChart.symbol} Chart`;
+    document.querySelectorAll('#commChartTfBtns [data-comm-tf]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-comm-tf') === _commChart.tf);
+    });
+    if (badge) { badge.textContent = 'LOADING…'; badge.className = 'ob-badge muted'; }
+    try {
+      const res = await fetch(`${API_BASE}/api/commodity/ohlcv/${encodeURIComponent(_commChart.symbol)}?interval=${encodeURIComponent(_commChart.tf)}&bars=160`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      _commChart.candles = res.ok && Array.isArray(data.candles) ? data.candles : [];
+      _commChart.panOffset = 0; _commChart.hoverIx = null;
+      if (badge) {
+        badge.textContent = _commChart.candles.length ? 'DELAYED · PROXY' : 'UNAVAILABLE';
+        badge.className = `ob-badge ${_commChart.candles.length ? 'warn' : 'bear'}`;
+      }
+      _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
+    } catch (_) {
+      _commChart.candles = [];
+      if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'ob-badge bear'; }
+      _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
+    }
+  };
+
   window.loadCommodityTerminal = async function (forceRefresh = false) {
     const spreadEl = document.getElementById('commSpreadStrip');
     const gridEl = document.getElementById('commodityGrid');
@@ -239,7 +432,7 @@
         const dqCls = dqStatus === 'LIVE' ? 'bull' : (dqStatus === 'DELAYED' ? 'warn' : 'bear');
         const trendCls = c.trend === 'BULLISH' ? 'ob-bull' : (c.trend === 'BEARISH' ? 'ob-bear' : '');
         return `
-          <article style="background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:.75rem;">
+          <article role="button" tabindex="0" title="Load ${esc(c.symbol)} chart" onclick="window.loadCommodityChart && window.loadCommodityChart('${esc(c.symbol)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.loadCommodityChart&&window.loadCommodityChart('${esc(c.symbol)}');}" style="background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:.75rem;cursor:pointer;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.35rem;">
               <div>
                 <strong style="font-size:.88rem;">${esc(c.symbol)}</strong>
@@ -323,6 +516,7 @@
         }).join('') || '<div class="ob-empty">No MTF setup results returned.</div>';
       }
     }
+    if (typeof window.loadCommodityChart === 'function') void window.loadCommodityChart();
   };
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -330,5 +524,326 @@
     if (sel) sel.addEventListener('change', () => window.loadFnoOptionChain(sel.value));
     const btn = document.getElementById('fnoRefreshBtn');
     if (btn) btn.addEventListener('click', () => window.loadFnoOptionChain());
+    const fxSel = document.getElementById('fxChartSymbolSelect');
+    if (fxSel) fxSel.addEventListener('change', () => window.loadFxChart(fxSel.value));
+    const fxReset = document.getElementById('fxChartResetBtn');
+    if (fxReset) fxReset.addEventListener('click', () => { _fxChart.visBars = 90; _fxChart.panOffset = 0; _fxChart.yScale = 1; _fxChart.yOffset = 0; _drawFxChart(); });
+    document.querySelectorAll('#fxChartTfBtns [data-fx-tf]').forEach((b) => {
+      b.addEventListener('click', () => window.loadFxChart(undefined, b.getAttribute('data-fx-tf')));
+    });
+    const commSel = document.getElementById('commChartSymbolSelect');
+    if (commSel) commSel.addEventListener('change', () => window.loadCommodityChart(commSel.value));
+    const commReset = document.getElementById('commChartResetBtn');
+    if (commReset) commReset.addEventListener('click', () => { _commChart.visBars = 90; _commChart.panOffset = 0; _commChart.yScale = 1; _commChart.yOffset = 0; _drawOhlcvChart(_commChart, _commChartIds); });
+    document.querySelectorAll('#commChartTfBtns [data-comm-tf]').forEach((b) => {
+      b.addEventListener('click', () => window.loadCommodityChart(undefined, b.getAttribute('data-comm-tf')));
+    });
+    const bindOvBtns = (sel, attr, st, drawFn) => {
+      document.querySelectorAll(sel).forEach((b) => {
+        b.addEventListener('click', () => {
+          const k = b.getAttribute(attr);
+          if (k === 'rsi') {
+            st.oscMode = st.oscMode === 'rsi' ? 'none' : 'rsi';
+            b.classList.toggle('active', st.oscMode === 'rsi');
+          } else {
+            st.overlays[k] = !st.overlays[k];
+            b.classList.toggle('active', Boolean(st.overlays[k]));
+          }
+          drawFn();
+        });
+      });
+    };
+    bindOvBtns('#fxChartOvBtns [data-fx-ov]', 'data-fx-ov', _fxChart, _drawFxChart);
+    bindOvBtns('#commChartOvBtns [data-comm-ov]', 'data-comm-ov', _commChart, () => _drawOhlcvChart(_commChart, _commChartIds));
+    document.querySelectorAll('#btLabPresets [data-bt-preset]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const parts = String(b.getAttribute('data-bt-preset') || '').split('|');
+        if (parts.length !== 3) return;
+        const m = document.getElementById('btLabMarket');
+        const s = document.getElementById('btLabSymbol');
+        const t = document.getElementById('btLabTf');
+        if (m) m.value = parts[0];
+        if (s) s.value = parts[1];
+        if (t) t.value = parts[2];
+        void window.runBacktestLab();
+      });
+    });
+    _startFxLivePoller();
   });
+
+  // ── Institutional Walk-Forward Backtest Lab (#backtestTab) ──────────────
+  let _btLabData = null;
+  let _btLabSavedAll = null;
+
+  function _drawBtEquityCurve(canvasId, eq, dd, label, maxDd) {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = Math.max(260, Math.floor(cv.clientWidth || cv.width || 560));
+    const cssH = 220;
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    if (!Array.isArray(eq) || eq.length < 2) {
+      ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+      ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('No R equity curve (insufficient trades or not yet run)', 16, cssH / 2);
+      return;
+    }
+    const minV = Math.min(0, ...eq, ...(dd || []).map((x) => -x));
+    const maxV = Math.max(1, ...eq);
+    const padL = 44, padR = 14, padT = 24, padB = 18;
+    const plotW = cssW - padL - padR, plotH = cssH - padT - padB;
+    const xAt = (i) => padL + (i / (eq.length - 1)) * plotW;
+    const yAt = (v) => padT + ((maxV - v) / Math.max(0.5, maxV - minV)) * plotH;
+
+    // Grid & zero line
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.2)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(padL, yAt(0)); ctx.lineTo(cssW - padR, yAt(0)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = isLight ? '#64748b' : '#94a3b8';
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    [maxV, 0, minV].forEach((val) => ctx.fillText(`${val >= 0 ? '+' : ''}${val.toFixed(1)}R`, padL - 6, yAt(val) + 3));
+
+    // Drawdown histogram
+    ctx.fillStyle = 'rgba(239,68,68,0.24)';
+    const bw = Math.max(2, plotW / eq.length);
+    (dd || []).forEach((d, i) => {
+      const y0 = yAt(0), y1 = yAt(-d);
+      ctx.fillRect(xAt(i) - bw * 0.4, Math.min(y0, y1), bw * 0.8, Math.abs(y1 - y0));
+    });
+
+    // Equity line
+    const endR = eq[eq.length - 1];
+    ctx.strokeStyle = endR >= 0 ? '#16a34a' : '#ef4444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    eq.forEach((v, i) => (i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v))));
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isLight ? '#0f172a' : '#e2e8f0';
+    ctx.font = 'bold 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(`${label} · Total ${endR >= 0 ? '+' : ''}${endR.toFixed(2)}R · MaxDD ${fmt(maxDd, 2)}R`, padL, 14);
+  }
+
+  function _renderBtTable(results) {
+    const tbl = document.getElementById('btLabCompareTable');
+    if (!tbl) return;
+    const entries = Object.entries(results || {});
+    if (!entries.length) {
+      tbl.innerHTML = '<div class="ob-empty">No strategy metrics returned.</div>';
+      return;
+    }
+    const rows = entries.map(([name, s]) => {
+      const exp = Number(s.expectancy_r || 0);
+      const oos = s.splits && s.splits.oos;
+      const oosTxt = oos ? `${oos.expectancy_r >= 0 ? '+' : ''}${oos.expectancy_r}R (${oos.trades})` : 'N/A';
+      const statusPill = s.status === 'OK' ? '' : ' <span class="ob-badge muted" style="font-size:.58rem;">LOW N</span>';
+      return `<tr style="border-bottom:1px solid var(--border-subtle);cursor:pointer;" onclick="document.getElementById('btLabVariantSel').value='${esc(name)}';window.renderBacktestLabDetails();">
+        <td style="padding:5px 4px;font-weight:600;">${esc(name)}${statusPill}</td>
+        <td style="padding:5px 4px;text-align:right;">${s.trades}</td>
+        <td style="padding:5px 4px;text-align:right;">${s.win_rate_pct}%</td>
+        <td style="padding:5px 4px;text-align:right;color:${exp >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};font-weight:700;">${exp >= 0 ? '+' : ''}${exp.toFixed(3)}R</td>
+        <td style="padding:5px 4px;text-align:right;">${s.total_r >= 0 ? '+' : ''}${Number(s.total_r || 0).toFixed(2)}R</td>
+        <td style="padding:5px 4px;text-align:right;">${s.profit_factor ?? '—'}</td>
+        <td style="padding:5px 4px;text-align:right;">${s.max_dd_r}R</td>
+        <td style="padding:5px 4px;text-align:right;">${s.sharpe ?? '—'}</td>
+        <td style="padding:5px 4px;text-align:right;">${s.dsr ?? '—'}</td>
+        <td style="padding:5px 4px;text-align:right;">${esc(oosTxt)}</td>
+      </tr>`;
+    }).join('');
+    tbl.innerHTML = `<table style="width:100%;border-collapse:collapse;">
+      <thead><tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:.66rem;">
+        <th style="text-align:left;padding:4px;">Variant</th><th style="text-align:right;padding:4px;">N</th>
+        <th style="text-align:right;padding:4px;">WR%</th><th style="text-align:right;padding:4px;">ExpR</th>
+        <th style="text-align:right;padding:4px;">TotalR</th><th style="text-align:right;padding:4px;">PF</th>
+        <th style="text-align:right;padding:4px;">DD</th><th style="text-align:right;padding:4px;">Sharpe</th>
+        <th style="text-align:right;padding:4px;">DSR</th><th style="text-align:right;padding:4px;">OOS</th>
+      </tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  window.renderBacktestLabDetails = function () {
+    if (!_btLabData || !_btLabData.results) return;
+    const sel = document.getElementById('btLabVariantSel');
+    const varKey = (sel && _btLabData.results[sel.value]) ? sel.value : Object.keys(_btLabData.results)[0];
+    if (sel && sel.value !== varKey) sel.value = varKey;
+    const s = _btLabData.results[varKey];
+    if (!s) return;
+    _drawBtEquityCurve('btLabEquityCanvas', s.equity_curve, s.dd_curve, varKey, s.max_dd_r);
+
+    const chips = document.getElementById('btLabDetailChips');
+    if (chips) {
+      chips.innerHTML = [
+        `Hold: ${s.avg_hold_bars ?? '—'}b`,
+        `Sortino: ${s.sortino ?? '—'}`,
+        `Calmar: ${s.calmar ?? '—'}`,
+        `MaxW/L: ${s.max_consec_wins ?? 0}/${s.max_consec_losses ?? 0}`,
+        `Overfit: ${s.overfit_risk || '—'}`,
+      ].map((t) => `<span class="ob-badge muted">${esc(t)}</span>`).join('');
+    }
+
+    const regBox = document.getElementById('btLabRegimeExit');
+    if (regBox) {
+      const regRows = Object.entries(s.by_regime || {}).map(([k, v]) => `<div>${esc(k)}: <strong>${v.trades}</strong> trades · ExpR <strong style="color:${v.expectancy_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};">${v.expectancy_r >= 0 ? '+' : ''}${v.expectancy_r}R</strong></div>`).join('') || '<div>No regime buckets.</div>';
+      const exRows = Object.entries(s.exit_dist || {}).map(([k, v]) => `<span class="ob-badge muted">${esc(k)}: ${v}</span>`).join(' ') || '—';
+      regBox.innerHTML = `<div style="display:grid;gap:4px;margin-bottom:8px;">${regRows}</div><div style="display:flex;flex-wrap:wrap;gap:4px;">${exRows}</div>`;
+    }
+
+    const logBox = document.getElementById('btLabTradeLog');
+    const trades = (_btLabData.recent_trades_by_variant && _btLabData.recent_trades_by_variant[varKey]) || null;
+    if (logBox) {
+      if (!trades || !trades.length) {
+        logBox.textContent = _btLabData.recent_trades_by_variant ? 'No trades generated for this variant.' : 'Saved aggregate benchmark does not store per-trade logs; run an on-demand symbol backtest above.';
+      } else {
+        logBox.innerHTML = `<table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-2);"><th style="text-align:left;padding:3px;">Date</th><th style="text-align:left;padding:3px;">Dir</th><th style="text-align:left;padding:3px;">Regime</th><th style="text-align:left;padding:3px;">Exit</th><th style="text-align:right;padding:3px;">Net R</th></tr></thead><tbody>${trades.slice().reverse().map((t) => `<tr style="border-bottom:1px solid var(--border-subtle);"><td style="padding:3px;">${esc(String(t.decision_ts || '').slice(0, 16).replace('T', ' '))}</td><td style="padding:3px;">${esc(t.direction)}</td><td style="padding:3px;">${esc(t.regime)}</td><td style="padding:3px;">${esc(t.exit_reason)}</td><td style="padding:3px;text-align:right;color:${t.net_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};font-weight:700;">${t.net_r >= 0 ? '+' : ''}${Number(t.net_r).toFixed(3)}R</td></tr>`).join('')}</tbody></table>`;
+      }
+    }
+  };
+
+  window.renderBacktestLabSavedMarket = function (mktKey) {
+    if (!_btLabSavedAll || !_btLabSavedAll.markets || !_btLabSavedAll.markets[mktKey]) return;
+    const block = _btLabSavedAll.markets[mktKey];
+    _btLabData = { results: block.results || {}, recent_trades_by_variant: null };
+    const strip = document.getElementById('btLabStatusStrip');
+    if (strip) strip.innerHTML = `<strong>SAVED BENCHMARK</strong> · ${esc(mktKey)} · Symbols: ${esc((block.symbols || []).join(', '))} · Cost: ${block.cost_pct_rt}% RT · Storage: ${esc(_btLabSavedAll.storage || 'db')} · News cov: ${_btLabSavedAll.news_coverage_pct || 0}%`;
+    _renderBtTable(_btLabData.results);
+    window.renderBacktestLabDetails();
+  };
+
+  window.loadBacktestLabSaved = async function () {
+    const strip = document.getElementById('btLabStatusStrip');
+    const sel = document.getElementById('btLabSavedMktSel');
+    if (strip) strip.textContent = 'Loading persisted multi-market benchmark...';
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/backtest-results`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.status !== 'OK' || !data.markets || !Object.keys(data.markets).length) {
+        if (strip) strip.textContent = `Saved benchmark: ${data.status || 'DATA_UNAVAILABLE'}. Click Run Backtest for any symbol above.`;
+        return;
+      }
+      _btLabSavedAll = data;
+      if (sel) sel.style.display = 'inline-block';
+      const firstKey = (sel && data.markets[sel.value]) ? sel.value : Object.keys(data.markets)[0];
+      if (sel) sel.value = firstKey;
+      window.renderBacktestLabSavedMarket(firstKey);
+    } catch (err) {
+      if (strip) strip.textContent = `Saved benchmark error: ${err.message}`;
+    }
+  };
+
+  window.runBacktestLab = async function () {
+    const btn = document.getElementById('btLabRunBtn');
+    const strip = document.getElementById('btLabStatusStrip');
+    const selSaved = document.getElementById('btLabSavedMktSel');
+    const costRaw = document.getElementById('btLabCostBps')?.value;
+    const payload = {
+      market: document.getElementById('btLabMarket')?.value || 'CRYPTO',
+      symbol: (document.getElementById('btLabSymbol')?.value || 'BTCUSDT').trim(),
+      timeframe: document.getElementById('btLabTf')?.value || '1h',
+      bars: Number(document.getElementById('btLabBars')?.value || 800),
+      max_hold: Number(document.getElementById('btLabMaxHold')?.value || 24),
+      variant: 'ALL',
+      cost_bps_rt: costRaw !== '' && costRaw != null ? Number(costRaw) : null,
+    };
+    if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+    if (selSaved) selSaved.style.display = 'none';
+    if (strip) strip.textContent = `Fetching real OHLCV & simulating ${payload.symbol} (${payload.timeframe}, ${payload.bars} bars)...`;
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/backtest/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || data.status !== 'OK') {
+        if (strip) strip.innerHTML = `<strong style="color:var(--bear,#ef4444);">${esc(data.status || 'ERROR')}</strong> · ${esc(data.message || 'Backtest unavailable.')}`;
+        return;
+      }
+      _btLabData = data;
+      const dq = data.data_quality || {};
+      if (strip) strip.innerHTML = `<strong>${esc(data.symbol)}</strong> · ${esc(data.timeframe)} · ${data.bars_loaded} bars (${esc(String(data.date_start).slice(0, 10))} → ${esc(String(data.date_end).slice(0, 10))}) · Source: ${esc(data.source)} · Cost: ${data.cost_bps_rt} bps RT · DQ: ${dq.quality_pct ?? '—'}% (${esc(dq.data_quality_tag || 'OK')}, OI: ${esc(dq.open_interest_status || 'UNAVAILABLE')})`;
+      _renderBtTable(data.results);
+      window.renderBacktestLabDetails();
+    } catch (err) {
+      if (strip) strip.textContent = `Backtest failed: ${err.message}`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '▶ Run Backtest'; }
+    }
+  };
+
+  window.loadLearningStatus = async function () {
+    const grid = document.getElementById('learningStatusGrid');
+    const pill = document.getElementById('mlGateStatusPill');
+    if (!grid) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/learning-status`, { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.markets)) {
+        grid.textContent = 'Learning status unavailable.';
+        return;
+      }
+      const mg = data.ml_gate || {};
+      if (pill) {
+        pill.textContent = mg.badge || (mg.approved ? 'ML Active' : 'ML Gated');
+        pill.style.color = mg.approved ? 'var(--bull,#16a34a)' : 'var(--warn,#f59e0b)';
+      }
+      const rowsHtml = data.markets.map((m) => {
+        const stColor = m.learning_state === 'COLD_START' ? 'var(--warn,#f59e0b)' : 'var(--bull,#16a34a)';
+        const wrTxt = m.win_rate_pct != null ? `${Number(m.win_rate_pct).toFixed(1)}%` : '—';
+        const pnlTxt = m.avg_pnl_pct != null ? `${m.avg_pnl_pct >= 0 ? '+' : ''}${Number(m.avg_pnl_pct).toFixed(2)}%` : '—';
+        return `<tr style="border-bottom:1px solid var(--border-subtle);">
+          <td style="padding:5px 8px;font-weight:600;color:var(--text-1);">${esc(m.label)}</td>
+          <td style="padding:5px 8px;text-align:right;">${m.paper_forward_trades} / ${m.unlock_min_trades}</td>
+          <td style="padding:5px 8px;color:${stColor};">${esc(m.learning_state)}</td>
+          <td style="padding:5px 8px;text-align:right;">${wrTxt}</td>
+          <td style="padding:5px 8px;text-align:right;">${pnlTxt}</td>
+          <td style="padding:5px 8px;text-align:right;">${m.active_alerts} open / ${m.closed_alerts} closed</td>
+          <td style="padding:5px 8px;color:var(--bull,#16a34a);">${m.auto_feed_connected ? 'CONNECTED' : 'OFF'}</td>
+          <td style="padding:5px 8px;">${esc(m.bar_feed)}</td>
+        </tr>`;
+      }).join('');
+      const ws = data.weights_snapshot || {};
+      grid.innerHTML = `<table style="width:100%;border-collapse:collapse;">
+        <thead><tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-2);text-align:left;font-size:0.68rem;">
+          <th style="padding:4px 8px;">Market Terminal</th>
+          <th style="padding:4px 8px;text-align:right;">Trades</th>
+          <th style="padding:4px 8px;">State</th>
+          <th style="padding:4px 8px;text-align:right;">Win Rate</th>
+          <th style="padding:4px 8px;text-align:right;">Avg PnL</th>
+          <th style="padding:4px 8px;text-align:right;">Paper Alerts</th>
+          <th style="padding:4px 8px;">Auto-Log</th>
+          <th style="padding:4px 8px;">Completed Bar Feed</th>
+        </tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="margin-top:6px;font-size:0.67rem;color:var(--text-2);">Paper-only · Weights snapshot: ${esc(ws.learning_state || 'COLD_START')} (${ws.total_trades || 0} saved) · Unlock needs ${data.unlock_min_trades || 30}+ genuine PAPER_FORWARD trades per market. Legacy/missing-confidence rows are quarantined (never mixed into active learning).</div>`;
+    } catch (err) {
+      grid.textContent = `Learning status error: ${err.message}`;
+    }
+  };
+
+  window.checkAllPaperAlertsAndRefresh = async function () {
+    const btn = document.getElementById('learningCheckAllBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+    try {
+      await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST' });
+    } catch (_) { /* status refresh surfaces failure */ }
+    finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Check Open Alerts'; }
+      void window.loadLearningStatus();
+    }
+  };
+
+  window.loadBacktestLab = function () {
+    if (!_btLabData) void window.loadBacktestLabSaved();
+    void window.loadLearningStatus();
+  };
 })();

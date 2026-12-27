@@ -339,7 +339,21 @@ def scan_commodity_mtf_setups(
 
         ltp_usd = round(float(cleaned_15m["close"].iloc[-1]), _price_decimals(sym))
         vol_ok, vol_ratio = compute_ltf_volume_confirmation(cleaned_15m)
-        ob = analyze_orderblock_setup(sym, cleaned_15m, preferred_direction=pref_dir, drop_incomplete=False)
+        news_ctx: Optional[Dict[str, Any]] = None
+        if frames_provider is None:
+            try:
+                from agents.market_intelligence.news_engine import get_market_news_intelligence
+                news_ctx = get_market_news_intelligence(market="COMMODITY", symbol=sym)
+            except Exception as exc:
+                logger.debug("[CommodityScanner] News context skipped for %s: %s", sym, exc)
+        ob = analyze_orderblock_setup(
+            sym,
+            cleaned_15m,
+            preferred_direction=pref_dir,
+            drop_incomplete=False,
+            timeframe="15m",
+            news_context=news_ctx,
+        )
         active = ob.get("active_setup")
         open_fvgs = [f for f in (ob.get("fvg_zones") or []) if not f.get("filled")]
 
@@ -407,7 +421,7 @@ def scan_commodity_mtf_setups(
             "estimated_slippage_inr": 0.0,
             "quote_fresh": not bool(dq_env.block_trading),
             "oi_mode": "PRICE_VOLUME_ONLY",
-            "event_risk": "UNAVAILABLE",
+            "event_risk": ((news_ctx or {}).get("event_risk") or {}).get("action", "UNAVAILABLE"),
             "setup_tag": f"COMMODITY_MTF_{ltf_struct}" if active else "",
             "habit_tag": "DISCIPLINED",
             **(risk_state or {}),
@@ -420,8 +434,15 @@ def scan_commodity_mtf_setups(
         if all_in_usd is not None:
             rs["all_in_unit_cost_usd"] = all_in_usd
 
-        # MTF Discipline Gate: never approve sideways chop with weak volume
-        if htf["htf_trend"] in ("SIDEWAYS", "CONFLICTED", "UNKNOWN") and not vol_ok and checklist["decision"] == "APPROVED_PAPER":
+        # MTF Discipline Gate: never approve sideways chop with weak volume or disabled 15m signals
+        from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+        if bool(_get_rule_switches().get("disable_15m_signals", True)):
+            checklist["decision"] = "NO_TRADE"
+            checklist.setdefault("blocking_reasons", []).append(
+                "TIMEFRAME_15M_DISABLED: 15m signals are turned off (rule_switches.disable_15m_signals=true)."
+            )
+            checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
+        elif htf["htf_trend"] in ("SIDEWAYS", "CONFLICTED", "UNKNOWN") and not vol_ok and checklist["decision"] == "APPROVED_PAPER":
             checklist["decision"] = "NO_TRADE"
             checklist["blocking_reasons"].append(f"MTF Discipline Gate: HTF is {htf['htf_trend']} without 15m volume confirmation ({vol_ratio}x).")
             checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1

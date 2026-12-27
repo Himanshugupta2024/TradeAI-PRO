@@ -11,6 +11,7 @@ more than ~8 calls per minute even when multiple endpoints are called in
 rapid succession.
 """
 import json
+import re
 import threading
 import time
 from datetime import datetime, timezone, timedelta
@@ -34,6 +35,37 @@ _ohlcv_cache: dict[tuple[str, str], dict] = {}
 _rate_cache: dict[str, dict] = {}
 _currency_strength_cache: dict = {"data": None, "fetched_at": 0.0}
 _last_rates_source: str = "unavailable"
+_global_live_cache: dict = {"data": None, "fetched_at": 0.0}
+_td_mem_usage: dict = {"date": "", "calls_today": 0}
+
+GLOBAL_LIVE_SYMBOLS: tuple[str, ...] = (
+    "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "USD/CAD",
+    "XAU/USD", "XAG/USD",
+)
+_GLOBAL_YF_MAP: dict[str, str] = {
+    "EUR/USD": "EURUSD=X",
+    "GBP/USD": "GBPUSD=X",
+    "USD/JPY": "USDJPY=X",
+    "AUD/USD": "AUDUSD=X",
+    "USD/CAD": "USDCAD=X",
+    "XAU/USD": "GC=F",
+    "XAG/USD": "SI=F",
+}
+_GLOBAL_METAL_META: dict[str, dict] = {
+    "XAU/USD": {"kind": "METAL", "label": "Gold Spot (USD/oz)", "yf_proxy_note": "COMEX proxy (GC=F)"},
+    "XAG/USD": {"kind": "METAL", "label": "Silver Spot (USD/oz)", "yf_proxy_note": "COMEX proxy (SI=F)"},
+}
+_GLOBAL_LIVE_RESERVE_CREDITS: int = 80
+_SECRET_QS_RE = re.compile(r"(apikey=)[^&\s\"']+", re.IGNORECASE)
+
+
+def _scrub_secret(text: object) -> str:
+    return _SECRET_QS_RE.sub(r"\1***", str(text or ""))
+
+
+def is_twelve_data_key_configured() -> bool:
+    """Return True if TWELVE_DATA_API_KEY is non-empty (never exposes value)."""
+    return bool(str(getattr(settings, "TWELVE_DATA_API_KEY", "") or "").strip())
 
 
 def get_last_rates_source() -> str:
@@ -161,45 +193,80 @@ def is_session_active(symbol: str) -> tuple[bool, str]:
 # ── API Usage Tracking ────────────────────────────────────────────────────────
 
 def _load_api_usage() -> dict:
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    limit = int(getattr(settings, "TWELVE_DATA_DAILY_LIMIT", 800) or 800)
+    with _fx_lock:
+        if _td_mem_usage.get("date") != today_str:
+            _td_mem_usage["date"] = today_str
+            _td_mem_usage["calls_today"] = 0
+        mem_calls = int(_td_mem_usage.get("calls_today", 0))
     default_usage = {
-        "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "calls_today": 0,
-        "daily_limit": settings.TWELVE_DATA_DAILY_LIMIT,
+        "date": today_str,
+        "calls_today": mem_calls,
+        "daily_limit": limit,
     }
     try:
         with open(settings.DAILY_API_USAGE_FILE, "r") as f:
             data = json.load(f)
-            today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             if data.get("date") != today_str:
                 data = default_usage
                 _save_api_usage(data)
             if "calls_today" not in data and "twelve_data_calls" in data:
                 data["calls_today"] = data["twelve_data_calls"]
             if "daily_limit" not in data:
-                data["daily_limit"] = settings.TWELVE_DATA_DAILY_LIMIT
+                data["daily_limit"] = limit
+            disk_calls = int(data.get("calls_today", 0) or 0)
+            with _fx_lock:
+                eff = max(disk_calls, int(_td_mem_usage.get("calls_today", 0)))
+                _td_mem_usage["date"] = today_str
+                _td_mem_usage["calls_today"] = eff
+            data["calls_today"] = eff
+            data["twelve_data_calls"] = eff
             return data
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, OSError):
         _save_api_usage(default_usage)
         return default_usage
 
 
 def _save_api_usage(usage: dict) -> None:
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with _fx_lock:
+        _td_mem_usage["date"] = usage.get("date", today_str)
+        _td_mem_usage["calls_today"] = int(usage.get("calls_today", 0) or 0)
     try:
         with open(settings.DAILY_API_USAGE_FILE, "w") as f:
             json.dump(usage, f, indent=2)
     except OSError as e:
-        log.warning("[FOREX] Failed to save API usage file: %s", e)
+        log.debug("[FOREX] API usage file unavailable, tracking in memory: %s", e)
 
 
-def _increment_api_calls(count: int = 1) -> bool:
+def get_twelve_data_quota_status() -> dict:
+    """Return safe quota telemetry without exposing credentials."""
     usage = _load_api_usage()
-    cur = usage.get("calls_today", usage.get("twelve_data_calls", 0))
-    limit = usage.get("daily_limit", settings.TWELVE_DATA_DAILY_LIMIT)
-    if cur + count > limit:
+    limit = int(usage.get("daily_limit", getattr(settings, "TWELVE_DATA_DAILY_LIMIT", 800)) or 800)
+    used = int(usage.get("calls_today", 0) or 0)
+    return {
+        "key_configured": is_twelve_data_key_configured(),
+        "credits_used_today": used,
+        "credits_limit": limit,
+        "live_soft_cap": max(0, limit - _GLOBAL_LIVE_RESERVE_CREDITS),
+        "credits_reserved": _GLOBAL_LIVE_RESERVE_CREDITS,
+        "backed_off": is_twelve_data_backed_off(),
+        "date_utc": usage.get("date"),
+    }
+
+
+def _increment_api_calls(count: int = 1, soft_cap: Optional[int] = None) -> bool:
+    usage = _load_api_usage()
+    cur = int(usage.get("calls_today", usage.get("twelve_data_calls", 0)) or 0)
+    limit = int(usage.get("daily_limit", settings.TWELVE_DATA_DAILY_LIMIT) or 800)
+    effective_limit = min(limit, soft_cap) if soft_cap is not None else limit
+    if cur + count > effective_limit:
         log.warning(
-            "[FOREX] Daily API limit reached: %d/%d calls used today",
+            "[FOREX] Daily API limit reached: %d/%d calls used today (cap=%d)",
             cur,
             limit,
+            effective_limit,
         )
         return False
     usage["calls_today"] = cur + count
@@ -209,6 +276,69 @@ def _increment_api_calls(count: int = 1) -> bool:
 
 
 # ── yFinance Keyless Fallbacks ────────────────────────────────────────────────
+
+def _fetch_ohlcv_yahoo_chart_v8(symbol: str, interval: str, outputsize: int = 200) -> pd.DataFrame:
+    """Direct keyless Yahoo Chart v8 OHLCV fetch (avoids yfinance SQLite tz-cache bugs)."""
+    yf_sym = _SYMBOL_YF_MAP.get(symbol) or _GLOBAL_YF_MAP.get(symbol) or (symbol if "=" in str(symbol or "") else None)
+    if not yf_sym:
+        return pd.DataFrame()
+    iv = str(interval or "4h").lower()
+    if iv in ("1day", "1d"):
+        yf_interval, rng = "1d", "1y"
+    elif iv == "15m":
+        yf_interval, rng = "15m", "1mo"
+    elif iv == "5m":
+        yf_interval, rng = "5m", "5d"
+    else:
+        yf_interval, rng = "1h", "60d"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}"
+    try:
+        resp = requests.get(
+            url,
+            params={"range": rng, "interval": yf_interval},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return pd.DataFrame()
+        payload = resp.json()
+        res_list = ((payload or {}).get("chart") or {}).get("result") or []
+        if not res_list:
+            return pd.DataFrame()
+        r0 = res_list[0]
+        ts_list = r0.get("timestamp") or []
+        q0 = ((r0.get("indicators") or {}).get("quote") or [{}])[0]
+        opens = q0.get("open") or []
+        highs = q0.get("high") or []
+        lows = q0.get("low") or []
+        closes = q0.get("close") or []
+        vols = q0.get("volume") or []
+        rows = []
+        for i, ts in enumerate(ts_list):
+            if i >= len(closes) or closes[i] is None:
+                continue
+            o = opens[i] if i < len(opens) and opens[i] is not None else closes[i]
+            h = highs[i] if i < len(highs) and highs[i] is not None else closes[i]
+            l = lows[i] if i < len(lows) and lows[i] is not None else closes[i]
+            v = vols[i] if i < len(vols) and vols[i] is not None else 0.0
+            rows.append({
+                "timestamp": pd.to_datetime(int(ts), unit="s", utc=True),
+                "open": float(o), "high": float(h), "low": float(l),
+                "close": float(closes[i]), "volume": float(v or 0.0),
+            })
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows).dropna(subset=["close"])
+        if iv == "4h":
+            df = df.set_index("timestamp").resample("4h").agg({
+                "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"
+            }).dropna(subset=["close"]).reset_index()
+        df = df.sort_values("timestamp").tail(outputsize).reset_index(drop=True)
+        return df
+    except Exception as exc:
+        log.debug("[FOREX] Yahoo Chart v8 OHLCV failed for %s %s: %s", symbol, interval, exc)
+        return pd.DataFrame()
+
 
 def _fetch_ohlcv_yfinance(symbol: str, interval: str, outputsize: int = 200) -> pd.DataFrame:
     """Fetch OHLCV candles via yfinance as a zero-cost, unlimited fallback."""
@@ -248,25 +378,33 @@ def _fetch_ohlcv_yfinance(symbol: str, interval: str, outputsize: int = 200) -> 
 
 
 def _fetch_rates_yfinance_batch(symbols: list[str]) -> dict[str, float]:
-    """Fetch live rates for multiple pairs in a single fast yfinance batch download."""
+    """Fetch live rates via direct Yahoo Chart v8 first (avoids yfinance SQLite tz-cache bugs)."""
     results: dict[str, float] = {}
     valid_map = {s: _SYMBOL_YF_MAP[s] for s in symbols if s in _SYMBOL_YF_MAP}
     if not valid_map:
         return results
 
-    tickers = list(valid_map.values())
+    now_ts = time.time()
+    for sym, ticker in valid_map.items():
+        q = _fetch_yahoo_chart_v8_quote(sym, ticker)
+        if q and float(q.get("price") or 0.0) > 0:
+            px = float(q["price"])
+            results[sym] = px
+            _rate_cache[sym] = {"rate": px, "fetched_at": now_ts}
+
+    missing = {s: t for s, t in valid_map.items() if s not in results}
+    if not missing:
+        return results
+
+    tickers = list(missing.values())
     try:
         import yfinance as yf
-        now_ts = time.time()
         data = yf.download(tickers, period="1d", interval="5m", progress=False)
         if not data.empty and "Close" in data.columns:
             close_data = data["Close"]
-            for sym, ticker in valid_map.items():
+            for sym, ticker in missing.items():
                 try:
-                    if len(tickers) == 1:
-                        c_series = close_data.dropna()
-                    else:
-                        c_series = close_data[ticker].dropna() if ticker in close_data else pd.Series()
+                    c_series = close_data.dropna() if len(tickers) == 1 else (close_data[ticker].dropna() if ticker in close_data else pd.Series())
                     if not c_series.empty:
                         last_c = float(c_series.iloc[-1])
                         if last_c > 0:
@@ -321,7 +459,13 @@ def get_forex_ohlcv(
         if age_minutes < settings.FOREX_CACHE_MINUTES:
             return cached["df"].copy()
 
-    # Fast keyless fetch (0.3s, 0 rate-limits, completely protects free quota)
+    # Fast keyless fetch via direct Yahoo Chart v8 (avoids yfinance SQLite tz-cache bug)
+    v8_df = _fetch_ohlcv_yahoo_chart_v8(symbol, interval, outputsize)
+    if not v8_df.empty and len(v8_df) >= 20:
+        _ohlcv_cache[cache_key] = {"df": v8_df.copy(), "fetched_at": time.time()}
+        return v8_df
+
+    # Secondary keyless yfinance fallback
     yf_df = _fetch_ohlcv_yfinance(symbol, interval, outputsize)
     if not yf_df.empty and len(yf_df) >= 20:
         _ohlcv_cache[cache_key] = {"df": yf_df.copy(), "fetched_at": time.time()}
@@ -693,5 +837,231 @@ def compute_currency_strengths() -> dict:
             }
     elif _currency_strength_cache.get("data"):
         return _currency_strength_cache["data"].copy()
+
+    return payload
+
+
+# ── Paced Global Live FX & Spot Metals Quotes ─────────────────────────────────
+
+def _fetch_yahoo_chart_v8_quote(symbol: str, yf_ticker: str) -> Optional[dict]:
+    """Direct keyless Yahoo Chart v8 quote (avoids yfinance SQLite tz-cache bugs)."""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_ticker}"
+    try:
+        resp = requests.get(
+            url,
+            params={"range": "2d", "interval": "5m"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        res_list = ((payload or {}).get("chart") or {}).get("result") or []
+        if not res_list:
+            return None
+        meta = res_list[0].get("meta") or {}
+        price = float(meta.get("regularMarketPrice") or 0.0)
+        if price <= 0:
+            closes = (((res_list[0].get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+            valid = [float(x) for x in closes if x is not None and float(x) > 0]
+            price = valid[-1] if valid else 0.0
+        if price <= 0:
+            return None
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+        chg_pct = ((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else None
+        mkt_ts = meta.get("regularMarketTime")
+        as_of = (
+            datetime.fromtimestamp(int(mkt_ts), tz=timezone.utc).isoformat()
+            if mkt_ts
+            else None
+        )
+        metal_meta = _GLOBAL_METAL_META.get(symbol)
+        return {
+            "symbol": symbol,
+            "kind": metal_meta["kind"] if metal_meta else "FX",
+            "label": metal_meta["label"] if metal_meta else symbol,
+            "price": round(price, 5 if symbol not in ("USD/JPY", "XAU/USD", "XAG/USD") else (3 if symbol == "USD/JPY" else 2)),
+            "previous_close": round(prev_close, 5) if prev_close > 0 else None,
+            "change_pct": round(chg_pct, 3) if chg_pct is not None else None,
+            "source": "YAHOO_FALLBACK",
+            "freshness": "DELAYED",
+            "proxy_note": metal_meta["yf_proxy_note"] if metal_meta else "Yahoo Finance delayed quote",
+            "as_of_utc": as_of,
+        }
+    except Exception as exc:
+        log.debug("[FOREX] Yahoo Chart v8 fallback failed for %s: %s", symbol, exc)
+        return None
+
+
+def _parse_td_quote_entry(symbol: str, entry: dict) -> Optional[dict]:
+    if not isinstance(entry, dict) or entry.get("status") == "error":
+        return None
+    raw_px = entry.get("close") or entry.get("price")
+    try:
+        price = float(raw_px)
+    except (TypeError, ValueError):
+        return None
+    if price <= 0:
+        return None
+    prev_raw = entry.get("previous_close")
+    chg_raw = entry.get("percent_change")
+    try:
+        prev_close = float(prev_raw) if prev_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        prev_close = None
+    try:
+        chg_pct = float(chg_raw) if chg_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        chg_pct = None
+    if chg_pct is None and prev_close and prev_close > 0:
+        chg_pct = ((price - prev_close) / prev_close) * 100.0
+    ts_val = entry.get("timestamp")
+    try:
+        as_of = datetime.fromtimestamp(int(ts_val), tz=timezone.utc).isoformat() if ts_val else entry.get("datetime")
+    except (TypeError, ValueError, OSError):
+        as_of = entry.get("datetime")
+    metal_meta = _GLOBAL_METAL_META.get(symbol)
+    return {
+        "symbol": symbol,
+        "kind": metal_meta["kind"] if metal_meta else "FX",
+        "label": metal_meta["label"] if metal_meta else symbol,
+        "price": round(price, 5 if symbol not in ("USD/JPY", "XAU/USD", "XAG/USD") else (3 if symbol == "USD/JPY" else 2)),
+        "previous_close": round(prev_close, 5) if prev_close and prev_close > 0 else None,
+        "change_pct": round(chg_pct, 3) if chg_pct is not None else None,
+        "source": "TWELVE_DATA",
+        "freshness": "LIVE",
+        "proxy_note": "Twelve Data spot quote" if metal_meta else "",
+        "as_of_utc": as_of,
+    }
+
+
+def reset_global_live_cache() -> None:
+    """Clear global live quote cache and in-memory credit counter (for tests)."""
+    with _fx_lock:
+        _global_live_cache["data"] = None
+        _global_live_cache["fetched_at"] = 0.0
+        _td_mem_usage["date"] = ""
+        _td_mem_usage["calls_today"] = 0
+
+
+def get_global_live_quotes(force_refresh: bool = False, min_cache_sec: int = 90) -> dict:
+    """
+    Fetch paced batch quotes for major FX pairs + Spot Gold/Silver (XAU/USD, XAG/USD).
+    Strictly paper-only; keeps TWELVE_DATA_API_KEY strictly server-side; enforces
+    daily soft cap (default 720 / 800, reserving 80 credits) and falls back to
+    keyless Yahoo Chart v8 (explicitly labeled DELAYED / COMEX proxy) when key is
+    missing, backed off, rate-limited, or exhausted.
+    """
+    now_ts = time.time()
+    eff_min_ttl = 60 if force_refresh else max(60, int(min_cache_sec))
+    with _fx_lock:
+        cached_data = _global_live_cache.get("data")
+        cached_age = now_ts - float(_global_live_cache.get("fetched_at", 0.0))
+        if cached_data and cached_age < eff_min_ttl:
+            out = dict(cached_data)
+            out["cached"] = True
+            out["cache_age_sec"] = round(cached_age, 1)
+            out.update(get_twelve_data_quota_status())
+            return out
+
+    symbols = list(GLOBAL_LIVE_SYMBOLS)
+    raw_excl = str(__import__("os").getenv("TWELVE_DATA_EXCLUDE_SYMBOLS", "") or "")
+    td_excluded = {s.strip().upper().replace("_", "/") for s in raw_excl.split(",") if s.strip()}
+    td_symbols = [s for s in symbols if s not in td_excluded]
+    fx_open, fx_session = is_session_active("EUR/USD")
+    quotes_map: dict[str, dict] = {}
+    used_td = False
+    used_yf = False
+    api_key = str(getattr(settings, "TWELVE_DATA_API_KEY", "") or "").strip()
+    quota_before = get_twelve_data_quota_status()
+
+    if api_key and td_symbols and not is_twelve_data_backed_off():
+        if _increment_api_calls(len(td_symbols), soft_cap=quota_before["live_soft_cap"]):
+            try:
+                _wait_for_rate_limit()
+                resp = requests.get(
+                    "https://api.twelvedata.com/quote",
+                    params={"symbol": ",".join(td_symbols), "apikey": api_key},
+                    timeout=12,
+                )
+                if resp.status_code == 429:
+                    _set_minute_backoff(65)
+                    log.warning("[FOREX] Twelve Data /quote HTTP 429 — backing off 65s, falling back to Yahoo.")
+                else:
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if isinstance(data, dict) and (data.get("code") == 429 or "run out of api credits" in str(data.get("message", "")).lower()):
+                        _set_minute_backoff(65)
+                        log.warning("[FOREX] Twelve Data /quote quota response — backing off 65s.")
+                    elif isinstance(data, dict) and data.get("status") == "error" and "EUR/USD" not in data:
+                        log.warning("[FOREX] Twelve Data /quote error: %s", _scrub_secret(data.get("message", "unknown")))
+                    elif isinstance(data, dict):
+                        for sym in symbols:
+                            entry = data.get(sym) if sym in data else (data if len(symbols) == 1 else None)
+                            parsed = _parse_td_quote_entry(sym, entry) if isinstance(entry, dict) else None
+                            if parsed:
+                                quotes_map[sym] = parsed
+                                used_td = True
+                                with _fx_lock:
+                                    _rate_cache[sym] = {"rate": parsed["price"], "fetched_at": time.time()}
+            except requests.RequestException as exc:
+                log.warning("[FOREX] Twelve Data /quote request failed: %s", _scrub_secret(type(exc).__name__))
+            except Exception as exc:
+                log.warning("[FOREX] Twelve Data /quote parse error: %s", _scrub_secret(type(exc).__name__))
+
+    missing = [s for s in symbols if s not in quotes_map]
+    for sym in missing:
+        yf_ticker = _GLOBAL_YF_MAP.get(sym)
+        if not yf_ticker:
+            continue
+        parsed_yf = _fetch_yahoo_chart_v8_quote(sym, yf_ticker)
+        if parsed_yf:
+            quotes_map[sym] = parsed_yf
+            used_yf = True
+
+    ordered_quotes = [quotes_map[s] for s in symbols if s in quotes_map]
+    if used_td and not used_yf:
+        source = "TWELVE_DATA"
+        freshness = "LIVE"
+    elif used_td and used_yf:
+        source = "MIXED"
+        freshness = "LIVE"
+    elif used_yf:
+        source = "YAHOO_FALLBACK"
+        freshness = "DELAYED"
+    else:
+        source = "UNAVAILABLE"
+        freshness = "UNAVAILABLE"
+
+    if not fx_open and freshness == "LIVE":
+        freshness_note = "MARKET_CLOSED_LAST_SPOT"
+    elif freshness == "DELAYED":
+        freshness_note = "DELAYED_KEYLESS_FALLBACK"
+    elif freshness == "LIVE":
+        freshness_note = "LIVE_SPOT_PACED"
+    else:
+        freshness_note = "UPSTREAM_UNAVAILABLE"
+
+    payload = {
+        "quotes": ordered_quotes,
+        "fx_majors": [q for q in ordered_quotes if q["kind"] == "FX"],
+        "spot_metals": [q for q in ordered_quotes if q["kind"] == "METAL"],
+        "source": source,
+        "freshness": freshness,
+        "freshness_note": freshness_note,
+        "fx_market_open": bool(fx_open),
+        "fx_session": fx_session,
+        "cached": False,
+        "cache_age_sec": 0.0,
+        "cache_ttl_sec": eff_min_ttl,
+        "paper_only": True,
+        "as_of_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    payload.update(get_twelve_data_quota_status())
+
+    if ordered_quotes:
+        with _fx_lock:
+            _global_live_cache["data"] = dict(payload)
+            _global_live_cache["fetched_at"] = time.time()
 
     return payload

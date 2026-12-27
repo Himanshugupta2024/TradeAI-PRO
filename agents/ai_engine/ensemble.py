@@ -44,8 +44,10 @@ from __future__ import annotations
 
 import collections
 import logging
+import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Deque
 
@@ -81,6 +83,26 @@ _MAX_WEIGHT_STEP = 0.20
 _ENSEMBLE_PRED_CACHE: dict[str, dict] = {}
 _ENSEMBLE_CACHE_LOCK = threading.Lock()
 _ENSEMBLE_CACHE_MAX_ENTRIES = 200
+_ML_GATE_CACHE: dict = {"decision": None, "loaded_at": 0.0}
+
+
+def _get_cached_ml_gate(ttl_sec: float = 60.0) -> dict:
+    """Return cached fail-closed ML promotion decision (read-only metadata check)."""
+    if os.getenv("ENABLE_ML_PROMOTION_GATE", "true").strip().lower() in ("0", "false", "no"):
+        return {"approved": True, "ml_weight": 1.0, "badge": "ML Gate Bypassed (env)", "reasons": [], "metrics": {}}
+    now_ts = time.time()
+    cached = _ML_GATE_CACHE.get("decision")
+    if isinstance(cached, dict) and (now_ts - float(_ML_GATE_CACHE.get("loaded_at", 0.0))) < ttl_sec:
+        return cached
+    try:
+        from agents.ai_engine.ml_promotion_gate import load_active_ml_gate
+        decision = load_active_ml_gate()
+    except Exception as exc:
+        log.warning("[Ensemble] ML promotion gate load error, failing closed: %s", exc)
+        decision = {"approved": False, "ml_weight": 0.0, "badge": "ML Gated (loader error)", "reasons": [str(exc)], "metrics": {}}
+    _ML_GATE_CACHE["decision"] = decision
+    _ML_GATE_CACHE["loaded_at"] = now_ts
+    return decision
 
 _MODEL_PERF_INIT_LOCK = threading.Lock()
 _MODEL_PERF_INITIALIZED_PATHS: dict[str, tuple[int, int, int]] = {}
@@ -688,18 +710,22 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
         except Exception:
             pass
 
-    # ── 6. Compute dynamic weights (Fallback Baseline) ─────────────────────
+    # ── 6. Compute dynamic weights (Fail-Closed ML Promotion Gate) ─────────
     multipliers = _tracker.get_all_multipliers()
+    ml_gate = _get_cached_ml_gate()
+    ml_mult = float(ml_gate.get("ml_weight", 0.0)) if ml_gate.get("approved") else 0.0
 
     raw_weights = {}
     raw_weights["statistical"] = _BASE_WEIGHTS["statistical"] * multipliers.get("statistical", 1.0)
-    raw_weights["xgboost"]     = (_BASE_WEIGHTS["xgboost"]  * multipliers.get("xgboost", 1.0))  if xgb_fitted  else 0.0
-    raw_weights["lightgbm"]    = (_BASE_WEIGHTS["lightgbm"] * multipliers.get("lightgbm", 1.0)) if lgbm_fitted else 0.0
-    raw_weights["lstm"]        = (_BASE_WEIGHTS["lstm"]      * multipliers.get("lstm", 1.0))     if lstm_fitted else 0.0
-    raw_weights["logistic"]    = (_BASE_WEIGHTS["logistic"]  * multipliers.get("logistic", 1.0)) if logit_fitted else 0.0
+    raw_weights["xgboost"]     = (_BASE_WEIGHTS["xgboost"]  * multipliers.get("xgboost", 1.0)  * ml_mult) if xgb_fitted  else 0.0
+    raw_weights["lightgbm"]    = (_BASE_WEIGHTS["lightgbm"] * multipliers.get("lightgbm", 1.0) * ml_mult) if lgbm_fitted else 0.0
+    raw_weights["lstm"]        = (_BASE_WEIGHTS["lstm"]     * multipliers.get("lstm", 1.0)     * ml_mult) if lstm_fitted else 0.0
+    raw_weights["logistic"]    = (_BASE_WEIGHTS["logistic"] * multipliers.get("logistic", 1.0) * ml_mult) if logit_fitted else 0.0
 
     global _last_effective_weights
     weights = _guardrailed_normalize_weights(raw_weights, previous_weights=_last_effective_weights)
+    if ml_mult == 0.0:
+        weights = {"statistical": 1.0, "xgboost": 0.0, "lightgbm": 0.0, "lstm": 0.0, "logistic": 0.0}
     _last_effective_weights = dict(weights)
 
     # ── 7. Signed confidence scores ────────────────────────────────────────
@@ -730,9 +756,9 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
     meta_prob_up = 50.0
     cal_prob_up: float | None = None
 
-    # Option B Fail-Safe: Stack whenever core tabular + linear models are active
+    # Option B Fail-Safe: Stack whenever ML promotion gate passes AND core tabular + linear models are active
     # (LSTM stays optional because Box B sets ENABLE_PYTORCH_MODELS=false).
-    if xgb_fitted and lgbm_fitted and logit_fitted:
+    if ml_mult > 0.0 and xgb_fitted and lgbm_fitted and logit_fitted:
         try:
             from agents.ai_engine.meta_learner import build_meta_feature_vector, get_meta_learner
             meta = get_meta_learner()
@@ -887,7 +913,8 @@ def predict_advanced(df: pd.DataFrame, symbol: str = "", offline: bool = False, 
         "signed_scores":                    {k: round(v, 1) for k, v in signed_scores.items()},
         "sentiment_adj":                    round(sentiment_adj, 1),
         "model_accuracy":                   _tracker.get_accuracy_summary(),
-        "source":                           "ML_ENSEMBLE",
+        "ml_gate":                          ml_gate,
+        "source":                           "ML_ENSEMBLE" if ml_mult > 0.0 else "STATISTICAL_ML_GATED",
     }
 
     # ── 12. Shadow Mode Logging (Phase 5) ──────────────────────────────────
@@ -971,13 +998,15 @@ def predict_batch_ensemble(df: pd.DataFrame, symbol: str = "", offline: bool = F
     except Exception as exc:
         log.debug("[Ensemble batch] Logistic baseline failed: %s", exc)
 
-    # ── Dynamic weights for batch ──────────────────────────────────────────
+    # ── Dynamic weights for batch (Fail-Closed ML Promotion Gate) ──────────
     multipliers = _tracker.get_all_multipliers()
+    ml_gate = _get_cached_ml_gate()
+    ml_mult = float(ml_gate.get("ml_weight", 0.0)) if ml_gate.get("approved") else 0.0
 
     stat_w  = _BASE_WEIGHTS["statistical"] * multipliers.get("statistical", 1.0)
-    xgb_w   = (_BASE_WEIGHTS["xgboost"]  * multipliers.get("xgboost", 1.0))  if xgb_fitted  else 0.0
-    lgbm_w  = (_BASE_WEIGHTS["lightgbm"] * multipliers.get("lightgbm", 1.0)) if lgbm_fitted else 0.0
-    logit_w = (_BASE_WEIGHTS["logistic"] * multipliers.get("logistic", 1.0)) if logit_fitted else 0.0
+    xgb_w   = (_BASE_WEIGHTS["xgboost"]  * multipliers.get("xgboost", 1.0)  * ml_mult) if xgb_fitted  else 0.0
+    lgbm_w  = (_BASE_WEIGHTS["lightgbm"] * multipliers.get("lightgbm", 1.0) * ml_mult) if lgbm_fitted else 0.0
+    logit_w = (_BASE_WEIGHTS["logistic"] * multipliers.get("logistic", 1.0) * ml_mult) if logit_fitted else 0.0
 
     global _last_effective_weights
     weight_map = _guardrailed_normalize_weights(
@@ -990,6 +1019,8 @@ def predict_batch_ensemble(df: pd.DataFrame, symbol: str = "", offline: bool = F
         },
         previous_weights=_last_effective_weights,
     )
+    if ml_mult == 0.0:
+        weight_map = {"statistical": 1.0, "xgboost": 0.0, "lightgbm": 0.0, "lstm": 0.0, "logistic": 0.0}
     _last_effective_weights = dict(weight_map)
 
     # Weighted blend

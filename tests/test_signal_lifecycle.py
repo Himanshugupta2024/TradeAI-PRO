@@ -173,3 +173,98 @@ def test_stats_delete_and_clear_closed_preserves_active():
     r_del = client.delete(f"/api/paper-alerts/{a2['id']}")
     assert r_del.status_code == 200
     assert client.get("/api/paper-alerts").json()["total"] == 0
+
+
+def test_all_six_markets_lifecycle_feedback_and_fill_rr(monkeypatch):
+    from agents.analytics import feedback_loop as fb_mod
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # 1. All 6 market terminals normalize to distinct canonical buckets & tickers
+    assert sl_mod.normalize_market_bucket("ORDERBLOCK", "RELIANCE", "OB_SETUP") == "ORDERBLOCK"
+    assert sl_mod.normalize_market_bucket("FUTURES", "NIFTYFUT", "FNO") == "FNO"
+    assert sl_mod.normalize_market_bucket("CRYPTO", "BTCUSDT", "BREAKOUT") == "CRYPTO"
+    assert sl_mod.normalize_market_bucket("FOREX", "EUR/USD", "SWING") == "FOREX"
+    assert sl_mod.normalize_market_bucket("MCX", "GOLD", "COMMODITY") == "COMMODITY"
+    assert sl_mod.normalize_market_bucket("INDEX", "^NSEI", "INDEX_MOVER") == "INDEX_MOVERS"
+    assert sl_mod._to_yahoo_ticker("EUR/USD", "FOREX") == "EURUSD=X"
+    assert sl_mod._to_yahoo_ticker("GOLD", "COMMODITY") == "GC=F"
+    assert sl_mod._to_yahoo_ticker("NIFTY", "FNO") == "^NSEI"
+
+    # 2. Closing a tracked alert logs outcome once to TradeOutcomeLogger with matching market bucket
+    logged = []
+
+    class _FakeLogger:
+        def log_closed_trade(self, **kwargs):
+            logged.append(kwargs)
+            return 901
+
+    monkeypatch.setattr(fb_mod, "TradeOutcomeLogger", _FakeLogger)
+    al = track_paper_signal({
+        "symbol": "EUR/USD",
+        "market": "FOREX",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 1.1000,
+        "sl": 1.0950,
+        "tp1": 1.1100,
+        "tp2": 1.1150,
+        "strategy_variant": "HYBRID_SL",
+        "regime_at_entry": "TRENDING",
+        "quality_score": 68.0,
+        "trigger_immediately": True,
+    })
+    assert al["market"] == "FOREX"
+    assert al["entry_fill_price"] > 1.1000
+    assert al["rr_at_fill"] < al["rr_tp1"]
+
+    closed_al, evs = sl_mod.check_paper_alert(al["id"], bar_override=(1.1020, 1.0940, 1.0945, 0.0020))
+    assert closed_al["status"] == "SL_HIT"
+    assert closed_al["feedback_status"] == "LOGGED_PAPER_FORWARD"
+    assert evs
+    assert len(logged) == 1
+    assert logged[0]["asset_class"] == "FOREX"
+    assert logged[0]["trade_id"] == f"pa-{al['id']}"
+    assert logged[0]["confidence"] == 68.0
+
+    # Re-check finalized alert must NOT double-log
+    sl_mod.check_paper_alert(al["id"], bar_override=(1.1020, 1.0940, 1.0945, 0.0020))
+    assert len(logged) == 1
+
+    # 3. Learning status endpoint exposes all 6 markets honestly
+    client = TestClient(app)
+    r_st = client.get("/api/intelligence/learning-status")
+    assert r_st.status_code == 200
+    assert "no-store" in r_st.headers.get("cache-control", "").lower()
+    body = r_st.json()
+    buckets = {m["bucket"] for m in body["markets"]}
+    assert buckets == {"ORDERBLOCK", "FNO", "CRYPTO", "FOREX", "COMMODITY", "INDEX_MOVERS"}
+    assert body["paper_only"] is True
+    assert all(m["auto_feed_connected"] is True for m in body["markets"])
+    assert body["ml_gate"]["approved"] is False  # model_meta.json fails Brier/LogLoss/ECE
+
+    # 4. Checklist fill-R:R gate blocks planned 1.50R when adverse fill drops R:R below 1.50
+    r_chk = client.post("/api/checklist/evaluate", json={
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "strategy_mode": "INTRADAY",
+        "regime": "TRENDING",
+        "htf_trend": "BULLISH",
+        "has_ob_zone": True,
+        "has_fvg": True,
+        "ltf_structure_event": "BOS",
+        "volume_confirmed": True,
+        "entry_price": 100.0,
+        "stop_loss": 98.0,
+        "target_price": 103.0,  # planned 1.50R -> adverse fill ~100.07 drops below 1.50R
+        "capital_inr": 100000.0,
+        "max_risk_pct": 1.0,
+        "estimated_fees_inr": 10.0,
+        "estimated_slippage_inr": 5.0,
+        "quote_fresh": True,
+    })
+    assert r_chk.status_code == 200
+    chk_body = r_chk.json()
+    assert chk_body["verdict"] == "NO_TRADE"
+    assert chk_body["risk_summary"]["fill_rr_below_min"] is True
+    assert chk_body["risk_summary"]["simulated_entry_fill"]["rr_at_fill"] < 1.5

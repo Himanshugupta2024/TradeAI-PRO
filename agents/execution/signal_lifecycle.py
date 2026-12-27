@@ -21,7 +21,13 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
+from agents.execution.contract_specs import resolve_contract_spec, simulate_realistic_fill
 from agents.execution.currency import to_decimal
+from agents.execution.direction_guard import (
+    make_signal_id,
+    parse_iso_ts,
+    validate_trade_plan,
+)
 from agents.execution.trailing_sl import TrailingStopManager
 from db.runtime_state import get_runtime_state, set_runtime_state
 
@@ -30,6 +36,56 @@ logger = logging.getLogger(__name__)
 STATE_KEY = "paper_signal_lifecycle:v1"
 MAX_ALERTS = 50
 MIN_RR_TP1 = Decimal("1.5")
+CANONICAL_MARKETS = (
+    "ORDERBLOCK",
+    "FNO",
+    "CRYPTO",
+    "FOREX",
+    "COMMODITY",
+    "INDEX_MOVERS",
+)
+_YAHOO_TF_MAP = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}
+_YAHOO_RANGE_MAP = {"1m": "5d", "5m": "5d", "15m": "1mo", "30m": "1mo", "1h": "3mo", "4h": "3mo", "1d": "1y"}
+_COMMODITY_TICKER_MAP = {
+    "GOLD": "GC=F", "GOLDM": "GC=F", "XAUUSD": "GC=F", "XAU/USD": "GC=F",
+    "SILVER": "SI=F", "SILVERM": "SI=F", "XAGUSD": "SI=F", "XAG/USD": "SI=F",
+    "CRUDEOIL": "CL=F", "CRUDEOILM": "CL=F", "WTI": "CL=F",
+    "BRENT": "BZ=F", "NATURALGAS": "NG=F", "COPPER": "HG=F",
+}
+_INDEX_TICKER_MAP = {
+    "NIFTY": "^NSEI", "NIFTY50": "^NSEI", "NIFTY 50": "^NSEI",
+    "BANKNIFTY": "^NSEBANK", "NIFTYBANK": "^NSEBANK", "SENSEX": "^BSESN",
+}
+
+
+def normalize_market_bucket(market: Any, symbol: str = "", strategy_variant: str = "") -> str:
+    """Normalize any terminal/market alias into one of the 6 canonical market buckets."""
+    from agents.analytics.feedback_loop import classify_market_bucket
+
+    return classify_market_bucket(
+        asset_class=str(market or "").strip().upper(),
+        symbol=symbol,
+        signal_type=strategy_variant,
+    )
+
+
+def _to_yahoo_ticker(symbol: str, bucket: str) -> str:
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return ""
+    if sym.startswith("^") or sym.endswith("=X") or sym.endswith("=F") or sym.endswith(".NS"):
+        return sym
+    if bucket == "FOREX":
+        clean = sym.replace("/", "").replace("_", "")
+        return f"{clean}=X" if len(clean) == 6 else sym
+    if bucket == "COMMODITY":
+        return _COMMODITY_TICKER_MAP.get(sym, sym)
+    if bucket in ("FNO", "INDEX_MOVERS"):
+        clean = sym.replace("FUT", "").strip()
+        if clean in _INDEX_TICKER_MAP:
+            return _INDEX_TICKER_MAP[clean]
+        return f"{clean}.NS"
+    return f"{sym}.NS"
 
 _LOCK = threading.Lock()
 _MEMORY_STATE: Dict[str, Any] = {"alerts": []}
@@ -112,21 +168,26 @@ def _validate_geometry(direction: str, entry: float, sl: float, tp1: float, tp2:
         if not (s_d < e_d < t1_d):
             raise ValueError("LONG geometry requires SL < Entry < TP1.")
         t2_d = to_decimal(tp2) if (tp2 is not None and float(tp2) > 0) else (e_d + risk * Decimal("3"))
-        if t2_d < t1_d:
-            raise ValueError("LONG geometry requires TP2 >= TP1.")
+        if t2_d <= t1_d:
+            raise ValueError("LONG geometry requires TP1 < TP2.")
     elif direction == "SHORT":
         if not (t1_d < e_d < s_d):
             raise ValueError("SHORT geometry requires TP1 < Entry < SL.")
         t2_d = to_decimal(tp2) if (tp2 is not None and float(tp2) > 0) else max(Decimal("0.000001"), e_d - risk * Decimal("3"))
-        if t2_d > t1_d:
-            raise ValueError("SHORT geometry requires TP2 <= TP1.")
+        if t2_d >= t1_d:
+            raise ValueError("SHORT geometry requires TP2 < TP1.")
     else:
         raise ValueError("Direction must be LONG or SHORT.")
 
+    guard = validate_trade_plan(direction, entry, sl, tp1, float(t2_d), min_rr=float(MIN_RR_TP1))
+    if not guard["valid"]:
+        rr1_tmp = (abs(t1_d - e_d) / risk).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if rr1_tmp < MIN_RR_TP1:
+            raise ValueError(f"TP1 Risk:Reward {rr1_tmp}x is below minimum {MIN_RR_TP1}x guardrail.")
+        raise ValueError(guard["reason"] or "Invalid trade plan geometry.")
+
     rr1 = (abs(t1_d - e_d) / risk).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     rr2 = (abs(t2_d - e_d) / risk).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if rr1 < MIN_RR_TP1:
-        raise ValueError(f"TP1 Risk:Reward {rr1}x is below minimum {MIN_RR_TP1}x guardrail.")
     return t2_d, rr1, rr2, risk
 
 
@@ -135,33 +196,106 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     symbol = str(payload.get("symbol") or "").strip().upper()
     if not symbol:
         raise ValueError("Symbol is required.")
-    market = str(payload.get("market") or "CRYPTO").strip().upper()
+    raw_market = str(payload.get("market") or "CRYPTO").strip().upper()
     direction = str(payload.get("direction") or "LONG").strip().upper()
     timeframe = str(payload.get("timeframe") or "15m").strip().lower()
+    strategy_variant = str(payload.get("strategy_variant") or "MANUAL").strip().upper()[:24]
+    market = normalize_market_bucket(raw_market, symbol=symbol, strategy_variant=strategy_variant)
+    regime_at_entry = str(payload.get("regime_at_entry") or "UNKNOWN").strip().upper()[:24]
+    net_rr_raw = payload.get("net_rr_at_entry")
+    net_rr_at_entry = float(net_rr_raw) if net_rr_raw not in (None, "") else None
+    qs_raw = payload.get("quality_score")
+    quality_score: Optional[float] = None
+    if qs_raw not in (None, ""):
+        try:
+            q_f = float(qs_raw)
+            if 0.0 <= q_f <= 100.0:
+                quality_score = round(q_f, 1)
+        except (TypeError, ValueError):
+            quality_score = None
+    auto_log_feedback = bool(payload.get("auto_log_feedback", True))
     entry = float(payload["entry"])
     sl = float(payload["sl"])
     tp1 = float(payload["tp1"])
     tp2_raw = payload.get("tp2")
+    tp3_raw = payload.get("tp3")
     atr = float(payload["atr"]) if payload.get("atr") is not None else 0.0
+    scaled_out_pct = max(0, min(90, int(payload.get("scaled_out_pct") or 0)))
+    sl_mode = str(payload.get("sl_mode") or "ATR").strip().upper()
+    if sl_mode not in ("ATR", "STRUCTURE", "EMA20"):
+        sl_mode = "ATR"
+    sl_basis = str(payload.get("sl_basis") or "").strip()[:120]
+    raw_be_off = payload.get("cost_be_offset")
+    if raw_be_off is not None and raw_be_off != "":
+        cost_be_offset = max(0.0, float(raw_be_off))
+    else:
+        try:
+            from agents.execution.dynamic_sl_tp import MARKET_PROFILES, normalize_market
+            prof = MARKET_PROFILES[normalize_market(market)]
+            cost_be_offset = round(entry * float(prof.roundtrip_cost_bps or 0.0) / 10000.0, 8) if entry > 0 else 0.0
+        except Exception:
+            cost_be_offset = 0.0
 
     t2_d, rr1, rr2, _ = _validate_geometry(direction, entry, sl, tp1, float(tp2_raw) if tp2_raw else None)
+    spec_hint = "FUTURES" if market == "FNO" else ("NSE_EQUITY" if market in ("ORDERBLOCK", "INDEX_MOVERS") else market)
+    spec = resolve_contract_spec(symbol, market_hint=spec_hint)
+    sim_fill = simulate_realistic_fill(direction, entry, spec=spec, is_entry=True)
+    fill_px = float(sim_fill.get("fill_price") or entry)
+    risk_fill = (fill_px - sl) if direction == "LONG" else (sl - fill_px)
+    reward_fill = (tp1 - fill_px) if direction == "LONG" else (fill_px - tp1)
+    rr_at_fill = round(reward_fill / risk_fill, 2) if risk_fill > 0 else 0.0
+    if payload.get("current_price") is not None:
+        cp_guard = validate_trade_plan(
+            direction, entry, sl, tp1, float(t2_d),
+            current_price=payload.get("current_price"),
+            symbol=symbol, timeframe=timeframe,
+        )
+        if not cp_guard["valid"]:
+            raise ValueError(f"{cp_guard['status']}: {cp_guard['reason']}")
+    tp3_val: Optional[float] = None
+    if tp3_raw is not None and float(tp3_raw) > 0:
+        cand_tp3 = float(tp3_raw)
+        if (direction == "LONG" and cand_tp3 >= float(t2_d)) or (direction == "SHORT" and cand_tp3 <= float(t2_d)):
+            tp3_val = cand_tp3
 
     now = _now_iso()
     alert_id = uuid.uuid4().hex[:10]
+    sig_id = str(payload.get("signal_id") or "").strip() or make_signal_id(
+        symbol, timeframe, direction, entry, sl, tp1, payload.get("last_candle_ts") or ""
+    )
     alert: Dict[str, Any] = {
         "id": alert_id,
+        "signal_id": sig_id,
         "symbol": symbol,
         "market": market,
         "direction": direction,
         "timeframe": timeframe,
+        "setup_tf": str(payload.get("setup_tf") or timeframe).strip().lower(),
         "entry": entry,
+        "entry_fill_price": fill_px,
+        "rr_at_fill": rr_at_fill,
         "original_sl": sl,
         "current_sl": sl,
         "tp1": tp1,
         "tp2": float(t2_d),
+        "tp3": tp3_val,
         "atr": max(0.0, atr),
         "rr_tp1": float(rr1),
         "rr_tp2": float(rr2),
+        "strategy_variant": strategy_variant,
+        "regime_at_entry": regime_at_entry,
+        "quality_score": quality_score,
+        "net_rr_at_entry": net_rr_at_entry,
+        "auto_log_feedback": auto_log_feedback,
+        "feedback_logged_id": None,
+        "feedback_status": "PENDING_CLOSE",
+        "scaled_out_pct": scaled_out_pct,
+        "remaining_pct": 100,
+        "realized_tp1_pts": None,
+        "sl_mode": sl_mode,
+        "sl_basis": sl_basis,
+        "cost_be_offset": cost_be_offset,
+        "expires_at": payload.get("expires_at"),
         "breakeven_active": False,
         "status": "PENDING",
         "points_booked": None,
@@ -200,14 +334,21 @@ def evaluate_alert_candle(
     low: float,
     close: float,
     atr: Optional[float] = None,
+    ema20: Optional[float] = None,
+    swing_stop: Optional[float] = None,
+    current_price: Optional[float] = None,
+    expires_at: Optional[str] = None,
     ts_iso: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     Advance one alert against a candle with conservative SL-first ordering.
+    Supports optional partial scale-out (`scaled_out_pct` > 0) at TP1 followed
+    by true breakeven + runner trailing (`ATR` | `STRUCTURE` | `EMA20`),
+    plus explicit `SL_HIT` / `TP1_HIT` / `EXPIRED` transitions.
     Returns `(updated_alert, newly_added_events)`.
     """
     st = str(alert.get("status") or "PENDING")
-    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT"):
+    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
         return alert, []
 
     ts = ts_iso or _now_iso()
@@ -216,11 +357,23 @@ def evaluate_alert_candle(
     cur_sl = float(alert["current_sl"])
     tp1 = float(alert["tp1"])
     tp2 = float(alert["tp2"])
+    eff_high = max(float(high), float(current_price)) if (current_price is not None and current_price > 0) else float(high)
+    eff_low = min(float(low), float(current_price)) if (current_price is not None and current_price > 0) else float(low)
+    exp_dt = parse_iso_ts(expires_at if expires_at is not None else alert.get("expires_at"))
+    now_dt = parse_iso_ts(ts) or datetime.now(timezone.utc)
+    is_expired = (exp_dt is not None and now_dt >= exp_dt)
+    scale_pct = max(0, min(90, int(alert.get("scaled_out_pct") or 0)))
+    be_offset = max(0.0, float(alert.get("cost_be_offset") or 0.0))
+    sl_mode = str(alert.get("sl_mode") or "ATR").upper()
     use_atr = float(atr if (atr is not None and atr > 0) else (alert.get("atr") or 0.0))
     sym = str(alert.get("symbol") or "")
     new_events: List[Dict[str, Any]] = []
 
     def _emit(ev_type: str, px: float, msg: str) -> None:
+        # Idempotency guard: skip exact duplicate (type, price, timestamp) events
+        for existing in (alert.get("events") or []):
+            if existing.get("type") == ev_type and existing.get("timestamp") == ts and float(existing.get("price") or 0) == float(px):
+                return
         ev = {"type": ev_type, "price": px, "message": msg, "timestamp": ts}
         alert.setdefault("events", []).append(ev)
         new_events.append(ev)
@@ -229,58 +382,97 @@ def evaluate_alert_candle(
         delta = (to_decimal(exit_px) - to_decimal(entry)) if d == "LONG" else (to_decimal(entry) - to_decimal(exit_px))
         return float(delta.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
 
+    def _blended_pts(runner_exit_px: float) -> float:
+        if scale_pct <= 0 or alert.get("realized_tp1_pts") is None:
+            return _pts(runner_exit_px)
+        w1 = to_decimal(scale_pct) / Decimal("100")
+        w2 = Decimal("1") - w1
+        total = w1 * to_decimal(alert["realized_tp1_pts"]) + w2 * to_decimal(_pts(runner_exit_px))
+        return float(total.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
+
     if st == "PENDING":
-        if low <= entry <= high:
+        if eff_low <= entry <= eff_high:
             alert["status"] = "ACTIVE"
             st = "ACTIVE"
             _emit("ENTRY_TRIGGERED", entry, f"{sym} {d} Entry triggered @ {_fmt_px(entry)} (paper)")
+        elif is_expired:
+            alert["status"] = "EXPIRED"
+            alert["remaining_pct"] = 0
+            _emit("EXPIRED", float(close), f"{sym} {d} setup expired before entry (paper)")
+            st = "EXPIRED"
 
     if st == "ACTIVE":
-        sl_hit = (low <= cur_sl) if d == "LONG" else (high >= cur_sl)
-        tp2_hit = (high >= tp2) if d == "LONG" else (low <= tp2)
-        tp1_hit = (high >= tp1) if d == "LONG" else (low <= tp1)
+        sl_hit = (eff_low <= cur_sl) if d == "LONG" else (eff_high >= cur_sl)
+        tp2_hit = (eff_high >= tp2) if d == "LONG" else (eff_low <= tp2)
+        tp1_hit = (eff_high >= tp1) if d == "LONG" else (eff_low <= tp1)
 
         # Conservative SL-first resolution on same-candle overlap
         if sl_hit:
             alert["status"] = "SL_HIT"
+            alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(cur_sl)
             _emit("SL_HIT", cur_sl, f"{sym} SL hit @ {_fmt_px(cur_sl)} ({alert['points_booked']:+} pts, paper)")
         elif tp2_hit:
             alert["status"] = "TP2_HIT"
+            alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(tp2)
             _emit("TP2_HIT", tp2, f"{sym} TP2 hit @ {_fmt_px(tp2)} (+{_fmt_px(abs(alert['points_booked']))} pts booked, paper)")
         elif tp1_hit:
             alert["status"] = "TP1_HIT"
-            # Move SL to breakeven — never loosens
-            new_sl = max(cur_sl, entry) if d == "LONG" else min(cur_sl, entry)
+            # Move SL to true breakeven (+ optional cost offset), never loosens
+            target_be = (entry + be_offset) if d == "LONG" else max(0.000001, entry - be_offset)
+            new_sl = max(cur_sl, target_be) if d == "LONG" else min(cur_sl, target_be)
             alert["current_sl"] = new_sl
             alert["breakeven_active"] = True
-            alert["points_booked"] = _pts(tp1)
-            _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! SL moved to breakeven {_fmt_px(new_sl)} — keep trailing.")
+            tp1_pts = _pts(tp1)
+            if scale_pct > 0:
+                alert["realized_tp1_pts"] = tp1_pts
+                alert["remaining_pct"] = 100 - scale_pct
+                booked = float((to_decimal(tp1_pts) * to_decimal(scale_pct) / Decimal("100")).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
+                alert["points_booked"] = booked
+                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! Scaled {scale_pct}% (+{_fmt_px(booked)} pts), SL → BE {_fmt_px(new_sl)}.")
+            else:
+                alert["points_booked"] = tp1_pts
+                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! SL moved to breakeven {_fmt_px(new_sl)} — keep trailing.")
+        elif is_expired:
+            alert["status"] = "EXPIRED"
+            alert["remaining_pct"] = 0
+            alert["points_booked"] = _pts(float(close))
+            _emit("EXPIRED", float(close), f"{sym} {d} active alert expired @ {_fmt_px(float(close))} ({alert['points_booked']:+} pts, paper)")
 
     elif st == "TP1_HIT":
-        sl_hit = (low <= cur_sl) if d == "LONG" else (high >= cur_sl)
-        tp2_hit = (high >= tp2) if d == "LONG" else (low <= tp2)
+        sl_hit = (eff_low <= cur_sl) if d == "LONG" else (eff_high >= cur_sl)
+        tp2_hit = (eff_high >= tp2) if d == "LONG" else (eff_low <= tp2)
         if sl_hit:
             alert["status"] = "BE_TRAIL_EXIT"
-            alert["points_booked"] = _pts(cur_sl)
+            alert["remaining_pct"] = 0
+            alert["points_booked"] = _blended_pts(cur_sl)
             _emit("BE_TRAIL_EXIT", cur_sl, f"{sym} trailing/BE SL hit @ {_fmt_px(cur_sl)} ({alert['points_booked']:+} pts locked, paper)")
         elif tp2_hit:
             alert["status"] = "TP2_HIT"
-            alert["points_booked"] = _pts(tp2)
+            alert["remaining_pct"] = 0
+            alert["points_booked"] = _blended_pts(tp2)
             _emit("TP2_HIT", tp2, f"{sym} TP2 hit @ {_fmt_px(tp2)} (+{_fmt_px(abs(alert['points_booked']))} pts booked, paper)")
-        elif use_atr > 0:
-            # Optional ATR trail tighten using existing TrailingStopManager rules
-            tsm = TrailingStopManager(state_file="__lifecycle_ephemeral__.json")
+        elif is_expired:
+            alert["status"] = "EXPIRED"
+            alert["remaining_pct"] = 0
+            alert["points_booked"] = _blended_pts(float(close))
+            _emit("EXPIRED", float(close), f"{sym} {d} TP1 runner expired @ {_fmt_px(float(close))} ({alert['points_booked']:+} pts, paper)")
+        elif use_atr > 0 or ema20 is not None or swing_stop is not None:
+            tsm = TrailingStopManager.__new__(TrailingStopManager)
+            tsm.trailing_atr_mult = 2.0
+            tsm.breakeven_threshold = 1.0
             tsm._states = {}
+            tsm._state_file = "__lifecycle_ephemeral__.json"
+            tsm._state_key = "trailing_sl_state:__lifecycle_ephemeral__.json"
             tsm._save_state = lambda: None  # keep ephemeral in-memory only
-            tsm.register(1, d, entry=entry, sl=cur_sl, atr=use_atr)
-            trailed = tsm.update(1, d, current_high=high, current_low=low, atr=use_atr, target=tp2)
+            tsm.register(1, d, entry=entry, sl=cur_sl, atr=use_atr, trail_mode=sl_mode)
+            trailed = tsm.update(1, d, current_high=high, current_low=low, atr=use_atr, target=tp2, ema20=ema20, swing_stop=swing_stop)
             if trailed is not None:
                 tightened = max(cur_sl, trailed) if d == "LONG" else min(cur_sl, trailed)
                 if (d == "LONG" and tightened > cur_sl) or (d == "SHORT" and tightened < cur_sl):
                     alert["current_sl"] = round(float(tightened), 6)
-                    _emit("SL_TRAILED", alert["current_sl"], f"{sym} SL trailed to {_fmt_px(alert['current_sl'])} (paper)")
+                    _emit("SL_TRAILED", alert["current_sl"], f"{sym} SL ({sl_mode}) trailed to {_fmt_px(alert['current_sl'])} (paper)")
 
     if new_events:
         alert["updated_at"] = ts
@@ -297,11 +489,49 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     tp2_cnt = sum(1 for a in alerts if a.get("status") == "TP2_HIT")
     sl_cnt = sum(1 for a in alerts if a.get("status") == "SL_HIT")
     be_cnt = sum(1 for a in alerts if a.get("status") == "BE_TRAIL_EXIT")
-    closed_cnt = tp2_cnt + sl_cnt + be_cnt
+    exp_cnt = sum(1 for a in alerts if a.get("status") == "EXPIRED")
+    closed_cnt = tp2_cnt + sl_cnt + be_cnt + exp_cnt
     net_pts = Decimal("0")
+    total_fee_drag_r = 0.0
+    fee_drag_samples = 0
+    by_strategy: Dict[str, Dict[str, Any]] = {}
     for a in alerts:
-        if a.get("points_booked") is not None and a.get("status") in ("TP1_HIT", "TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT"):
+        final = a.get("status") in ("TP1_HIT", "TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED")
+        if a.get("points_booked") is not None and final:
             net_pts += to_decimal(a["points_booked"])
+        risk_a = abs(float(a.get("entry") or 0) - float(a.get("original_sl") or 0))
+        be_off_a = float(a.get("cost_be_offset") or 0.0)
+        if risk_a > 0 and be_off_a > 0:
+            total_fee_drag_r += be_off_a / risk_a
+            fee_drag_samples += 1
+        if a.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT") and a.get("points_booked") is not None:
+            key = str(a.get("strategy_variant") or "MANUAL").upper()
+            bucket = by_strategy.setdefault(key, {"trades": 0, "wins": 0, "losses": 0, "sum_r": 0.0, "gross_win_r": 0.0, "gross_loss_r": 0.0})
+            risk = abs(float(a.get("entry") or 0) - float(a.get("original_sl") or 0))
+            pts = float(a.get("points_booked") or 0)
+            r_mult = (pts / risk) if risk > 0 else 0.0
+            bucket["trades"] += 1
+            bucket["sum_r"] += r_mult
+            if pts > 0:
+                bucket["wins"] += 1
+                bucket["gross_win_r"] += r_mult
+            elif pts < 0:
+                bucket["losses"] += 1
+                bucket["gross_loss_r"] += abs(r_mult)
+
+    scorecard: Dict[str, Dict[str, Any]] = {}
+    for key, b in by_strategy.items():
+        n_tr = b["trades"]
+        pf = (b["gross_win_r"] / b["gross_loss_r"]) if b["gross_loss_r"] > 0 else None
+        scorecard[key] = {
+            "trades": n_tr,
+            "wins": b["wins"],
+            "losses": b["losses"],
+            "win_rate_pct": round((b["wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
+            "avg_r": round(b["sum_r"] / n_tr, 3) if n_tr else 0.0,
+            "profit_factor": round(pf, 2) if pf is not None else None,
+            "sample_ok": n_tr >= 30,
+        }
     return {
         "status": "ok",
         "total": len(alerts),
@@ -313,8 +543,11 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "tp2_hit": tp2_cnt,
             "sl_hit": sl_cnt,
             "be_exit": be_cnt,
+            "expired": exp_cnt,
             "closed": closed_cnt,
             "net_points_booked": float(net_pts.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+            "avg_fee_drag_r": round(total_fee_drag_r / fee_drag_samples, 3) if fee_drag_samples else None,
+            "by_strategy": scorecard,
         },
         "alerts": sliced,
         "paper_only": True,
@@ -333,8 +566,8 @@ def delete_paper_alert(alert_id: str) -> bool:
 
 
 def clear_closed_paper_alerts() -> int:
-    """Remove finalized alerts (TP2_HIT, SL_HIT, BE_TRAIL_EXIT) while keeping active ones."""
-    closed = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT"}
+    """Remove finalized alerts (TP2_HIT, SL_HIT, BE_TRAIL_EXIT, EXPIRED) while keeping active ones."""
+    closed = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"}
     with _LOCK:
         alerts = _load_alerts()
         kept = [a for a in alerts if a.get("status") not in closed]
@@ -352,24 +585,149 @@ def get_paper_alert(alert_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def fetch_latest_crypto_bar(symbol: str) -> Optional[Tuple[float, float, float, float]]:
-    """Fetch latest Binance Spot 5m bar `(high, low, close, atr_approx)` — keyless."""
+def fetch_latest_crypto_bar(symbol: str, timeframe: str = "5m") -> Optional[Tuple[float, float, float, float]]:
+    """Fetch latest COMPLETED Binance Spot bar `(high, low, close, tr_atr)` — keyless."""
     from agents.data_ingestion.binance_http import fetch_binance_spot_json
 
     sym = str(symbol or "").upper().replace("/", "")
     if not sym.endswith("USDT"):
         sym = f"{sym}USDT"
+    tf = str(timeframe or "5m").strip().lower()
+    if tf not in ("1m", "5m", "15m", "30m", "1h", "4h", "1d"):
+        tf = "5m"
     try:
-        raw = fetch_binance_spot_json(f"/api/v3/klines?symbol={sym}&interval=5m&limit=16", timeout=5.0, log=logger, context_label="lifecycle")
-        if not isinstance(raw, list) or len(raw) < 2:
+        raw = fetch_binance_spot_json(f"/api/v3/klines?symbol={sym}&interval={tf}&limit=17", timeout=5.0, log=logger, context_label="lifecycle")
+        if not isinstance(raw, list) or len(raw) < 3:
             return None
-        ranges = [float(r[2]) - float(r[3]) for r in raw[:-1] if len(r) >= 5]
-        atr = (sum(ranges) / len(ranges)) if ranges else 0.0
-        last = raw[-1]
+        closed = raw[:-1]  # drop still-forming live candle
+        trs = []
+        for i in range(1, len(closed)):
+            if len(closed[i]) < 5 or len(closed[i - 1]) < 5:
+                continue
+            hi, lo, prev_c = float(closed[i][2]), float(closed[i][3]), float(closed[i - 1][4])
+            trs.append(max(hi - lo, abs(hi - prev_c), abs(lo - prev_c)))
+        atr = (sum(trs) / len(trs)) if trs else 0.0
+        last = closed[-1]
         return float(last[2]), float(last[3]), float(last[4]), float(atr)
     except Exception as exc:
         logger.debug("[SignalLifecycle] Binance bar fetch failed for %s: %s", sym, exc)
         return None
+
+
+def fetch_latest_market_bar(
+    symbol: str,
+    timeframe: str = "1h",
+    market: str = "CRYPTO",
+) -> Optional[Tuple[float, float, float, float]]:
+    """Fetch latest COMPLETED OHLC+ATR bar for any of the 6 market terminals (keyless, zero mock)."""
+    bucket = normalize_market_bucket(market, symbol=symbol)
+    if bucket == "CRYPTO":
+        return fetch_latest_crypto_bar(symbol, timeframe)
+
+    import httpx
+
+    tf = str(timeframe or "1h").strip().lower()
+    yf_tf = _YAHOO_TF_MAP.get(tf, "60m")
+    yf_rng = _YAHOO_RANGE_MAP.get(tf, "3mo")
+    ticker = _to_yahoo_ticker(symbol, bucket)
+    if not ticker:
+        return None
+    dur_sec = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600, "1d": 86400}.get(yf_tf, 3600)
+    now_utc = datetime.now(timezone.utc)
+    headers = {"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.1"}
+    for base in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+        try:
+            r = httpx.get(
+                f"{base}/v8/finance/chart/{ticker}",
+                params={"range": yf_rng, "interval": yf_tf},
+                headers=headers,
+                timeout=8.0,
+            )
+            if r.status_code != 200:
+                continue
+            res = (r.json().get("chart") or {}).get("result") or []
+            if not res:
+                continue
+            ts_raw = res[0].get("timestamp") or []
+            q = ((res[0].get("indicators") or {}).get("quote") or [{}])[0]
+            rows = []
+            for ti, hi, li, ci in zip(ts_raw, q.get("high", []), q.get("low", []), q.get("close", [])):
+                if None in (ti, hi, li, ci):
+                    continue
+                bar_dt = datetime.fromtimestamp(int(ti), tz=timezone.utc)
+                if (bar_dt.timestamp() + dur_sec) > now_utc.timestamp():
+                    continue
+                rows.append((float(hi), float(li), float(ci)))
+            if len(rows) < 3:
+                continue
+            tail = rows[-16:]
+            trs = [max(tail[i][0] - tail[i][1], abs(tail[i][0] - tail[i - 1][2]), abs(tail[i][1] - tail[i - 1][2])) for i in range(1, len(tail))]
+            atr = (sum(trs) / len(trs)) if trs else 0.0
+            last_h, last_l, last_c = tail[-1]
+            return last_h, last_l, last_c, float(atr)
+        except Exception as exc:
+            logger.debug("[SignalLifecycle] Yahoo bar fetch failed for %s (%s): %s", ticker, bucket, exc)
+            continue
+    return None
+
+
+def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
+    """Persist closed paper alert outcome to TradeOutcomeLogger, bucketed by market terminal."""
+    if not alert.get("auto_log_feedback", True):
+        return
+    if alert.get("feedback_logged_id") is not None:
+        return
+    status = str(alert.get("status") or "")
+    if status not in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+        return
+    pts = alert.get("points_booked")
+    entry = float(alert.get("entry") or 0.0)
+    if pts is None or entry <= 0.0:
+        return
+    sym = str(alert.get("symbol") or "").upper()
+    if sym.startswith(("TEST", "MOCK", "DEMO", "SIM_")):
+        alert["feedback_status"] = "SKIPPED_TEST"
+        return
+
+    direction = str(alert.get("direction") or "LONG").upper()
+    exit_px = (entry + float(pts)) if direction == "LONG" else max(0.000001, entry - float(pts))
+    pnl_pct = round((float(pts) / entry) * 100.0, 4)
+    bucket = normalize_market_bucket(alert.get("market"), symbol=sym, strategy_variant=str(alert.get("strategy_variant") or ""))
+    qs = alert.get("quality_score")
+    conf_val = float(qs) if qs is not None else 0.0
+    regime = str(alert.get("regime_at_entry") or "UNKNOWN").upper()
+    try:
+        from agents.analytics.feedback_loop import TradeOutcomeLogger
+
+        logger_fb = TradeOutcomeLogger()
+        out_id = logger_fb.log_closed_trade(
+            trade_id=f"pa-{alert['id']}",
+            symbol=sym,
+            direction=direction,
+            signal_type=str(alert.get("strategy_variant") or "COMBINED"),
+            regime=regime,
+            entry_price=entry,
+            exit_price=exit_px,
+            pnl_pct=pnl_pct,
+            exit_reason=status,
+            confidence=conf_val,
+            asset_class=bucket,
+            entry_time=alert.get("created_at"),
+            exit_time=alert.get("updated_at") or _now_iso(),
+            stop_loss=float(alert.get("original_sl") or 0.0) or None,
+            target=float(alert.get("tp1") or 0.0) or None,
+            environment="PAPER_FORWARD",
+        )
+        alert["feedback_logged_id"] = out_id
+        if out_id is None:
+            alert["feedback_status"] = "SKIPPED_OR_DUP"
+        elif regime in ("UNKNOWN", "", None) or conf_val <= 0.0:
+            alert["feedback_status"] = "LOGGED_LEGACY_INCOMPLETE"
+        else:
+            alert["feedback_status"] = "LOGGED_PAPER_FORWARD"
+    except Exception as exc:
+        logger.debug("[SignalLifecycle] Feedback log skipped for %s: %s", alert.get("id"), exc)
+        alert["feedback_status"] = "ERROR"
 
 
 def check_paper_alert(
@@ -377,7 +735,7 @@ def check_paper_alert(
     *,
     bar_override: Optional[Tuple[float, float, float, float]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Fetch latest candle (or use override) and persist any lifecycle transitions."""
+    """Fetch latest completed candle for any of the 6 markets and persist lifecycle + feedback outcome."""
     with _LOCK:
         alerts = _load_alerts()
         target_idx = next((i for i, a in enumerate(alerts) if a.get("id") == alert_id), None)
@@ -385,14 +743,26 @@ def check_paper_alert(
             return None, []
         alert = dict(alerts[target_idx])
         alert["events"] = list(alert.get("events") or [])
+    if alert.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+        return alert, []
 
-    bar = bar_override if bar_override is not None else fetch_latest_crypto_bar(alert.get("symbol", ""))
+    bar = (
+        bar_override
+        if bar_override is not None
+        else fetch_latest_market_bar(
+            alert.get("symbol", ""),
+            alert.get("timeframe", "5m"),
+            alert.get("market", "CRYPTO"),
+        )
+    )
     if bar is None:
         return alert, []
 
     h, l, c, atr = bar
     updated, new_events = evaluate_alert_candle(alert, high=h, low=l, close=c, atr=atr)
     if new_events:
+        if updated.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+            _maybe_log_closed_alert_to_feedback(updated)
         with _LOCK:
             alerts = _load_alerts()
             for i, a in enumerate(alerts):
@@ -401,3 +771,32 @@ def check_paper_alert(
                     break
             _save_alerts(alerts)
     return updated, new_events
+
+
+def check_all_open_paper_alerts(limit: int = 25) -> Dict[str, Any]:
+    """Evaluate all open paper alerts across all 6 market terminals against latest completed bars."""
+    with _LOCK:
+        open_ids = [
+            str(a["id"])
+            for a in _load_alerts()
+            if a.get("id") and a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
+        ][: max(1, min(50, int(limit or 25)))]
+    checked = 0
+    transitioned = 0
+    feedback_logged = 0
+    for aid in open_ids:
+        updated, evs = check_paper_alert(aid)
+        if updated is not None:
+            checked += 1
+            if evs:
+                transitioned += 1
+            if updated.get("feedback_status") in ("LOGGED_PAPER_FORWARD", "LOGGED_LEGACY_INCOMPLETE"):
+                feedback_logged += 1
+    return {
+        "status": "ok",
+        "open_count": len(open_ids),
+        "checked": checked,
+        "transitioned": transitioned,
+        "feedback_logged": feedback_logged,
+        "paper_only": True,
+    }

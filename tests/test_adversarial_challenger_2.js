@@ -395,11 +395,13 @@ async function testFrontendDegradation() {
   assert(elements.forexCurrencyMatrix.innerHTML.includes('0.00%'), 'Matrix must render neutral 0.00%');
   assert.strictEqual(elements.forexRiskSentimentBadge.textContent, 'STANDBY', 'Badge must show STANDBY');
 
-  // 3. INR strip must NOT be stuck on loading
+  // 3. INR strip must NOT be stuck on loading AND must never fabricate hardcoded benchmark rates
   assert(!elements.forexInrRow.innerHTML.includes('Loading…'), 'INR row must not show Loading…');
-  assert(elements.forexInrRow.innerHTML.includes('USD/INR'), 'INR row must display USD/INR benchmark');
-  assert(elements.forexInrRow.innerHTML.includes('86.85'), 'INR row must display 86.85 benchmark');
-  assert(elements.forexInrRow.innerHTML.includes('NSE CURRENCY STANDBY'), 'INR row must display NSE CURRENCY STANDBY pill');
+  assert(!elements.forexInrRow.innerHTML.includes('86.85'), 'INR row must NOT fabricate hardcoded 86.85 benchmark');
+  assert(
+    elements.forexInrRow.innerHTML.includes('Live INR rates unavailable') || elements.forexInrRow.innerHTML.includes('NSE CURRENCY STANDBY'),
+    'INR row must show honest unavailable or standby state'
+  );
 
   // 4. Signal grid and banners
   assert(elements.forexSignalGrid.innerHTML.includes('STANDBY: NSE FOCUS'), 'Grid must display STANDBY: NSE FOCUS');
@@ -537,8 +539,9 @@ async function testFrontendDegradation() {
   // 2. Currency matrix renders neutral 0.00%
   assert(el5.forexCurrencyMatrix.innerHTML.includes('0.00%'), 'Matrix must render neutral 0.00%');
 
-  // 3. INR strip renders benchmarks
-  assert(el5.forexInrRow.innerHTML.includes('86.85'), 'INR row must render benchmarks');
+  // 3. INR strip must show honest unavailable state (no fabricated benchmark rates)
+  assert(!el5.forexInrRow.innerHTML.includes('86.85'), 'INR row must NOT fabricate hardcoded 86.85 benchmark');
+  assert(el5.forexInrRow.innerHTML.includes('Live INR rates unavailable'), 'INR row must show honest unavailable state');
 
   // 4. Signal grid shows clean service offline badge without raw stack traces
   assert(el5.forexSignalGrid.innerHTML.includes('SERVICE TEMPORARILY OFFLINE'), 'Must show clean badge');

@@ -263,7 +263,21 @@ def evaluate_crypto_mtf_symbol(
 
     ltp = round(float(cleaned_15m["close"].iloc[-1]), 6)
     vol_confirmed, vol_ratio = compute_ltf_volume_confirmation(cleaned_15m)
-    ob = analyze_orderblock_setup(sym, cleaned_15m, preferred_direction=pref_dir, drop_incomplete=False)
+    news_ctx: Optional[Dict[str, Any]] = None
+    if spot_fetcher is None:
+        try:
+            from agents.market_intelligence.news_engine import get_market_news_intelligence
+            news_ctx = get_market_news_intelligence(market="CRYPTO", symbol=sym)
+        except Exception as exc:
+            logger.debug("[CryptoMTF] News context skipped for %s: %s", sym, exc)
+    ob = analyze_orderblock_setup(
+        sym,
+        cleaned_15m,
+        preferred_direction=pref_dir,
+        drop_incomplete=False,
+        timeframe="15m",
+        news_context=news_ctx,
+    )
     active = ob.get("active_setup")
     open_fvgs = [f for f in (ob.get("fvg_zones") or []) if not f.get("filled")]
 
@@ -333,6 +347,17 @@ def evaluate_crypto_mtf_symbol(
     has_sweep = bool(ob.get("liquidity_levels"))
 
     rs_in = dict(risk_state or {})
+    est_fees_inr = 0.0
+    est_slippage_inr = 0.0
+    if fx_usd_inr and isinstance(all_in_cost, dict):
+        try:
+            fee_usd = float(all_in_cost.get("trading_fee") or 0.0) + float(all_in_cost.get("funding_cost") or 0.0)
+            slip_usd = float(all_in_cost.get("rollover_cost") or 0.0)
+            est_fees_inr = round(max(0.0, fee_usd * fx_usd_inr), 2)
+            est_slippage_inr = round(max(0.0, slip_usd * fx_usd_inr), 2)
+        except (TypeError, ValueError):
+            est_fees_inr = 0.0
+            est_slippage_inr = 0.0
     checklist = evaluate_pretrade_checklist({
         "symbol": sym,
         "market": "CRYPTO",
@@ -349,13 +374,12 @@ def evaluate_crypto_mtf_symbol(
         "stop_loss": sl_inr if sl_inr is not None else sl_px,
         "target_price": tp_inr if tp_inr is not None else tp_px,
         "capital_inr": cap_inr if fx_usd_inr else 0.0,
-        # USD-denominated crypto fee preview is reported separately under all_in_unit_cost_usd
-        # rather than mislabeling USD units as INR inside Step 5.
-        "estimated_fees_inr": 0.0,
-        "estimated_slippage_inr": 0.0,
+        "estimated_fees_inr": est_fees_inr,
+        "estimated_slippage_inr": est_slippage_inr,
         "quote_fresh": not bool(dq_env.block_trading),
         "funding_signal": deriv.get("funding_signal"),
         "oi_mode": deriv.get("oi_mode"),
+        "event_risk": ((news_ctx or {}).get("event_risk") or {}).get("action", "UNAVAILABLE"),
         "setup_tag": f"CRYPTO_MTF_{ltf_struct}" if active else "",
         "habit_tag": "DISCIPLINED",
         **rs_in,
@@ -383,9 +407,17 @@ def evaluate_crypto_mtf_symbol(
     c_rs["simulated_entry_fill"] = sim_fill
     c_rs["all_in_unit_cost_usd"] = all_in_cost
 
-    # Tighten MTF decision: never approve low-volume sideways chop as APPROVED_PAPER
+    # Tighten MTF decision: never approve low-volume sideways chop or disabled 15m signals
     final_decision = checklist["decision"]
-    if final_decision == "APPROVED_PAPER" and htf["htf_trend"] == "SIDEWAYS" and not vol_confirmed:
+    from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+    if bool(_get_rule_switches().get("disable_15m_signals", True)):
+        final_decision = "NO_TRADE"
+        checklist["decision"] = "NO_TRADE"
+        checklist.setdefault("blocking_reasons", []).append(
+            "TIMEFRAME_15M_DISABLED: 15m signals are turned off (rule_switches.disable_15m_signals=true)."
+        )
+        checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
+    elif final_decision == "APPROVED_PAPER" and htf["htf_trend"] == "SIDEWAYS" and not vol_confirmed:
         final_decision = "NO_TRADE"
         checklist["decision"] = "NO_TRADE"
         checklist.setdefault("blocking_reasons", []).append(

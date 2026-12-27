@@ -1,0 +1,17 @@
+{
+  "_comment": "Copy to config/economic_events.json and populate ONLY verified official scheduled dates (UTC ISO-8601). Leave empty rather than inventing dates.",
+  "events": [
+    {
+      "event_id": "EXAMPLE_FOMC_DO_NOT_USE",
+      "title": "FOMC Rate Decision (example schema)",
+      "impact": "CRITICAL",
+      "timestamp_utc": "2027-01-27T19:00:00+00:00",
+      "currencies": ["USD"],
+      "markets": ["FOREX", "CRYPTO", "COMMODITY", "INDEX_FUTURES"],
+      "source": "Federal Reserve",
+      "source_url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "pre_window_min": 60,
+      "post_window_min": 45
+    }
+  ]
+}

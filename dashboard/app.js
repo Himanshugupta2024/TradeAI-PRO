@@ -2605,8 +2605,9 @@ function switchTab(tab) {
         if (tab === 'learning') loadLearningStats();
         if (tab === 'breakouts') loadBreakouts();
         if (tab === 'nseprediction') loadNsePredictionTab();
-        if (tab === 'forex') { loadForexData(); if (typeof window.loadFxMacroTerminal === 'function') window.loadFxMacroTerminal(); }
+        if (tab === 'forex') { loadForexData(); if (typeof window.loadFxLiveQuotes === 'function') window.loadFxLiveQuotes(false); if (typeof window.loadFxChart === 'function') window.loadFxChart(); if (typeof window.loadFxMacroTerminal === 'function') window.loadFxMacroTerminal(); }
         if (tab === 'commodity' && typeof window.loadCommodityTerminal === 'function') window.loadCommodityTerminal();
+        if (tab === 'backtest' && typeof window.loadBacktestLab === 'function') window.loadBacktestLab();
         if (tab === 'edge-top-setups') loadEdgeTopSetups();
         if (tab === 'edge-macro-heatmap') loadEdgeMacroHeatmap();
         if (tab === 'edge-risk-gauge') loadEdgeRiskGauge();
@@ -16415,8 +16416,7 @@ function updateDynamicMarketStatus() {
 
 
     const el = document.getElementById('marketStatus');
-
-
+    const shoonyaBtn = document.getElementById('btnShoonyaFeed');
 
     if (!el) return;
 
@@ -16451,6 +16451,8 @@ function updateDynamicMarketStatus() {
     );
 
     if (isOpen) {
+        el.style.display = '';
+        if (shoonyaBtn) shoonyaBtn.style.display = '';
         if (isMuhuratOpen) {
             el.innerHTML = '<span class="status-dot live" style="background:#10b981;box-shadow:0 0 8px #10b981;"></span><span style="color:#10b981;font-weight:700;letter-spacing:0.04em;">NSE OPEN · MUHURAT TRADING</span>';
             el.title = 'Diwali Muhurat Trading Session Active (14:20 - 15:30 IST) · Samvat 2083';
@@ -16467,11 +16469,15 @@ function updateDynamicMarketStatus() {
             el.title = 'Indian Market Open (09:15 - 15:30 IST) | Reconnecting to live feed';
         }
     } else if (isPreMarket) {
+        el.style.display = '';
+        if (shoonyaBtn) shoonyaBtn.style.display = '';
         el.innerHTML = '<span class="status-dot" style="background:#eab308;"></span><span style="color:#eab308;font-weight:700;letter-spacing:0.04em;">NSE PRE-OPEN</span>';
         el.title = isMuhuratPre ? 'Diwali Muhurat Pre-open Session (14:05 - 14:20 IST)' : 'Pre-market session active (09:00 - 09:15 IST)';
     } else {
         el.innerHTML = '<span class="status-dot" style="background:#ef4444;"></span><span style="color:#94a3b8;font-weight:600;letter-spacing:0.04em;">NSE CLOSED</span>';
         el.title = `Market closed. Next session: ${typeof _nextNseOpenLabel === 'function' ? _nextNseOpenLabel() : '09:15 AM IST'}`;
+        el.style.display = 'none';
+        if (shoonyaBtn) shoonyaBtn.style.display = 'none';
     }
 
     // Update Edge Radar market state badge (F13)

@@ -798,7 +798,8 @@ async function coalescePublicOriginFetch(coalesceKey, targetUrl, originHeaders, 
   }
 
   const snapshot = await shared;
-  const response = new Response(snapshot.bodyBuffer.slice(0), {
+  const nullBodyStatus = snapshot.status === 204 || snapshot.status === 205 || snapshot.status === 304;
+  const response = new Response(nullBodyStatus ? null : snapshot.bodyBuffer.slice(0), {
     status: snapshot.status,
     statusText: snapshot.statusText,
     headers: new Headers(snapshot.headersEntries),
@@ -1152,7 +1153,10 @@ export default {
         clientHeaders.set("Pragma", "no-cache");
       }
 
-      return new Response(originResponse.body, {
+      const passBody = (originResponse.status === 204 || originResponse.status === 205 || originResponse.status === 304)
+        ? null
+        : originResponse.body;
+      return new Response(passBody, {
         status: originResponse.status,
         statusText: originResponse.statusText,
         headers: clientHeaders,

@@ -1343,17 +1343,29 @@ def generate_signals(
             )
             q_delta_series = q_delta_series + ev_q_delta.astype(int)
 
+    from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+    _qs_disabled = bool(_get_rule_switches().get("disable_quality_score_gating", True))
+    result["quality_score_status"] = "not validated" if _qs_disabled else "validated"
+
     effective_quality_threshold = (float(quality_threshold) + q_delta_series).clip(lower=40, upper=90)
-    quality_ok = result["quality_score"] >= effective_quality_threshold
+    quality_ok = (
+        pd.Series(True, index=result.index)
+        if _qs_disabled
+        else (result["quality_score"] >= effective_quality_threshold)
+    )
     gate_passed = result["quality_hard_gate"].fillna("") == ""
 
-    # High-QS SKIP tightening: strong setups should still show unless conflict is blocked.
+    # High-QS override disabled when quality_score is not validated
     high_qs_force = (
-        ((result["quality_score"] >= 85) & (result["conflict_severity"] != "block"))
-        | (
-            (result["quality_score"] >= 75)
-            & (result["confidence"] >= 80)
-            & (result["conflict_severity"] != "block")
+        pd.Series(False, index=result.index)
+        if _qs_disabled
+        else (
+            ((result["quality_score"] >= 85) & (result["conflict_severity"] != "block"))
+            | (
+                (result["quality_score"] >= 75)
+                & (result["confidence"] >= 80)
+                & (result["conflict_severity"] != "block")
+            )
         )
     )
     result["force_show"] = high_qs_force

@@ -448,7 +448,14 @@ async def get_dashboard_overview():
 
             top_signals.append(sig)
 
-    top_signals.sort(key=lambda s: s.get("quality_score", 0), reverse=True)
+    from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+    _qs_disabled = bool(_get_rule_switches().get("disable_quality_score_gating", True))
+    if not _qs_disabled:
+        top_signals.sort(key=lambda s: s.get("quality_score", 0), reverse=True)
+    else:
+        for _ts in top_signals:
+            _ts["quality_score_status"] = "not validated"
+        top_signals.sort(key=lambda s: str(s.get("symbol") or ""))
 
     # The signal cache only holds intraday LONG/SHORT entries and can legitimately
     # be empty (after hours, or while crypto is disabled under NSE Focus Mode).
@@ -3408,13 +3415,17 @@ async def _compute_nse_prediction_locked(fp: tuple) -> dict:
 
                 sell_rows.append(row)
 
-        buy_rows.sort(key=lambda r: (r["confidence"], r["quality_score"]), reverse=True)
-
-        sell_rows.sort(
-
-            key=lambda r: (r["confidence"], r["quality_score"]), reverse=True
-
-        )
+        from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+        if bool(_get_rule_switches().get("disable_quality_score_gating", True)):
+            for _r in buy_rows + sell_rows:
+                _r["quality_score_status"] = "not validated"
+            buy_rows.sort(key=lambda r: str(r.get("symbol") or ""))
+            sell_rows.sort(key=lambda r: str(r.get("symbol") or ""))
+        else:
+            buy_rows.sort(key=lambda r: (r["confidence"], r["quality_score"]), reverse=True)
+            sell_rows.sort(
+                key=lambda r: (r["confidence"], r["quality_score"]), reverse=True
+            )
 
         buy_count = len(buy_rows)
 

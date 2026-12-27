@@ -299,6 +299,7 @@
   background: var(--accent-brand) !important;
   border-color: var(--accent-brand) !important;
   font-weight: 600 !important;
+  user-select: none;
 }
 [data-theme="dark"] .sidebar-item.active {
   color: #FFFFFF !important;

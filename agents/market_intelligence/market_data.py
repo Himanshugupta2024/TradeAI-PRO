@@ -405,8 +405,6 @@ def _fetch_fii_dii_flow_uncached() -> dict:
 
     try:
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
 
         req = urllib.request.Request(
             "https://www.nseindia.com/api/fiidiiTradeReact",

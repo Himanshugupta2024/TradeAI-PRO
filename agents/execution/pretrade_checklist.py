@@ -160,6 +160,16 @@ def evaluate_pretrade_checklist(payload: Dict[str, Any]) -> Dict[str, Any]:
                 raw_qty = (max_risk_inr / risk_per_unit).to_integral_value(rounding=ROUND_DOWN)
                 qty = int(raw_qty)
 
+        net_rr_ratio: Optional[Decimal] = None
+        if est_total_cost > Decimal("0") and capital_inr > Decimal("0") and qty > 0:
+            qty_dec = to_decimal(qty)
+            gross_risk_inr = risk_per_unit * qty_dec
+            gross_reward_inr = reward_per_unit * qty_dec
+            net_risk = gross_risk_inr + est_total_cost
+            net_reward = max(Decimal("0"), gross_reward_inr - est_total_cost)
+            if net_risk > Decimal("0"):
+                net_rr_ratio = (net_reward / net_risk).quantize(Decimal("0.01"))
+
         if rr_ratio < min_rr_req:
             _record(
                 5,
@@ -168,7 +178,15 @@ def evaluate_pretrade_checklist(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "FAIL",
                 f"R:R {rr_ratio}x is below minimum {min_rr_req}x for {strategy_mode}.",
             )
-        elif capital_inr > Decimal("0") and qty <= 0:
+        elif capital_inr <= Decimal("0"):
+            _record(
+                5,
+                "risk_and_costs",
+                "Risk, R:R & Costs",
+                "FAIL",
+                "Capital ₹ must be > 0 to size paper position safely (fail-closed NO_TRADE).",
+            )
+        elif qty <= 0:
             min_label = "0.000001 unit" if market == "CRYPTO" else "1 unit"
             _record(
                 5,
@@ -177,8 +195,17 @@ def evaluate_pretrade_checklist(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "FAIL",
                 f"Capital ₹{capital_inr} with {max_risk_pct}% risk cap (₹{max_risk_inr}) cannot size {min_label} safely.",
             )
+        elif net_rr_ratio is not None and net_rr_ratio < min_rr_req:
+            _record(
+                5,
+                "risk_and_costs",
+                "Risk, R:R & Costs",
+                "FAIL",
+                f"Net R:R {net_rr_ratio}x after est. costs ₹{est_total_cost} is below minimum {min_rr_req}x (gross {rr_ratio}x).",
+            )
         else:
-            cost_note = f"est. costs ₹{est_total_cost}" if est_total_cost > 0 else "costs not entered (GROSS_ONLY estimate)"
+            net_note = f", net R:R {net_rr_ratio}x" if net_rr_ratio is not None else ""
+            cost_note = f"est. costs ₹{est_total_cost}{net_note}" if est_total_cost > 0 else "costs not entered (GROSS_ONLY estimate)"
             status = "PASS" if est_total_cost > 0 else "WARN"
             _record(
                 5,

@@ -569,8 +569,10 @@ class AutonomousExecutionDaemon:
                 if (norm_dir == "LONG" and scaled_tp > entry) or (norm_dir == "SHORT" and scaled_tp < entry):
                     tp = scaled_tp
 
-            # Threshold validation
-            if qs_score < eff_min_qs:
+            # Threshold validation (skip quality_score gate when unvalidated per rule_switches)
+            from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+            _qs_disabled = bool(_get_rule_switches().get("disable_quality_score_gating", True))
+            if (not _qs_disabled) and qs_score < eff_min_qs:
                 self._record_gate_block(symbol, norm_dir, entry, sl, tp, "GATE_LOW_QS_SCORE", cand_regime)
                 continue
             if ai_conf < eff_min_conf:
@@ -617,8 +619,12 @@ class AutonomousExecutionDaemon:
 
         # Rank candidates by QS Score descending, then AI confidence per asset-class slot bucket
         from agents.execution.currency import resolve_instrument_identity
-
-        candidates.sort(key=lambda c: (c["qs_score"], c["ai_confidence"]), reverse=True)
+        from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+        if bool(_get_rule_switches().get("disable_quality_score_gating", True)):
+            # Do not rank trades by unvalidated quality_score; sort deterministically by symbol
+            candidates.sort(key=lambda c: str(c.get("symbol") or ""))
+        else:
+            candidates.sort(key=lambda c: (c["qs_score"], c["ai_confidence"]), reverse=True)
         selected = []
         eq_used = 0
         global_used = 0

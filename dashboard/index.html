@@ -3768,7 +3768,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M16 8l-4 4-4-4"></path><path d="M12 12v6"></path></svg>
                 </span>
                 <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">F&amp;O Desk</span>
-                <span class="status-pill status-pill-active" style="font-size:9px;margin-left:auto;padding:2px 5px;flex-shrink:0;background:rgba(99,102,241,0.15);color:#818cf8;border:1px solid rgba(99,102,241,0.3);">OI</span>
+                <span class="sidebar-badge">OI</span>
             </button>
             <a class="sidebar-item" href="/crypto" id="tabCryptoMain" title="Crypto">
                 <span class="sidebar-icon">
@@ -3895,6 +3895,13 @@
                     <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
                 </span>
                 <span class="sidebar-label">Journal</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="backtest" id="tabBacktest" title="Backtest Lab">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                </span>
+                <span class="sidebar-label">Backtest Lab</span>
+                <span class="sidebar-badge">WF</span>
             </button>
             <a class="sidebar-item" href="/static/track-record.html" id="tabTrackRecord" title="Track Record">
                 <span class="sidebar-icon">
@@ -6355,6 +6362,69 @@
                         <span class="status-dot live"></span> LIQUIDITY: EVALUATING...
                     </div>
                     <button class="toggle-btn" onclick="loadForexData(false)" style="font-size:0.74rem;padding:0.3rem 0.85rem;">↺ Refresh Scanner</button>
+                    <a href="/crypto" class="toggle-btn" style="font-size:0.74rem;padding:0.3rem 0.75rem;text-decoration:none;display:inline-flex;align-items:center;gap:4px;" title="Open live <1s Binance WebSocket crypto & PAXG gold proxy terminal">⚡ Crypto &lt;1s ↗</a>
+                </div>
+            </div>
+
+            <!-- Global Live FX & Spot Metals Strip (Twelve Data paced + Yahoo fallback) -->
+            <div class="ob-card" id="fxLiveQuotesCard" style="margin-bottom:1.25rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.65rem;">
+                    <div>
+                        <strong style="font-size:0.84rem;">Global Live FX &amp; Spot Metals</strong>
+                        <span style="display:block;font-size:0.7rem;color:var(--text-2);">Major FX pairs + XAU/USD &amp; XAG/USD · Strictly paper-only · Paced free-tier cache (paused when tab hidden)</span>
+                    </div>
+                    <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+                        <span id="fxLiveCreditsBadge" class="ob-badge muted" title="Twelve Data daily credit budget (80 credits reserved)">QUOTA: —</span>
+                        <span id="fxLiveSourceBadge" class="ob-badge muted">SYNCING</span>
+                        <button type="button" class="toggle-btn" onclick="window.loadFxLiveQuotes && window.loadFxLiveQuotes(true)" style="font-size:0.72rem;padding:0.25rem 0.65rem;">↺ Live Quote</button>
+                    </div>
+                </div>
+                <div id="fxLiveQuotesBody"><div class="ob-empty">Loading global FX majors &amp; spot metals…</div></div>
+            </div>
+
+            <!-- Interactive Forex & Spot Metals Candlestick Chart -->
+            <div class="ob-card" id="fxChartCard" style="margin-bottom:1.25rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.65rem;">
+                    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                        <strong style="font-size:0.86rem;" id="fxChartTitle">EUR/USD Chart</strong>
+                        <select id="fxChartSymbolSelect" class="toggle-btn" style="font-size:0.74rem;padding:0.25rem 0.55rem;" aria-label="Select Forex or metal pair">
+                            <option value="EUR/USD">EUR/USD</option>
+                            <option value="GBP/USD">GBP/USD</option>
+                            <option value="USD/JPY">USD/JPY</option>
+                            <option value="AUD/USD">AUD/USD</option>
+                            <option value="USD/CAD">USD/CAD</option>
+                            <option value="XAU/USD">XAU/USD (Gold)</option>
+                            <option value="XAG/USD">XAG/USD (Silver)</option>
+                            <option value="USD/INR">USD/INR</option>
+                            <option value="EUR/INR">EUR/INR</option>
+                            <option value="GBP/INR">GBP/INR</option>
+                            <option value="JPY/INR">JPY/INR</option>
+                        </select>
+                        <div style="display:flex;gap:0.25rem;" id="fxChartTfBtns" role="group" aria-label="Forex chart timeframe">
+                            <button type="button" class="toggle-btn" data-fx-tf="15m" style="font-size:0.7rem;padding:0.2rem 0.5rem;">15m</button>
+                            <button type="button" class="toggle-btn active" data-fx-tf="1h" style="font-size:0.7rem;padding:0.2rem 0.5rem;">1H</button>
+                            <button type="button" class="toggle-btn" data-fx-tf="4h" style="font-size:0.7rem;padding:0.2rem 0.5rem;">4H</button>
+                            <button type="button" class="toggle-btn" data-fx-tf="1day" style="font-size:0.7rem;padding:0.2rem 0.5rem;">1D</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:0.25rem;align-items:center;flex-wrap:wrap;" id="fxChartOvBtns">
+                        <button type="button" class="toggle-btn active" data-fx-ov="ema" style="font-size:0.65rem;padding:0.18rem 0.4rem;">EMA</button>
+                        <button type="button" class="toggle-btn active" data-fx-ov="ob" style="font-size:0.65rem;padding:0.18rem 0.4rem;">OB</button>
+                        <button type="button" class="toggle-btn active" data-fx-ov="sr" style="font-size:0.65rem;padding:0.18rem 0.4rem;">S/R</button>
+                        <button type="button" class="toggle-btn active" data-fx-ov="rr" style="font-size:0.65rem;padding:0.18rem 0.4rem;">R:R</button>
+                        <button type="button" class="toggle-btn" data-fx-ov="bb" style="font-size:0.65rem;padding:0.18rem 0.4rem;">BB</button>
+                        <button type="button" class="toggle-btn" data-fx-ov="rsi" style="font-size:0.65rem;padding:0.18rem 0.4rem;">RSI</button>
+                        <span id="fxChartSourceBadge" class="ob-badge muted">SYNCING</span>
+                        <button type="button" class="toggle-btn" id="fxChartResetBtn" style="font-size:0.7rem;padding:0.2rem 0.5rem;" title="Reset zoom &amp; pan">↻ Reset</button>
+                    </div>
+                </div>
+                <div id="fxChartWrap" style="position:relative;width:100%;height:340px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
+                    <canvas id="fxChartCanvas" style="width:100%;height:100%;display:block;cursor:grab;" role="img" aria-label="Forex candlestick chart"></canvas>
+                    <div id="fxChartHud" style="display:none;position:absolute;left:10px;top:8px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:0.68rem;padding:4px 8px;border-radius:4px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid var(--border-subtle);"></div>
+                </div>
+                <div id="fxChartMeta" style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;font-size:0.68rem;color:var(--text-2);margin-top:0.45rem;" class="ob-num">
+                    <span>Click any quote tile above to switch pair · Drag pan · Scroll zoom · Double-click reset</span>
+                    <span>Paper-only OHLCV (Yahoo Chart v8 fallback)</span>
                 </div>
             </div>
 
@@ -7895,6 +7965,47 @@
                     <div class="ob-card"><div class="ob-empty">Loading macro spreads…</div></div>
                 </div>
 
+                <!-- Interactive Commodity Candlestick Chart -->
+                <div class="ob-card" id="commChartCard" style="margin-bottom:.85rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.6rem;">
+                        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+                            <strong style="font-size:.86rem;" id="commChartTitle">GOLD Chart</strong>
+                            <select id="commChartSymbolSelect" class="toggle-btn" style="font-size:.74rem;padding:.25rem .55rem;" aria-label="Select commodity">
+                                <option value="GOLD">GOLD (GC=F)</option>
+                                <option value="SILVER">SILVER (SI=F)</option>
+                                <option value="CRUDEOIL">CRUDEOIL (CL=F)</option>
+                                <option value="BRENT">BRENT (BZ=F)</option>
+                                <option value="NATURALGAS">NATURALGAS (NG=F)</option>
+                                <option value="COPPER">COPPER (HG=F)</option>
+                            </select>
+                            <div style="display:flex;gap:.25rem;" id="commChartTfBtns" role="group" aria-label="Commodity chart timeframe">
+                                <button type="button" class="toggle-btn" data-comm-tf="15m" style="font-size:.7rem;padding:.2rem .5rem;">15m</button>
+                                <button type="button" class="toggle-btn active" data-comm-tf="1h" style="font-size:.7rem;padding:.2rem .5rem;">1H</button>
+                                <button type="button" class="toggle-btn" data-comm-tf="4h" style="font-size:.7rem;padding:.2rem .5rem;">4H</button>
+                                <button type="button" class="toggle-btn" data-comm-tf="1d" style="font-size:.7rem;padding:.2rem .5rem;">1D</button>
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:.25rem;align-items:center;flex-wrap:wrap;" id="commChartOvBtns">
+                            <button type="button" class="toggle-btn active" data-comm-ov="ema" style="font-size:.65rem;padding:.18rem .4rem;">EMA</button>
+                            <button type="button" class="toggle-btn active" data-comm-ov="ob" style="font-size:.65rem;padding:.18rem .4rem;">OB</button>
+                            <button type="button" class="toggle-btn active" data-comm-ov="sr" style="font-size:.65rem;padding:.18rem .4rem;">S/R</button>
+                            <button type="button" class="toggle-btn active" data-comm-ov="rr" style="font-size:.65rem;padding:.18rem .4rem;">R:R</button>
+                            <button type="button" class="toggle-btn" data-comm-ov="bb" style="font-size:.65rem;padding:.18rem .4rem;">BB</button>
+                            <button type="button" class="toggle-btn" data-comm-ov="rsi" style="font-size:.65rem;padding:.18rem .4rem;">RSI</button>
+                            <span id="commChartSourceBadge" class="ob-badge muted">SYNCING</span>
+                            <button type="button" class="toggle-btn" id="commChartResetBtn" style="font-size:.7rem;padding:.2rem .5rem;" title="Reset zoom &amp; pan">↻ Reset</button>
+                        </div>
+                    </div>
+                    <div id="commChartWrap" style="position:relative;width:100%;height:340px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
+                        <canvas id="commChartCanvas" style="width:100%;height:100%;display:block;cursor:grab;" role="img" aria-label="Commodity proxy candlestick chart"></canvas>
+                        <div id="commChartHud" style="display:none;position:absolute;left:10px;top:8px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:.68rem;padding:4px 8px;border-radius:4px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid var(--border-subtle);"></div>
+                    </div>
+                    <div id="commChartMeta" style="display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;font-size:.68rem;color:var(--text-2);margin-top:.45rem;" class="ob-num">
+                        <span>Click any commodity card below to switch chart · Drag pan · Scroll zoom · Double-click reset</span>
+                        <span>COMEX/NYMEX/ICE delayed proxy · Paper-only</span>
+                    </div>
+                </div>
+
                 <div class="ob-card" style="margin-bottom:.85rem;">
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem;">
                         <strong>BENCHMARK COMMODITIES (USD &amp; EST. MCX PARITY INR)</strong>
@@ -7922,6 +8033,129 @@
                     </div>
                     <div id="commodityRiskBody" style="overflow-x:auto;">
                         <div class="ob-empty">Loading historical VaR/CVaR &amp; DXY correlation…</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ── Institutional Walk-Forward Backtest Lab ────────────────────── -->
+        <section class="tab-content" id="backtestTab">
+            <div class="ob-workspace" style="display:grid;gap:12px;">
+                <div class="ob-card" style="padding:14px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                        <div>
+                            <h2 style="margin:0;font-size:1.05rem;letter-spacing:-0.01em;">Backtest Lab · Walk-Forward Strategy Simulator</h2>
+                            <div style="font-size:0.74rem;color:var(--text-2);margin-top:2px;">Zero look-ahead · Conservative SL-first &amp; gap-through fills · Net-of-cost R:R · Paper-only simulation</div>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button type="button" class="terminal-ghost-btn" id="btLabLoadSavedBtn" onclick="window.loadBacktestLabSaved()">Load Saved Benchmark</button>
+                            <button type="button" class="terminal-btn" id="btLabRunBtn" onclick="window.runBacktestLab()">▶ Run Backtest</button>
+                        </div>
+                    </div>
+
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end;margin-bottom:8px;">
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Market
+                            <select id="btLabMarket" class="form-select" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;">
+                                <option value="CRYPTO">Crypto (Binance)</option>
+                                <option value="NSE_EQUITY">NSE Equity</option>
+                                <option value="FOREX">Forex (Paper)</option>
+                                <option value="COMMODITY">Commodity (Gold/Silver/Oil)</option>
+                            </select>
+                        </label>
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Symbol
+                            <input id="btLabSymbol" type="text" value="BTCUSDT" placeholder="BTCUSDT, RELIANCE.NS, EUR/USD" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;font-family:var(--font-num);" />
+                        </label>
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Timeframe
+                            <select id="btLabTf" class="form-select" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;">
+                                <option value="15m">15m</option>
+                                <option value="1h" selected>1h</option>
+                                <option value="4h">4h (Crypto native)</option>
+                                <option value="1d">1d</option>
+                            </select>
+                        </label>
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Bars (100–1000)
+                            <input id="btLabBars" type="number" min="100" max="1000" step="50" value="800" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;font-family:var(--font-num);" />
+                        </label>
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Cost RT (bps, opt)
+                            <input id="btLabCostBps" type="number" min="0" max="200" step="1" placeholder="auto" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;font-family:var(--font-num);" />
+                        </label>
+                        <label style="display:grid;gap:3px;font-size:0.7rem;color:var(--text-2);">Max Hold (bars)
+                            <input id="btLabMaxHold" type="number" min="4" max="100" step="4" value="24" style="font-size:0.78rem;padding:6px 8px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;font-family:var(--font-num);" />
+                        </label>
+                    </div>
+                    <div id="btLabPresets" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;font-size:0.68rem;">
+                        <span style="color:var(--text-2);">Presets:</span>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="CRYPTO|BTCUSDT|1h">BTC 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="CRYPTO|ETHUSDT|1h">ETH 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="CRYPTO|SOLUSDT|1h">SOL 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="NSE_EQUITY|RELIANCE|1d">RELIANCE 1d</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="NSE_EQUITY|TCS|1d">TCS 1d</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="FOREX|EUR/USD|1h">EUR/USD 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="COMMODITY|GOLD|1h">GOLD 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="COMMODITY|SILVER|1h">SILVER 1h</button>
+                    </div>
+                </div>
+
+                <div id="btLabStatusStrip" class="ob-card" style="padding:10px 14px;font-size:0.74rem;color:var(--text-2);font-family:var(--font-num);">
+                    Select a market/symbol and click <strong>Run Backtest</strong>, or click <strong>Load Saved Benchmark</strong>.
+                </div>
+
+                <div class="ob-card" style="padding:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                        <div>
+                            <strong style="font-size:0.82rem;">Self-Learning Status · All 6 Market Terminals</strong>
+                            <span id="mlGateStatusPill" style="margin-left:8px;font-size:0.68rem;font-family:var(--font-num);padding:2px 7px;border-radius:4px;border:1px solid var(--border-subtle);color:var(--warn,#f59e0b);">ML Gate: Loading...</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button type="button" class="terminal-ghost-btn" id="learningCheckAllBtn" onclick="window.checkAllPaperAlertsAndRefresh()">Check Open Alerts</button>
+                            <button type="button" class="terminal-ghost-btn" id="learningRefreshBtn" onclick="window.loadLearningStatus()">Refresh Status</button>
+                        </div>
+                    </div>
+                    <div id="learningStatusGrid" style="overflow-x:auto;font-family:var(--font-num);font-size:0.72rem;color:var(--text-2);">
+                        Loading per-market learning readiness...
+                    </div>
+                </div>
+
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">
+                    <div class="ob-card" style="padding:12px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                            <strong style="font-size:0.82rem;">Strategy Comparison</strong>
+                            <select id="btLabSavedMktSel" style="display:none;font-size:0.72rem;padding:3px 6px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:4px;" onchange="window.renderBacktestLabSavedMarket(this.value)">
+                                <option value="crypto_1h">crypto_1h</option>
+                                <option value="nse_1d">nse_1d</option>
+                                <option value="forex_1h">forex_1h</option>
+                                <option value="commodity_1h">commodity_1h</option>
+                            </select>
+                        </div>
+                        <div id="btLabCompareTable" style="overflow-x:auto;font-family:var(--font-num);font-size:0.73rem;">
+                            <div class="ob-empty">No backtest loaded yet.</div>
+                        </div>
+                    </div>
+
+                    <div class="ob-card" style="padding:12px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                            <strong style="font-size:0.82rem;">Cumulative R Equity &amp; Drawdown</strong>
+                            <select id="btLabVariantSel" style="font-size:0.72rem;padding:3px 6px;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:4px;" onchange="window.renderBacktestLabDetails()">
+                                <option value="V3_DYNAMIC_SLTP">V3_DYNAMIC_SLTP (50%)</option>
+                                <option value="V3_NO_EARLY_CUT">V3_NO_EARLY_CUT (0%)</option>
+                                <option value="V2_FILTERED">V2_FILTERED</option>
+                                <option value="V2_OB_CONF">V2_OB_CONF</option>
+                                <option value="RAW_TL">RAW_TL</option>
+                            </select>
+                        </div>
+                        <canvas id="btLabEquityCanvas" width="600" height="220" style="width:100%;height:220px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-1);"></canvas>
+                        <div id="btLabDetailChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;font-family:var(--font-num);font-size:0.7rem;"></div>
+                    </div>
+                </div>
+
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
+                    <div class="ob-card" style="padding:12px;">
+                        <strong style="display:block;font-size:0.82rem;margin-bottom:8px;">Regime Breakdown &amp; Exit Distribution</strong>
+                        <div id="btLabRegimeExit" style="font-family:var(--font-num);font-size:0.72rem;color:var(--text-2);">Run a backtest to inspect regime and exit attribution.</div>
+                    </div>
+                    <div class="ob-card" style="padding:12px;">
+                        <strong style="display:block;font-size:0.82rem;margin-bottom:8px;">Simulated Trade Log (last 50 trades)</strong>
+                        <div id="btLabTradeLog" style="max-height:240px;overflow-y:auto;font-family:var(--font-num);font-size:0.71rem;color:var(--text-2);">Available after running an on-demand symbol backtest.</div>
                     </div>
                 </div>
             </div>
@@ -8860,11 +9094,13 @@
 
     <script src="/static/tradeflow_helper.js"></script>
 
-    <script src="/static/app.js?v=mw_49"></script>
+    <script src="/static/app.js?v=mw_50"></script>
 
     <script src="/static/orderblock.js?v=6"></script>
 
-    <script src="/static/terminals.js?v=3"></script>
+    <script src="/static/breakout_overlay.js?v=18"></script>
+<script src="/static/chart_engine.js?v=5"></script>
+<script src="/static/terminals.js?v=10"></script>
 
     <script src="/static/shoonya_modal.js?v=1"></script>
 

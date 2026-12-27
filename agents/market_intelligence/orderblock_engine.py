@@ -30,6 +30,21 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 _IST = ZoneInfo("Asia/Kolkata")
+_TF_SECONDS: Dict[str, float] = {
+    "1m": 60.0,
+    "3m": 180.0,
+    "5m": 300.0,
+    "15m": 900.0,
+    "30m": 1800.0,
+    "1h": 3600.0,
+    "2h": 7200.0,
+    "4h": 14400.0,
+    "1d": 86400.0,
+}
+
+
+def _tf_to_seconds(timeframe: str) -> float:
+    return _TF_SECONDS.get(str(timeframe or "5m").strip().lower(), 300.0)
 
 
 @dataclass
@@ -51,6 +66,16 @@ class OrderBlockZone:
         return asdict(self)
 
 
+def _round_px(val: float) -> float:
+    """Dynamic price precision so low-priced FX/commodity/meme levels never collapse."""
+    f = float(val)
+    n = abs(f)
+    if n == 0:
+        return 0.0
+    dec = 8 if n < 0.001 else (5 if n < 0.1 else (4 if n < 10 else 2))
+    return round(f, dec)
+
+
 def _norm_ts_iso(val: Any) -> str:
     try:
         ts = pd.Timestamp(val)
@@ -66,11 +91,14 @@ def _prepare_completed_5m_df(
     *,
     drop_incomplete: bool = True,
     now_utc: Optional[datetime] = None,
+    timeframe: str = "5m",
 ) -> pd.DataFrame:
-    """Normalize columns, sort ascending, and optionally drop an in-progress 5m bar."""
+    """Normalize columns, sort ascending, and optionally drop an in-progress bar."""
     if df_5m is None or df_5m.empty:
         return pd.DataFrame()
 
+    tf_clean = str(timeframe or "5m").strip().lower()
+    bar_sec = _tf_to_seconds(tf_clean)
     df = df_5m.copy()
     df.columns = [str(c).strip().lower() for c in df.columns]
     for col in ("open", "high", "low", "close"):
@@ -88,7 +116,7 @@ def _prepare_completed_5m_df(
         df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
     else:
         df = df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
-        df["timestamp"] = pd.date_range("2026-01-01", periods=len(df), freq="5min", tz="UTC")
+        df["timestamp"] = pd.date_range("2026-01-01", periods=len(df), freq=f"{int(bar_sec)}s", tz="UTC")
 
     if drop_incomplete and len(df) >= 2:
         ref = now_utc or datetime.now(timezone.utc)
@@ -96,8 +124,8 @@ def _prepare_completed_5m_df(
             ref = ref.replace(tzinfo=timezone.utc)
         last_ts = df["timestamp"].iloc[-1].to_pydatetime()
         bar_age_sec = (ref - last_ts).total_seconds()
-        # A 5-minute candle is still forming if fewer than 300s elapsed since bar open
-        if 0 <= bar_age_sec < 300.0:
+        # A candle is still forming if fewer than `bar_sec` elapsed since bar open
+        if 0 <= bar_age_sec < bar_sec:
             df = df.iloc[:-1].reset_index(drop=True)
 
     return df
@@ -122,7 +150,7 @@ def _cluster_equal_levels(
     pools: List[Dict[str, Any]] = []
     for grp in clusters:
         if len(grp) >= 2:
-            lvl = round(sum(grp) / len(grp), 2)
+            lvl = _round_px(sum(grp) / len(grp))
             pools.append({"level": lvl, "touches": len(grp), "kind": kind})
     pools.sort(key=lambda x: x["touches"], reverse=True)
     return pools
@@ -156,12 +184,12 @@ def _detect_fair_value_gaps(
         fvg_high = 0.0
         if lows[i] > highs[i - 2] and (lows[i] - highs[i - 2]) >= min_gap:
             direction = "BULLISH"
-            fvg_low = round(float(highs[i - 2]), 2)
-            fvg_high = round(float(lows[i]), 2)
+            fvg_low = _round_px(highs[i - 2])
+            fvg_high = _round_px(lows[i])
         elif highs[i] < lows[i - 2] and (lows[i - 2] - highs[i]) >= min_gap:
             direction = "BEARISH"
-            fvg_low = round(float(highs[i]), 2)
-            fvg_high = round(float(lows[i - 2]), 2)
+            fvg_low = _round_px(highs[i])
+            fvg_high = _round_px(lows[i - 2])
         if direction is None or fvg_high <= fvg_low:
             continue
 
@@ -177,7 +205,7 @@ def _detect_fair_value_gaps(
                 end_idx = k
                 break
 
-        mid = round((fvg_low + fvg_high) / 2.0, 2)
+        mid = _round_px((fvg_low + fvg_high) / 2.0)
         size_pct = round(((fvg_high - fvg_low) / max(1e-9, mid)) * 100.0, 3)
         zones.append({
             "direction": direction,
@@ -268,6 +296,7 @@ def _detect_session_order_blocks(
     *,
     swing_lookback: int = 4,
     min_disp_mult: float = 1.5,
+    atr_val: float = 0.0,
 ) -> tuple[List[OrderBlockZone], List[Dict[str, Any]], Optional[str]]:
     """
     Identify structurally confirmed bullish & bearish Order Blocks without lookahead.
@@ -335,12 +364,16 @@ def _detect_session_order_blocks(
         if ob_idx < 0:
             continue
 
-        ob_low = round(float(lows[ob_idx]), 2)
-        ob_high = round(float(highs[ob_idx]), 2)
+        ob_low = _round_px(lows[ob_idx])
+        ob_high = _round_px(highs[ob_idx])
         if ob_high <= ob_low:
             continue
-        z_level = round((ob_low + ob_high) / 2.0, 2)
-        invalidation = round(ob_low * 0.999, 2) if direction == "BULLISH" else round(ob_high * 1.001, 2)
+        z_level = _round_px((ob_low + ob_high) / 2.0)
+        invalidation = _round_px(ob_low * 0.999) if direction == "BULLISH" else _round_px(ob_high * 1.001)
+        if direction == "BULLISH" and invalidation >= z_level:
+            invalidation = _round_px(ob_low - max(float(atr_val) * 0.15, abs(ob_low) * 0.001))
+        elif direction == "BEARISH" and invalidation <= z_level:
+            invalidation = _round_px(ob_high + max(float(atr_val) * 0.15, abs(ob_high) * 0.001))
 
         # Evaluate mitigation strictly on subsequent completed bars (> i)
         mitigated = False
@@ -384,22 +417,32 @@ def analyze_orderblock_setup(
     drop_incomplete: bool = True,
     now_utc: Optional[datetime] = None,
     max_chart_bars: int = 80,
+    timeframe: str = "5m",
+    news_context: Optional[Dict[str, Any]] = None,
+    event_risk: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Analyze completed 5m bars for SMC Order Block zones, Liquidity levels,
+    Analyze completed bars for SMC Order Block zones, Liquidity levels,
     VWAP, S/R targets, R:R, historical session replay zones, and up to 3
     secondary levels behind the active setup.
     """
     sym = str(symbol or "").strip().upper().replace(".NS", "")
+    tf_clean = str(timeframe or "5m").strip().lower()
     min_disp = float(getattr(settings, "ORDERBLOCK_OB_MIN_DISPLACEMENT_MULT", 1.5))
     eq_tol = float(getattr(settings, "ORDERBLOCK_EQUAL_LEVEL_TOL_PCT", 0.0015))
 
-    df = _prepare_completed_5m_df(df_5m, drop_incomplete=drop_incomplete, now_utc=now_utc)
+    df = _prepare_completed_5m_df(
+        df_5m,
+        drop_incomplete=drop_incomplete,
+        now_utc=now_utc,
+        timeframe=tf_clean,
+    )
     if df.empty or len(df) < 12:
         return {
             "symbol": sym,
+            "timeframe": tf_clean,
             "status": "NO_SETUP",
-            "reason": "INSUFFICIENT_COMPLETED_5M_BARS",
+            "reason": f"INSUFFICIENT_COMPLETED_{tf_clean.upper()}_BARS",
             "active_setup": None,
             "session_zones": [],
             "fvg_zones": [],
@@ -425,9 +468,9 @@ def analyze_orderblock_setup(
 
     # Reuse existing indicators & S/R engine
     vwap_info = compute_session_vwap_bands(work_df)
-    vwap_val = round(float(vwap_info["vwap"]), 2) if vwap_info and vwap_info.get("vwap") else None
+    vwap_val = _round_px(vwap_info["vwap"]) if vwap_info and vwap_info.get("vwap") else None
     atr_val = compute_atr(work_df, period=14)
-    atr_clean = round(float(atr_val), 2) if atr_val and atr_val > 0 else round(float(work_df["close"].iloc[-1]) * 0.004, 2)
+    atr_clean = _round_px(atr_val) if atr_val and atr_val > 0 else _round_px(float(work_df["close"].iloc[-1]) * 0.004)
 
     sr_support = None
     sr_resist = None
@@ -437,15 +480,15 @@ def analyze_orderblock_setup(
             s_last = sr_df["support"].dropna()
             r_last = sr_df["resistance"].dropna()
             if not s_last.empty:
-                sr_support = round(float(s_last.iloc[-1]), 2)
+                sr_support = _round_px(s_last.iloc[-1])
             if not r_last.empty:
-                sr_resist = round(float(r_last.iloc[-1]), 2)
+                sr_resist = _round_px(r_last.iloc[-1])
     except Exception as exc:
         logger.debug("[OrderBlockEngine] S/R helper skipped for %s: %s", sym, exc)
 
     # Detect session Order Blocks + BOS/CHoCH structure + FVG + Volume Profile
     zones, structure_events, market_structure = _detect_session_order_blocks(
-        work_df, swing_lookback=4, min_disp_mult=min_disp
+        work_df, swing_lookback=4, min_disp_mult=min_disp, atr_val=atr_clean
     )
     fvg_zones = _detect_fair_value_gaps(work_df, atr_val=atr_clean)
     volume_profile = _compute_volume_profile(work_df)
@@ -477,12 +520,12 @@ def analyze_orderblock_setup(
         liquidity_levels.append({"level": pdh, "touches": 1, "kind": "PDH"})
         liquidity_levels.append({"level": pdl, "touches": 1, "kind": "PDL"})
 
-    ltp = round(float(work_df["close"].iloc[-1]), 2)
+    ltp = _round_px(work_df["close"].iloc[-1])
     pref = (preferred_direction or "").strip().upper()
     unmitigated = [z for z in zones if not z.mitigated]
     if pref in ("BULLISH", "BEARISH"):
         pref_matches = [z for z in unmitigated if z.direction == pref]
-        active_zone = pref_matches[-1] if pref_matches else (unmitigated[-1] if unmitigated else None)
+        active_zone = pref_matches[-1] if pref_matches else None
     else:
         active_zone = unmitigated[-1] if unmitigated else None
 
@@ -491,99 +534,167 @@ def analyze_orderblock_setup(
 
     active_setup: Optional[Dict[str, Any]] = None
     secondary_levels: List[Dict[str, Any]] = []
+    setup_invalid_reason: Optional[str] = None
 
     if active_zone is not None:
+        from agents.execution.direction_guard import normalize_direction, validate_trade_plan
+        from agents.execution.dynamic_sl_tp import build_dynamic_sl_tp_plan
+
         entry_z = active_zone.z_level
-        inv = active_zone.invalidation
-        risk = abs(entry_z - inv)
-        if risk <= 0:
-            risk = max(atr_clean, ltp * 0.002)
-
-        if active_zone.direction == "BULLISH":
-            above_liq = sorted({
-                float(lv["level"]) for lv in liquidity_levels if float(lv["level"]) > entry_z + risk * 0.8
-            })
-            if sr_resist and sr_resist > entry_z + risk * 0.8:
-                above_liq = sorted(set(above_liq) | {sr_resist})
-            r1 = round(above_liq[0], 2) if above_liq else round(entry_z + risk * 1.8, 2)
-            r2 = round(above_liq[1], 2) if len(above_liq) >= 2 else round(entry_z + risk * 2.8, 2)
-            targets = {"r1": r1, "r2": r2, "s1": inv}
-            primary_target = r2 if (abs(r1 - entry_z) / risk < 1.5) else r1
-            rr = round(abs(primary_target - entry_z) / risk, 2)
-            invalidation_label = "S1"
-            behind_candidates = [
-                {"level": z.z_level, "range": [z.ob_low, z.ob_high], "kind": f"OB_{z.direction}"}
-                for z in reversed(unmitigated)
-                if z is not active_zone and z.ob_high < active_zone.ob_low
-            ]
-            if sr_support and sr_support < inv:
-                behind_candidates.append({"level": sr_support, "range": None, "kind": "SUPPORT_SR"})
-            for lp in eq_lows:
-                if lp["level"] < inv:
-                    behind_candidates.append({"level": lp["level"], "range": None, "kind": "LIQUIDITY_POOL"})
+        latest_bar_ts = _norm_ts_iso(work_df["timestamp"].iloc[-1])
+        sym_u = sym.upper()
+        if sym_u.endswith("USDT") or "/USDT" in sym_u:
+            ob_market = "CRYPTO"
+        elif any(k in sym_u for k in ("NIFTY", "BANKNIFTY", "FINNIFTY")):
+            ob_market = "INDEX_FUTURES"
+        elif "/" in sym_u and any(fx in sym_u for fx in ("EUR", "GBP", "JPY", "AUD", "CAD", "CHF")):
+            ob_market = "FOREX"
         else:
-            below_liq = sorted({
-                float(lv["level"]) for lv in liquidity_levels if float(lv["level"]) < entry_z - risk * 0.8
-            }, reverse=True)
-            if sr_support and sr_support < entry_z - risk * 0.8:
-                below_liq = sorted(set(below_liq) | {sr_support}, reverse=True)
-            s1 = round(below_liq[0], 2) if below_liq else round(entry_z - risk * 1.8, 2)
-            s2 = round(below_liq[1], 2) if len(below_liq) >= 2 else round(entry_z - risk * 2.8, 2)
-            targets = {"s1": s1, "s2": s2, "r1": inv}
-            primary_target = s2 if (abs(entry_z - s1) / risk < 1.5) else s1
-            rr = round(abs(entry_z - primary_target) / risk, 2)
-            invalidation_label = "R1"
-            behind_candidates = [
-                {"level": z.z_level, "range": [z.ob_low, z.ob_high], "kind": f"OB_{z.direction}"}
-                for z in reversed(unmitigated)
-                if z is not active_zone and z.ob_low > active_zone.ob_high
+            ob_market = "NSE_EQUITY"
+
+        # Filter out broken liquidity/S/R already swept past by displacement (between OB entry and current LTP).
+        if active_zone.direction == "BULLISH":
+            eff_res = [
+                float(x) for x in ([sr_resist] if sr_resist is not None else []) + [lv["level"] for lv in liquidity_levels]
+                if float(x) > max(entry_z, ltp)
             ]
-            if sr_resist and sr_resist > inv:
-                behind_candidates.append({"level": sr_resist, "range": None, "kind": "RESISTANCE_SR"})
-            for lp in eq_highs:
-                if lp["level"] > inv:
-                    behind_candidates.append({"level": lp["level"], "range": None, "kind": "LIQUIDITY_POOL"})
+            eff_sup = [float(sr_support)] if sr_support is not None else []
+        else:
+            eff_res = [float(sr_resist)] if sr_resist is not None else []
+            eff_sup = [
+                float(x) for x in ([sr_support] if sr_support is not None else []) + [lv["level"] for lv in liquidity_levels]
+                if 0 < float(x) < min(entry_z, ltp)
+            ]
 
-        # Deduplicate and cap secondary levels behind the active setup at 3
-        seen_lvls: set[float] = set()
-        for item in behind_candidates:
-            lvl = round(float(item["level"]), 2)
-            if lvl not in seen_lvls:
-                seen_lvls.add(lvl)
-                secondary_levels.append(item)
-            if len(secondary_levels) >= 3:
-                break
+        dyn_plan = build_dynamic_sl_tp_plan(
+            market=ob_market,
+            symbol=sym,
+            direction=active_zone.direction,
+            entry=entry_z,
+            highs=[float(x) for x in work_df["high"].tolist()],
+            lows=[float(x) for x in work_df["low"].tolist()],
+            closes=[float(x) for x in work_df["close"].tolist()],
+            volumes=[float(x) for x in work_df["volume"].tolist()],
+            atr_override=atr_clean,
+            ob_low=active_zone.ob_low,
+            ob_high=active_zone.ob_high,
+            sr_supports=eff_sup,
+            sr_resistances=eff_res,
+            liquidity_levels=(),
+            vwap=vwap_val,
+            htf_trend=pref if pref in ("BULLISH", "BEARISH") else None,
+            mode="HYBRID",
+            timeframe=tf_clean,
+            current_price=ltp,
+            last_candle_ts=latest_bar_ts,
+            event_risk=event_risk,
+            news_context=news_context,
+        )
+        inv = dyn_plan.get("sl")
+        geom_check = validate_trade_plan(
+            dyn_plan.get("direction"),
+            entry_z,
+            inv,
+            dyn_plan.get("tp1"),
+            dyn_plan.get("tp2"),
+            dyn_plan.get("tp3"),
+            signal_direction=active_zone.direction,
+            current_price=ltp,
+            last_candle_ts=latest_bar_ts,
+            symbol=sym,
+            timeframe=tf_clean,
+        )
+        if not geom_check["valid"] or normalize_direction(active_zone.direction) != dyn_plan.get("direction"):
+            setup_invalid_reason = geom_check["status"]
+        else:
+            if active_zone.direction == "BULLISH":
+                targets = {
+                    "r1": dyn_plan["tp1"],
+                    "r2": dyn_plan["tp2"],
+                    "r3": dyn_plan["tp3"],
+                    "s1": inv,
+                }
+                primary_target = dyn_plan["tp1"]
+                rr = dyn_plan["rr1"]
+                invalidation_label = "S1"
+                behind_candidates = [
+                    {"level": z.z_level, "range": [z.ob_low, z.ob_high], "kind": f"OB_{z.direction}"}
+                    for z in reversed(unmitigated)
+                    if z is not active_zone and z.ob_high < active_zone.ob_low
+                ]
+                if sr_support and sr_support < inv:
+                    behind_candidates.append({"level": sr_support, "range": None, "kind": "SUPPORT_SR"})
+                for lp in eq_lows:
+                    if lp["level"] < inv:
+                        behind_candidates.append({"level": lp["level"], "range": None, "kind": "LIQUIDITY_POOL"})
+            else:
+                targets = {
+                    "s1": dyn_plan["tp1"],
+                    "s2": dyn_plan["tp2"],
+                    "s3": dyn_plan["tp3"],
+                    "r1": inv,
+                }
+                primary_target = dyn_plan["tp1"]
+                rr = dyn_plan["rr1"]
+                invalidation_label = "R1"
+                behind_candidates = [
+                    {"level": z.z_level, "range": [z.ob_low, z.ob_high], "kind": f"OB_{z.direction}"}
+                    for z in reversed(unmitigated)
+                    if z is not active_zone and z.ob_low > active_zone.ob_high
+                ]
+                if sr_resist and sr_resist > inv:
+                    behind_candidates.append({"level": sr_resist, "range": None, "kind": "RESISTANCE_SR"})
+                for lp in eq_highs:
+                    if lp["level"] > inv:
+                        behind_candidates.append({"level": lp["level"], "range": None, "kind": "LIQUIDITY_POOL"})
 
-        active_setup = {
-            "direction": active_zone.direction,
-            "ob_low": active_zone.ob_low,
-            "ob_high": active_zone.ob_high,
-            "z_level": entry_z,
-            "invalidation": inv,
-            "invalidation_label": invalidation_label,
-            "targets": targets,
-            "primary_target": primary_target,
-            "risk_reward": rr,
-            "impulse_mult": active_zone.impulse_mult,
-            "structure_event": active_zone.structure_event,
-            "formed_at": active_zone.start_ts,
-        }
+            # Deduplicate and cap secondary levels behind the active setup at 3
+            seen_lvls: set[float] = set()
+            for item in behind_candidates:
+                lvl = _round_px(item["level"])
+                if lvl not in seen_lvls:
+                    seen_lvls.add(lvl)
+                    secondary_levels.append(item)
+                if len(secondary_levels) >= 3:
+                    break
+
+            ob_height_atr = round((active_zone.ob_high - active_zone.ob_low) / max(atr_clean, 1e-9), 2) if atr_clean > 0 else None
+            active_setup = {
+                "signal_id": dyn_plan["signal_id"],
+                "timeframe": tf_clean,
+                "direction": active_zone.direction,
+                "trade_direction": dyn_plan["direction"],
+                "signal_decision": dyn_plan["signal_decision"],
+                "ob_low": active_zone.ob_low,
+                "ob_high": active_zone.ob_high,
+                "ob_height_atr": ob_height_atr,
+                "z_level": entry_z,
+                "invalidation": inv,
+                "invalidation_label": invalidation_label,
+                "targets": targets,
+                "primary_target": primary_target,
+                "risk_reward": rr,
+                "impulse_mult": active_zone.impulse_mult,
+                "structure_event": active_zone.structure_event,
+                "formed_at": active_zone.start_ts,
+                "dynamic_plan": dyn_plan,
+            }
 
     # Prepare compact candle slice for HTML5 Canvas chart
     chart_slice = work_df.tail(max_chart_bars)
     candles = [
         {
             "t": _norm_ts_iso(row.timestamp),
-            "o": round(float(row.open), 2),
-            "h": round(float(row.high), 2),
-            "l": round(float(row.low), 2),
-            "c": round(float(row.close), 2),
+            "o": _round_px(row.open),
+            "h": _round_px(row.high),
+            "l": _round_px(row.low),
+            "c": _round_px(row.close),
             "v": round(float(row.volume), 1),
         }
         for row in chart_slice.itertuples(index=False)
     ]
 
-    eq_mid = round((sess_high + sess_low) / 2.0, 2)
+    eq_mid = _round_px((sess_high + sess_low) / 2.0)
     dealing_range = {
         "range_high": sess_high,
         "range_low": sess_low,
@@ -593,8 +704,9 @@ def analyze_orderblock_setup(
         "price_location": "PREMIUM" if ltp > eq_mid else ("DISCOUNT" if ltp < eq_mid else "EQUILIBRIUM"),
     }
 
-    return {
+    res_payload: Dict[str, Any] = {
         "symbol": sym,
+        "timeframe": tf_clean,
         "status": "CONFIRMED" if active_setup is not None else "NO_SETUP",
         "ltp": ltp,
         "vwap": vwap_val,
@@ -615,3 +727,6 @@ def analyze_orderblock_setup(
         "secondary_levels": secondary_levels,
         "candles": candles,
     }
+    if setup_invalid_reason is not None:
+        res_payload["reason"] = setup_invalid_reason
+    return res_payload

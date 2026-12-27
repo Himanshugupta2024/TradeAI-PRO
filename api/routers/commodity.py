@@ -89,3 +89,58 @@ async def get_commodity_mtf_setups(
         )
 
     return await asyncio.to_thread(_run)
+
+
+@router.get("/api/commodity/ohlcv/{symbol}")
+async def get_commodity_ohlcv(
+    symbol: str,
+    response: Response,
+    interval: str = Query(default="1h", description="Candle interval: 15m, 1h, 4h, 1d"),
+    bars: int = Query(default=160, ge=10, le=500),
+):
+    """Completed OHLCV bars for commodity proxy chart (Yahoo Chart v8, delayed, paper-only)."""
+    if not getattr(settings, "COMMODITY_ENABLED", True):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+        return {"symbol": symbol.upper(), "interval": interval, "candles": [], "count": 0, "freshness": "UNAVAILABLE"}
+
+    from agents.data_ingestion.commodity_fetcher import fetch_commodity_frames
+    from agents.market_intelligence.commodity_scanner import normalize_commodity_symbols
+
+    syms = normalize_commodity_symbols(symbol)
+    if not syms:
+        raise HTTPException(status_code=400, detail=f"Unsupported commodity symbol: {symbol}")
+    sym = syms[0]
+    iv = interval.strip().lower()
+    if iv == "1day":
+        iv = "1d"
+    if iv not in ("15m", "1h", "4h", "1d"):
+        raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}. Allowed: 15m, 1h, 4h, 1d")
+
+    bundle = await asyncio.to_thread(fetch_commodity_frames, [sym], force_refresh=False)
+    df = ((bundle.get("frames") or {}).get(sym) or {}).get(iv)
+    if df is None or getattr(df, "empty", True):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "candles": [],
+            "count": 0,
+            "freshness": "UNAVAILABLE",
+            "source": "YAHOO_CHART_V8_PROXY",
+            "paper_only": True,
+        }
+
+    df_tail = df.tail(bars)
+    records = df_tail.assign(
+        timestamp=df_tail["timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ).to_dict(orient="records")
+    response.headers["Cache-Control"] = "public, max-age=60, s-maxage=120"
+    return {
+        "symbol": sym,
+        "interval": iv,
+        "candles": records,
+        "count": len(records),
+        "freshness": "DELAYED",
+        "source": "YAHOO_CHART_V8_PROXY",
+        "paper_only": True,
+    }

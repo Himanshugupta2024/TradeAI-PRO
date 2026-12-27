@@ -19,7 +19,7 @@ import threading
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -271,6 +271,63 @@ def _reset_yahoo_session() -> bool:
         return False
 
 
+def _fetch_yahoo_chart_v8_df(
+    ticker: str,
+    *,
+    period: Optional[str],
+    interval: str,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    timeout_sec: int = 10,
+) -> pd.DataFrame:
+    """Direct keyless Yahoo Chart v8 JSON fallback (bypasses yfinance SQLite tz-cache issues)."""
+    import httpx
+    from urllib.parse import quote
+
+    enc = quote(str(ticker), safe="")
+    params: dict[str, Any] = {"interval": interval, "includePrePost": "false"}
+    if start is not None:
+        end_dt = end or datetime.now(timezone.utc)
+        p1 = int((start if start.tzinfo else start.replace(tzinfo=timezone.utc)).timestamp())
+        p2 = int((end_dt if end_dt.tzinfo else end_dt.replace(tzinfo=timezone.utc)).timestamp())
+        params["period1"] = str(p1)
+        params["period2"] = str(max(p1 + 3600, p2))
+    else:
+        params["range"] = period or "5d"
+
+    headers = {"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.0"}
+    for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+        try:
+            r = httpx.get(f"{host}/v8/finance/chart/{enc}", params=params, headers=headers, timeout=min(10.0, float(timeout_sec)))
+            if r.status_code != 200:
+                continue
+            results = (r.json().get("chart") or {}).get("result") or []
+            if not results:
+                continue
+            item = results[0]
+            ts_list = item.get("timestamp") or []
+            quote_d = ((item.get("indicators") or {}).get("quote") or [{}])[0]
+            rows = []
+            for i, ts in enumerate(ts_list):
+                try:
+                    o = quote_d["open"][i]
+                    h = quote_d["high"][i]
+                    l = quote_d["low"][i]
+                    c = quote_d["close"][i]
+                    v = quote_d.get("volume", [0] * len(ts_list))[i]
+                except (IndexError, KeyError):
+                    continue
+                if None in (o, h, l, c):
+                    continue
+                rows.append((pd.Timestamp(ts, unit="s", tz="UTC"), float(o), float(h), float(l), float(c), float(v or 0.0)))
+            if rows:
+                df = pd.DataFrame(rows, columns=["timestamp", "Open", "High", "Low", "Close", "Volume"])
+                return df.set_index("timestamp")
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+
 def _fetch_history_with_timeout(
     ticker: str,
     *,
@@ -321,13 +378,28 @@ def _fetch_history_with_timeout(
         fut = pool.submit(_fetch)
         try:
             res = fut.result(timeout=timeout_sec)
+            if res is None or res.empty:
+                v8_df = _fetch_yahoo_chart_v8_df(ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec)
+                if not v8_df.empty:
+                    _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                    return v8_df
             _record_yahoo(res is not None and not res.empty, (time.perf_counter() - t0) * 1000.0)
             return res
         except FutureTimeoutError:
+            v8_df = _fetch_yahoo_chart_v8_df(ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec)
+            if not v8_df.empty:
+                _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                return v8_df
             _record_yahoo(False)
             logger.warning("Timed out fetching %s interval=%s", ticker, interval)
             return pd.DataFrame()
         except Exception as exc:
+            # Direct Yahoo Chart v8 bypasses yfinance's local SQLite tz-cache error on Windows/readonly hosts
+            v8_df = _fetch_yahoo_chart_v8_df(ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec)
+            if not v8_df.empty:
+                logger.info("Served %s (%s) via direct Yahoo Chart v8 fallback after yfinance error: %s", ticker, interval, exc)
+                _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                return v8_df
             # One clean re-auth retry: without it a stale crumb silently starves
             # the whole feed while the stale cache keeps serving old bars.
             if _looks_like_yahoo_auth_error(exc) and _reset_yahoo_session():

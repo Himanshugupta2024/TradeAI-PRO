@@ -182,49 +182,830 @@
     return res || sup;
   }
 
-  function buildTradeBoxLevels(ohlc, trendline, obSetup) {
+  function calcRsi14(closes) {
+    const arr = Array.isArray(closes) ? closes : [];
+    if (arr.length < 15) return null;
+    let avgG = 0, avgL = 0;
+    for (let i = 1; i <= 14; i++) {
+      const d = Number(arr[i]) - Number(arr[i - 1]);
+      if (d > 0) avgG += d;
+      else avgL -= d;
+    }
+    avgG /= 14;
+    avgL /= 14;
+    for (let i = 15; i < arr.length; i++) {
+      const d = Number(arr[i]) - Number(arr[i - 1]);
+      avgG = (avgG * 13 + (d > 0 ? d : 0)) / 14;
+      avgL = (avgL * 13 + (d < 0 ? -d : 0)) / 14;
+    }
+    if (avgL === 0) return 100;
+    return Number((100 - 100 / (1 + avgG / avgL)).toFixed(1));
+  }
+
+  function classifyRegime(ohlc, fullCloses) {
+    const c = (Array.isArray(fullCloses) && fullCloses.length >= 25) ? fullCloses : ((ohlc && ohlc.c) || []);
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    if (c.length < 20) return 'UNKNOWN';
+    const last = Number(c[c.length - 1]);
+    const atr = calcAtr14(h, l, (ohlc && ohlc.c) || c);
+    const atrPct = last > 0 ? (atr / last) * 100 : 0;
+    if (atrPct >= 3.0) return 'HIGH_VOLATILITY';
+    const e20 = calcEmaSeries(c, 20);
+    const e50 = calcEmaSeries(c, 50);
+    const v20 = e20[e20.length - 1];
+    const v50 = e50[e50.length - 1];
+    if (v20 != null && v50 != null && last > 0) {
+      const sepPct = Math.abs(v20 - v50) / last * 100;
+      if (sepPct >= 0.65) return 'TRENDING';
+      if (sepPct < 0.25 && atrPct < 1.2) return 'CHOPPY';
+    }
+    return 'RANGING';
+  }
+
+  function detectChartPatternsClient(ohlc) {
+    const o = (ohlc && ohlc.o) || [];
     const h = (ohlc && ohlc.h) || [];
     const l = (ohlc && ohlc.l) || [];
     const c = (ohlc && ohlc.c) || [];
-    if (c.length < 10) return null;
-    const atr = calcAtr14(h, l, c);
-    const lastC = c[c.length - 1];
+    const n = Math.min(o.length, h.length, l.length, c.length);
+    const out = { patterns: [], supDefenses: 0, resRejections: 0 };
+    if (n < 20) return out;
+    const end = n - 2; // last completed bar
+    const atr = calcAtr14(h.slice(0, end + 1), l.slice(0, end + 1), c.slice(0, end + 1));
+    if (atr <= 0) return out;
+    const lastC = Number(c[end]);
+    const tol = Math.max(atr * 0.65, lastC * 0.004);
+    const pHi = [], pLo = [];
+    for (let i = Math.max(2, end - 70); i <= end - 2; i++) {
+      let isH = true, isL = true;
+      for (let j = i - 2; j <= i + 2; j++) {
+        if (j === i) continue;
+        if (h[j] >= h[i]) isH = false;
+        if (l[j] <= l[i]) isL = false;
+      }
+      if (isH) pHi.push({ i, p: Number(h[i]) });
+      if (isL) pLo.push({ i, p: Number(l[i]) });
+    }
+    if (pLo.length >= 2) {
+      const a = pLo[pLo.length - 2], b = pLo[pLo.length - 1];
+      if (b.i - a.i >= 5 && Math.abs(a.p - b.p) <= tol) {
+        out.patterns.push({ code: 'DBOT', name: 'DOUBLE_BOTTOM', bias: 'BULLISH' });
+      }
+    }
+    if (pHi.length >= 2) {
+      const a = pHi[pHi.length - 2], b = pHi[pHi.length - 1];
+      if (b.i - a.i >= 5 && Math.abs(a.p - b.p) <= tol) {
+        out.patterns.push({ code: 'DTOP', name: 'DOUBLE_TOP', bias: 'BEARISH' });
+      }
+    }
+    const win = Math.min(20, end + 1);
+    const rHi = Math.max(...h.slice(end + 1 - win, end + 1));
+    const rLo = Math.min(...l.slice(end + 1 - win, end + 1));
+    if ((rHi - rLo) <= atr * 3.2 || (lastC > 0 && ((rHi - rLo) / lastC) * 100 <= 1.25)) {
+      out.patterns.push({ code: 'RANGE', name: 'CONSOLIDATION_RANGE', bias: 'NEUTRAL' });
+    }
+    const wStart = Math.max(0, end - 13);
+    const wLo = Math.min(...l.slice(wStart, end + 1));
+    const wHi = Math.max(...h.slice(wStart, end + 1));
+    const buf = atr * 0.35;
+    for (let k = wStart; k <= end; k++) {
+      const rk = h[k] - l[k];
+      if (rk <= 0) continue;
+      if (l[k] <= wLo + buf && (Math.min(o[k], c[k]) - l[k]) / rk >= 0.35) out.supDefenses++;
+      if (h[k] >= wHi - buf && (h[k] - Math.max(o[k], c[k])) / rk >= 0.35) out.resRejections++;
+    }
+    return out;
+  }
 
-    if (obSetup && obSetup.z_level && obSetup.invalidation && obSetup.primary_target) {
-      const dir = String(obSetup.direction || 'BULLISH').toUpperCase() === 'BEARISH' ? 'SHORT' : 'LONG';
-      const entry = Number(obSetup.z_level);
-      const sl = Number(obSetup.invalidation);
-      const tp1 = Number(obSetup.primary_target);
+  function evaluateSignalQuality(ohlc, trendline, opts = {}) {
+    // Empirically tuned on 1000-bar Crypto 1H + NSE 1D ablation:
+    //   HARD BLOCKERS (default): NO_CHOPPY (+0.014R -> +0.068R, MaxDD -30% on Crypto 1H; neutral on NSE 1D)
+    //                            RSI 28..72 exhaustion guard.
+    //   ADVISORY WARNINGS (default, hard-block only when opts.strictAll === true):
+    //                            EMA200 alignment, 0.15xATR buffer, 1.25x volume
+    //                            (raw pivot trendline breakouts include early reversals where hard EMA200 hurt EV).
+    const c = (ohlc && ohlc.c) || [];
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    const v = (ohlc && ohlc.v) || [];
+    const fullCloses = (Array.isArray(opts.fullCloses) && opts.fullCloses.length >= c.length) ? opts.fullCloses : c;
+    const minVolRatio = opts.minVolRatio != null ? Number(opts.minVolRatio) : 1.25;
+    const minBufAtr = opts.minBufferAtr != null ? Number(opts.minBufferAtr) : 0.15;
+    const strictAll = Boolean(opts.strictAll);
+    const regime = classifyRegime(ohlc, fullCloses);
+    const checks = [];
+    const blockers = [];
+    const warnings = [];
+
+    if (!trendline || !trendline.broken) {
+      return { passed: false, status: 'NO_BREAKOUT', regime, checks, blockers: ['No confirmed trendline breakout.'], warnings };
+    }
+    const dir = trendline.direction;
+    const lastIdx = c.length - 2 >= 0 ? c.length - 2 : c.length - 1;
+    const closePx = Number(c[lastIdx]);
+    const atr = calcAtr14(h, l, c);
+
+    // 1. EMA 200 trend context (advisory unless strictAll=true)
+    const ema200Arr = fullCloses.length >= 200 ? calcEmaSeries(fullCloses, 200) : null;
+    const ema200 = ema200Arr ? ema200Arr[ema200Arr.length - 1] : null;
+    if (ema200 != null && Number.isFinite(ema200)) {
+      const ok = dir === 'LONG' ? closePx >= ema200 : closePx <= ema200;
+      checks.push({ key: 'ema200', label: 'EMA200', ok, advisory: !ok && !strictAll, detail: `${fmtPrice(ema200)}` });
+      if (!ok) {
+        const msg = `Counter-trend (${dir} vs EMA200 ${fmtPrice(ema200)})`;
+        if (strictAll) blockers.push(msg); else warnings.push(msg);
+      }
+    } else {
+      checks.push({ key: 'ema200', label: 'EMA200', ok: null, detail: '<200 bars' });
+    }
+
+    // 2. ATR close buffer past trendline (advisory unless strictAll=true)
+    const tlPx = Number(trendline.lineAt(lastIdx));
+    const dist = dir === 'LONG' ? (closePx - tlPx) : (tlPx - closePx);
+    const bufAtr = atr > 0 ? dist / atr : 0;
+    const bufOk = atr > 0 && bufAtr >= minBufAtr;
+    checks.push({ key: 'buffer', label: 'Buffer', ok: bufOk, advisory: !bufOk && !strictAll, detail: `${bufAtr.toFixed(2)} ATR` });
+    if (!bufOk) {
+      const msg = `Tight break buffer (${bufAtr.toFixed(2)} ATR < ${minBufAtr})`;
+      if (strictAll) blockers.push(msg); else warnings.push(msg);
+    }
+
+    // 3. Volume confirmation (advisory unless strictAll=true)
+    const volRatio = v.length >= 6 ? calcVolumeRatio(v, 20) : null;
+    if (volRatio != null) {
+      const volOk = volRatio >= minVolRatio;
+      checks.push({ key: 'volume', label: 'Vol', ok: volOk, advisory: !volOk && !strictAll, detail: `${volRatio.toFixed(2)}x` });
+      if (!volOk) {
+        const msg = `Low volume (${volRatio.toFixed(2)}x < ${minVolRatio}x)`;
+        if (strictAll) blockers.push(msg); else warnings.push(msg);
+      }
+    } else {
+      checks.push({ key: 'volume', label: 'Vol', ok: null, detail: 'n/a' });
+    }
+
+    // 4. RSI exhaustion guard (hard blocker)
+    const rsi = calcRsi14(fullCloses);
+    if (rsi != null) {
+      const rsiOk = dir === 'LONG' ? rsi <= 72 : rsi >= 28;
+      checks.push({ key: 'rsi', label: 'RSI', ok: rsiOk, detail: `${rsi.toFixed(1)}` });
+      if (!rsiOk) blockers.push(dir === 'LONG' ? `Overbought exhaustion (RSI ${rsi.toFixed(1)} > 72)` : `Oversold exhaustion (RSI ${rsi.toFixed(1)} < 28)`);
+    }
+
+    // 5. Regime sanity — NO_CHOPPY (hard blocker proven by replay ablation)
+    if (regime === 'CHOPPY' && opts.blockChoppy !== false) {
+      checks.push({ key: 'regime', label: 'Regime', ok: false, detail: 'CHOPPY' });
+      blockers.push('Market regime is CHOPPY');
+    } else {
+      checks.push({ key: 'regime', label: 'Regime', ok: true, detail: regime });
+    }
+
+    // 6. Stale trendline break check (advisory warning when break happened > 6 bars ago)
+    const barsSinceBreak = (trendline.breakIndex >= 0 && lastIdx >= trendline.breakIndex) ? (lastIdx - trendline.breakIndex) : 0;
+    if (barsSinceBreak > 6) {
+      checks.push({ key: 'fresh', label: 'BreakAge', ok: false, advisory: true, detail: `${barsSinceBreak}b old` });
+      warnings.push(`Stale breakout (${barsSinceBreak} bars ago — avoid chasing late)`);
+    }
+
+    // 7. Chart pattern & wick-defense conflict warnings (never widens SL or hides NO_TRADE)
+    const patInfo = detectChartPatternsClient(ohlc);
+    if (dir === 'SHORT' && patInfo.supDefenses >= 3) {
+      checks.push({ key: 'sup_def', label: 'Wicks', ok: false, advisory: true, detail: `${patInfo.supDefenses}× sup` });
+      warnings.push(`SHORT into ${patInfo.supDefenses} repeated lower-wick support defenses`);
+    } else if (dir === 'LONG' && patInfo.resRejections >= 3) {
+      checks.push({ key: 'res_rej', label: 'Wicks', ok: false, advisory: true, detail: `${patInfo.resRejections}× res` });
+      warnings.push(`LONG into ${patInfo.resRejections} repeated upper-wick resistance rejections`);
+    }
+    const oppPat = patInfo.patterns.find((p) => (dir === 'SHORT' && p.bias === 'BULLISH') || (dir === 'LONG' && p.bias === 'BEARISH'));
+    if (oppPat) {
+      checks.push({ key: 'pattern', label: 'Pattern', ok: false, advisory: true, detail: oppPat.code });
+      warnings.push(`${dir} opposes ${oppPat.name} chart pattern`);
+    }
+    if (patInfo.patterns.some((p) => p.code === 'RANGE')) {
+      checks.push({ key: 'range', label: 'Range', ok: false, advisory: true, detail: 'CHOP BOX' });
+      warnings.push('Price inside tight consolidation range (fakeout risk)');
+    }
+
+    return {
+      passed: blockers.length === 0,
+      status: blockers.length === 0 ? 'FILTER_PASS' : 'FILTER_BLOCKED',
+      regime,
+      rsi,
+      volRatio,
+      bufAtr: Number(bufAtr.toFixed(2)),
+      barsSinceBreak,
+      patterns: patInfo.patterns,
+      supDefenses: patInfo.supDefenses,
+      resRejections: patInfo.resRejections,
+      checks,
+      blockers,
+      warnings,
+    };
+  }
+
+  const MARKET_SL_TP_PROFILES = {
+    CRYPTO: { slAtrBuf: 0.35, minSlAtr: 1.80, maxSlAtr: 3.50, maxEntryExtAtr: 1.00, fallbackSlAtr: 1.80, maxTp1Atr: 3.80, frontRunAtr: 0.15, roundNudge: true, vdaTax: 0.312, minSlCostMult: 3.0, roundtripBps: 34.0, spreadBps: 4.0, slipBps: 5.0, beBufferAtr: 0.15 },
+    NSE_EQUITY: { slAtrBuf: 0.25, minSlAtr: 1.35, maxSlAtr: 3.00, maxEntryExtAtr: 1.00, fallbackSlAtr: 1.50, maxTp1Atr: 3.00, frontRunAtr: 0.12, roundNudge: false, vdaTax: 0.0, minSlCostMult: 2.5, roundtripBps: 42.38, spreadBps: 3.0, slipBps: 5.0, beBufferAtr: 0.10 },
+    INDEX_FUTURES: { slAtrBuf: 0.25, minSlAtr: 1.35, maxSlAtr: 2.80, maxEntryExtAtr: 1.00, fallbackSlAtr: 1.50, maxTp1Atr: 3.00, frontRunAtr: 0.12, roundNudge: false, vdaTax: 0.0, minSlCostMult: 2.5, roundtripBps: 11.0, spreadBps: 1.5, slipBps: 2.5, beBufferAtr: 0.10 },
+    FOREX: { slAtrBuf: 0.20, minSlAtr: 1.20, maxSlAtr: 2.80, maxEntryExtAtr: 1.00, fallbackSlAtr: 1.50, maxTp1Atr: 2.80, frontRunAtr: 0.10, roundNudge: false, vdaTax: 0.0, minSlCostMult: 2.5, roundtripBps: 4.5, spreadBps: 1.5, slipBps: 1.0, beBufferAtr: 0.10 },
+    COMMODITY: { slAtrBuf: 0.30, minSlAtr: 1.40, maxSlAtr: 3.20, maxEntryExtAtr: 1.00, fallbackSlAtr: 1.75, maxTp1Atr: 3.20, frontRunAtr: 0.15, roundNudge: true, vdaTax: 0.0, minSlCostMult: 2.5, roundtripBps: 12.0, spreadBps: 2.0, slipBps: 3.0, beBufferAtr: 0.12 },
+  };
+  const RULE_SWITCHES = {
+    costFilterEnabled: true,
+    maxCostR: 0.2,
+    disable15mSignals: true,
+    nseCashNoOvernightShort: true,
+    enforceFillRrGate: true,
+    minFillRr: 1.5,
+    disableQualityScoreGating: true,
+    forceHybridStopMode: true,
+  };
+
+  function _normDir(raw) {
+    const u = String(raw || '').trim().toUpperCase();
+    if (u === 'LONG' || u === 'BUY' || u === 'BULLISH') return 'LONG';
+    if (u === 'SHORT' || u === 'SELL' || u === 'BEARISH') return 'SHORT';
+    return '';
+  }
+
+  function _fnv1aHex(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  function computeSignalId(parts = {}) {
+    const sym = String(parts.symbol || 'UNKNOWN').trim().toUpperCase();
+    const tf = String(parts.tf || parts.sourceTf || parts.timeframe || '').trim().toLowerCase();
+    const dir = _normDir(parts.direction) || 'UNK';
+    const norm = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v).toFixed(_pxDec(v)) : 'na');
+    const ts = parts.candleTs != null ? String(parts.candleTs) : (parts.lastCandleTs != null ? String(parts.lastCandleTs) : 'na');
+    return `sig_${_fnv1aHex(`${sym}|${tf}|${dir}|${norm(parts.entry)}|${norm(parts.sl)}|${norm(parts.tp1)}|${ts}`)}`;
+  }
+
+  function validateTradePlanGeometry(box, currentPrice, opts = {}) {
+    if (!box || typeof box !== 'object') {
+      return { valid: false, status: 'INVALID_TRADE_PLAN', reason: 'Missing trade plan.', signalId: null };
+    }
+    const dir = _normDir(box.direction);
+    const entry = Number(box.entry);
+    const sl = Number(box.sl != null ? box.sl : box.current_sl);
+    const tp1 = Number(box.tp1);
+    const hasTp2 = box.tp2 != null && box.tp2 !== '' && Number.isFinite(Number(box.tp2)) && Number(box.tp2) > 0;
+    const tp2 = hasTp2 ? Number(box.tp2) : null;
+    const hasTp3 = box.tp3 != null && box.tp3 !== '' && Number.isFinite(Number(box.tp3)) && Number(box.tp3) > 0;
+    const tp3 = hasTp3 ? Number(box.tp3) : null;
+    const signalId = box.signalId || box.signal_id || computeSignalId({
+      symbol: box.symbol || opts.symbol,
+      tf: box.sourceTf || box.timeframe || opts.tf,
+      direction: dir || box.direction,
+      entry,
+      sl,
+      tp1,
+      candleTs: box.lastCandleTs || box.last_candle_ts || opts.lastCandleTs,
+    });
+    if (!box.signalId) box.signalId = signalId;
+
+    const rawStatus = String(box.status || box.signalDecision || '').trim().toUpperCase();
+    const nowMs = opts.nowMs != null ? Number(opts.nowMs) : Date.now();
+    const expRaw = box.expiresAt != null ? box.expiresAt : box.expires_at;
+    const expMs = expRaw != null ? (typeof expRaw === 'number' ? expRaw : Date.parse(String(expRaw))) : NaN;
+    if (rawStatus === 'EXPIRED' || (Number.isFinite(expMs) && expMs > 0 && nowMs > expMs)) {
+      return { valid: false, status: 'EXPIRED', reason: 'Signal has expired.', signalId };
+    }
+
+    if (dir !== 'LONG' && dir !== 'SHORT') {
+      return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `Invalid direction: ${box.direction}`, signalId };
+    }
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1) || entry <= 0 || sl <= 0 || tp1 <= 0) {
+      return { valid: false, status: 'INVALID_TRADE_PLAN', reason: 'Entry, SL, and TP1 must be positive finite numbers.', signalId };
+    }
+    if (dir === 'LONG') {
+      if (!(sl < entry && entry < tp1)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `LONG geometry requires sl (${fmtPrice(sl)}) < entry (${fmtPrice(entry)}) < tp1 (${fmtPrice(tp1)}).`, signalId };
+      }
+      if (tp2 != null && !(tp1 < tp2)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `LONG geometry requires tp1 (${fmtPrice(tp1)}) < tp2 (${fmtPrice(tp2)}).`, signalId };
+      }
+      if (tp3 != null && !(tp2 != null ? tp2 < tp3 : tp1 < tp3)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `LONG geometry requires tp3 (${fmtPrice(tp3)}) above prior target.`, signalId };
+      }
+    } else {
+      if (!(tp1 < entry && entry < sl)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `SHORT geometry requires tp1 (${fmtPrice(tp1)}) < entry (${fmtPrice(entry)}) < sl (${fmtPrice(sl)}).`, signalId };
+      }
+      if (tp2 != null && !(tp2 < tp1)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `SHORT geometry requires tp2 (${fmtPrice(tp2)}) < tp1 (${fmtPrice(tp1)}).`, signalId };
+      }
+      if (tp3 != null && !(tp2 != null ? tp3 < tp2 : tp3 < tp1)) {
+        return { valid: false, status: 'INVALID_TRADE_PLAN', reason: `SHORT geometry requires tp3 (${fmtPrice(tp3)}) below prior target.`, signalId };
+      }
+    }
+
+    const cp = currentPrice != null ? Number(currentPrice) : NaN;
+    if (Number.isFinite(cp) && cp > 0) {
+      if (dir === 'LONG' && cp <= sl) {
+        return { valid: false, status: 'SL_HIT', reason: `Current price ${fmtPrice(cp)} <= LONG SL ${fmtPrice(sl)}.`, signalId };
+      }
+      if (dir === 'SHORT' && cp >= sl) {
+        return { valid: false, status: 'SL_HIT', reason: `Current price ${fmtPrice(cp)} >= SHORT SL ${fmtPrice(sl)}.`, signalId };
+      }
+    }
+    return { valid: true, status: 'OK', reason: 'OK', signalId };
+  }
+
+  function _normSlTpMarket(market) {
+    const m = String(market || 'CRYPTO').trim().toUpperCase();
+    if (MARKET_SL_TP_PROFILES[m]) return m;
+    if (m === 'NSE' || m === 'EQUITY' || m === 'STOCKS') return 'NSE_EQUITY';
+    if (m === 'FUTURES' || m === 'FNO' || m === 'INDEX') return 'INDEX_FUTURES';
+    if (m === 'FX' || m === 'CURRENCY') return 'FOREX';
+    if (m === 'GOLD' || m === 'SILVER' || m === 'MCX') return 'COMMODITY';
+    return 'CRYPTO';
+  }
+
+  function nudgeOffRoundNumber(sl, direction, atr, refPrice) {
+    const p = Math.abs(Number(refPrice || sl || 0));
+    const step = p >= 10000 ? 1000 : (p >= 1000 ? 100 : (p >= 100 ? 10 : (p >= 10 ? 1 : (p >= 1 ? 0.5 : 0))));
+    if (!step) return { sl, nudged: false };
+    const nearest = Math.round(sl / step) * step;
+    const prox = Math.max(atr * 0.12, step * 0.05);
+    if (Math.abs(sl - nearest) > prox) return { sl, nudged: false };
+    const off = Math.max(atr * 0.15, step * 0.06, p * 0.0006);
+    if (direction === 'LONG') {
+      const n = nearest - off;
+      return { sl: n < sl ? n : sl - off * 0.5, nudged: true };
+    }
+    const n = nearest + off;
+    return { sl: n > sl ? n : sl + off * 0.5, nudged: true };
+  }
+
+  function computePositionSizeAndTax({ market = 'CRYPTO', capitalInr = 100000, riskPct = 0.5, entry = 0, sl = 0, tp1 = 0, fxToInr = null } = {}) {
+    const mkt = _normSlTpMarket(market);
+    const prof = MARKET_SL_TP_PROFILES[mkt];
+    const cap = Math.max(0, Number(capitalInr) || 0);
+    const rPct = Math.max(0, Math.min(2.0, Number(riskPct) || 0));
+    const riskPerUnit = Math.abs(Number(entry) - Number(sl));
+    const riskAmt = cap * (rPct / 100);
+    const needsFx = mkt === 'CRYPTO' || mkt === 'COMMODITY';
+    const fx = (fxToInr != null && Number(fxToInr) > 0) ? Number(fxToInr) : null;
+    const fxMissing = needsFx && !fx;
+    let qty = null;
+    if (!fxMissing && riskPerUnit > 0 && cap > 0 && rPct > 0) {
+      const riskQuote = needsFx ? (riskAmt / fx) : riskAmt;
+      const rawQty = riskQuote / riskPerUnit;
+      qty = mkt === 'CRYPTO' ? Number(rawQty.toFixed(6)) : Math.floor(rawQty);
+    }
+    const rr1 = (riskPerUnit > 0 && Number(tp1) > 0) ? Math.abs(Number(tp1) - Number(entry)) / riskPerUnit : 0;
+    const bePreTax = rr1 > 0 ? Number(((1 / (1 + rr1)) * 100).toFixed(1)) : null;
+    const bePostTax = (rr1 > 0 && prof.vdaTax > 0) ? Number(((1 / (1 + rr1 * (1 - prof.vdaTax))) * 100).toFixed(1)) : null;
+    return { market: mkt, capitalInr: cap, riskPct: rPct, riskAmountInr: Number(riskAmt.toFixed(2)), qty, fxMissing, fxToInr: fx, bePreTaxPct: bePreTax, bePostTaxPct: bePostTax, vdaTaxPct: prof.vdaTax * 100 };
+  }
+
+  function buildTradeBoxLevels(ohlc, trendline, obSetup, opts = {}) {
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    const c = (ohlc && ohlc.c) || [];
+    const tArr = (ohlc && ohlc.t) || [];
+    if (c.length < 10) return null;
+    const candleIdx = c.length >= 2 ? c.length - 2 : c.length - 1;
+    // Use completed bars for volatility/regime so forming WS ticks do not distort ATR or regime.
+    const evalOhlc = c.length >= 12
+      ? {
+          o: (ohlc.o || []).slice(0, c.length - 1),
+          h: h.slice(0, c.length - 1),
+          l: l.slice(0, c.length - 1),
+          c: c.slice(0, c.length - 1),
+          v: (ohlc.v || []).slice(0, c.length - 1),
+          t: tArr.slice(0, c.length - 1),
+        }
+      : ohlc;
+    const atr = calcAtr14(evalOhlc.h, evalOhlc.l, evalOhlc.c);
+    const mkt = _normSlTpMarket(opts.market || 'CRYPTO');
+    const prof = MARKET_SL_TP_PROFILES[mkt];
+    const rules = { ...RULE_SWITCHES, ...(opts.rulesOverride || {}) };
+    const rawMode = String(opts.slTpMode || 'HYBRID').toUpperCase();
+    const mode = (rules.forceHybridStopMode && rawMode === 'STRUCTURE_ONLY') ? 'HYBRID' : rawMode;
+    const trailMode = String(opts.trailMode || 'ATR').toUpperCase();
+    const minRr = Math.max(1.5, Number(opts.minRr || 1.5));
+    const maxSlAtr = Number(opts.maxSlAtr != null ? opts.maxSlAtr : prof.maxSlAtr);
+    const maxEntryExtAtr = Number(opts.maxEntryExtAtr != null ? opts.maxEntryExtAtr : prof.maxEntryExtAtr);
+    const currentPrice = (opts.currentPrice != null && Number.isFinite(Number(opts.currentPrice)) && Number(opts.currentPrice) > 0)
+      ? Number(opts.currentPrice)
+      : Number(c[c.length - 1]);
+    const lastCandleTs = opts.lastCandleTs != null ? opts.lastCandleTs : (tArr[candleIdx] != null ? tArr[candleIdx] : null);
+    const calculatedAt = new Date().toISOString();
+    const sym = String(opts.symbol || (obSetup && obSetup.symbol) || '').toUpperCase();
+    const tfStr = String(opts.tf || '');
+    const retBlocked = Boolean(opts.returnBlocked);
+
+    const _finalize = (box, extra = {}) => {
+      const boxAtr = Number(box.atr || atr || 0);
+      const entryNum = Number(box.entry);
+      const riskUnit = Math.abs(entryNum - Number(box.sl));
+      const slPct = entryNum > 0 ? Number(((riskUnit / entryNum) * 100).toFixed(2)) : null;
+      const slAtr = boxAtr > 0 ? Number((riskUnit / boxAtr).toFixed(2)) : null;
+      const atrBuf = extra.atrBuffer != null ? Number(extra.atrBuffer) : (boxAtr > 0 ? Number((boxAtr * prof.slAtrBuf).toFixed(_pxDec(entryNum))) : null);
+      const rtCostFrac = prof.roundtripBps / 10000.0;
+      const rtCostPerUnit = entryNum > 0 ? (entryNum * rtCostFrac) : 0;
+      const costBeOffset = box.costBeOffset != null ? Number(box.costBeOffset) : Number(rtCostPerUnit.toFixed(_pxDec(entryNum)));
+      const costR = riskUnit > 0 ? Number((rtCostFrac * entryNum / riskUnit).toFixed(4)) : 999;
+      const feeDragR = Number(costR.toFixed(2));
+      const oneWaySlipFrac = ((prof.spreadBps || 0) / 2 + (prof.slipBps || 0)) / 10000.0;
+      const fillPx = box.direction === 'LONG' ? entryNum * (1 + oneWaySlipFrac) : entryNum * (1 - oneWaySlipFrac);
+      const riskAtFill = box.direction === 'LONG' ? (fillPx - Number(box.sl)) : (Number(box.sl) - fillPx);
+      const rewardAtFill = box.direction === 'LONG' ? (Number(box.tp1) - fillPx) : (fillPx - Number(box.tp1));
+      const rrAtFill = riskAtFill > 0 ? Number((rewardAtFill / riskAtFill).toFixed(2)) : 0;
+      const out = {
+        ...box,
+        symbol: box.symbol || sym,
+        atr: boxAtr,
+        slPct: box.slPct != null ? box.slPct : slPct,
+        slAtr: box.slAtr != null ? box.slAtr : slAtr,
+        atrBuffer: box.atrBuffer != null ? box.atrBuffer : atrBuf,
+        costBeOffset,
+        costR,
+        feeDragR: box.feeDragR != null ? box.feeDragR : feeDragR,
+        rrAtFill,
+        roundtripBps: prof.roundtripBps,
+        tradeEligibility: (mkt === 'NSE_EQUITY' && box.direction === 'SHORT') ? 'futures only' : 'cash_or_futures',
+        structuralRef: box.structuralRef || extra.structuralRef || box.slBasis || '',
+        invalidationReason: box.invalidationReason || extra.invalidationReason || (box.direction === 'LONG' ? `Price <= SL ${fmtPrice(box.sl)} invalidates bullish structure` : `Price >= SL ${fmtPrice(box.sl)} invalidates bearish structure`),
+        calculatedAt: box.calculatedAt || calculatedAt,
+        lastCandleTs: box.lastCandleTs != null ? box.lastCandleTs : lastCandleTs,
+        trailMode,
+        signalId: box.signalId || computeSignalId({ symbol: box.symbol || sym, tf: box.sourceTf || tfStr, direction: box.direction, entry: box.entry, sl: box.sl, tp1: box.tp1, candleTs: box.lastCandleTs != null ? box.lastCandleTs : lastCandleTs }),
+      };
+      if (out.quality && rules.disableQualityScoreGating) {
+        out.quality = { ...out.quality, validated: false, status: 'not validated', label: 'not validated' };
+      }
+      const geo = validateTradePlanGeometry(out, currentPrice, { symbol: out.symbol, tf: out.sourceTf, lastCandleTs: out.lastCandleTs });
+      out.geometry = geo;
+      if (!geo.valid) {
+        out.valid = false;
+        out.status = geo.status;
+        out.signalDecision = geo.status;
+        out.blockReason = geo.reason;
+        return retBlocked ? out : null;
+      }
+      if (rules.disable15mSignals && String(out.sourceTf || tfStr).toLowerCase() === '15m' && out.source !== 'LOCKED_ALERT') {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = 'TIMEFRAME_15M_DISABLED (15m signals are turned off)';
+        return retBlocked ? out : null;
+      }
+      if (rules.nseCashNoOvernightShort && mkt === 'NSE_EQUITY' && out.direction === 'SHORT' && out.source !== 'LOCKED_ALERT') {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = 'FUTURES_ONLY (NSE cash stocks disallow overnight SHORT)';
+        return retBlocked ? out : null;
+      }
+      if (out.status === 'NO_TRADE' || extra.blockReason) {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = extra.blockReason || out.blockReason || 'GUARDRAIL_BLOCK';
+        return retBlocked ? out : null;
+      }
+      if (rules.costFilterEnabled && costR > rules.maxCostR + 1e-12 && out.source !== 'LOCKED_ALERT') {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = `COST_R_EXCEEDS_MAX (cost_R=${costR.toFixed(3)} > ${rules.maxCostR.toFixed(2)}; ${prof.roundtripBps} bps RT)`;
+        if (out.quality) {
+          out.quality = { ...out.quality, passed: false, blockers: [...(out.quality.blockers || []), out.blockReason] };
+        }
+        return retBlocked ? out : null;
+      }
+      if (rules.enforceFillRrGate && rrAtFill + 1e-9 < rules.minFillRr && out.source !== 'LOCKED_ALERT') {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = `FILL_RR_BELOW_MIN (R:R at fill ${rrAtFill.toFixed(2)} < ${rules.minFillRr.toFixed(2)})`;
+        if (out.quality) {
+          out.quality = { ...out.quality, passed: false, blockers: [...(out.quality.blockers || []), out.blockReason] };
+        }
+        return retBlocked ? out : null;
+      }
+      if (maxSlAtr > 0 && slAtr != null && slAtr > maxSlAtr + 1e-6 && out.source !== 'LOCKED_ALERT') {
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = `STOP_DISTANCE_TOO_LARGE (${slAtr.toFixed(2)}×ATR > ${maxSlAtr.toFixed(2)}×ATR)`;
+        if (out.quality) {
+          out.quality = { ...out.quality, passed: false, status: 'NO_TRADE', blockers: [...(out.quality.blockers || []), out.blockReason] };
+        }
+        return retBlocked ? out : null;
+      }
+      const extDist = out.direction === 'LONG' ? (currentPrice - out.entry) : (out.entry - currentPrice);
+      const isExtended = boxAtr > 0 && maxEntryExtAtr > 0 && extDist > boxAtr * maxEntryExtAtr;
+      if (opts.requireRetest && !extra.serverDecision) {
+        out.valid = true;
+        out.status = 'OK';
+        out.signalDecision = 'WAIT_FOR_RETEST';
+      } else if (isExtended && !extra.serverDecision && out.source !== 'LOCKED_ALERT') {
+        out.valid = true;
+        out.status = 'OK';
+        out.signalDecision = 'WAIT_FOR_PULLBACK';
+        out.entryExtensionAtr = Number((extDist / boxAtr).toFixed(2));
+      } else if (!out.signalDecision) {
+        out.valid = true;
+        out.status = 'OK';
+        out.signalDecision = out.direction === 'LONG' ? 'BUY_SETUP' : 'SELL_SETUP';
+      } else {
+        out.valid = true;
+        out.status = 'OK';
+      }
+      return out;
+    };
+
+    // Strict timeframe match guard: never overlay a 15m OB setup onto a 1H/4H/1D chart
+    const obTf = obSetup && obSetup.timeframe ? String(obSetup.timeframe).toLowerCase() : (obSetup ? '15m' : '');
+    const obTfMatches = Boolean(obSetup && (!tfStr || obTf === tfStr.toLowerCase()));
+
+    // Prefer backend Dynamic SL/TP Engine output when attached (single source of truth)
+    if (obTfMatches && obSetup && obSetup.dynamic_plan && obSetup.dynamic_plan.sl && obSetup.dynamic_plan.tp1) {
+      const dp = obSetup.dynamic_plan;
+      const dpVerdict = String(dp.verdict || '').toUpperCase();
+      const dpDec = String(dp.signal_decision || '').toUpperCase();
+      const dir = _normDir(dp.direction || obSetup.trade_direction || obSetup.direction) || 'LONG';
+      const entry = Number(dp.entry || obSetup.z_level);
+      const sl = Number(dp.sl);
+      const tp1 = Number(dp.tp1);
+      const tp2 = dp.tp2 != null && Number(dp.tp2) > 0 ? Number(dp.tp2) : null;
+      const tp3 = dp.tp3 != null && Number(dp.tp3) > 0 ? Number(dp.tp3) : null;
       const risk = Math.abs(entry - sl);
-      const reward1 = Math.abs(tp1 - entry);
-      if (risk > 0 && reward1 / risk >= 1.49) {
-        const tp2 = dir === 'LONG'
-          ? entry + Math.max(reward1 * 1.5, risk * 3.0)
-          : Math.max(0.000001, entry - Math.max(reward1 * 1.5, risk * 3.0));
+      if (['NO_TRADE', 'INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(dpVerdict) || ['NO_TRADE', 'INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(dpDec)) {
+        if (!retBlocked) return null;
         return {
-          direction: dir, entry, sl, tp1, tp2,
+          direction: dir, entry, sl, tp1, tp2, tp3,
+          rr1: dp.rr1 != null ? Number(dp.rr1) : null,
+          rr2: dp.rr2 != null ? Number(dp.rr2) : null,
+          rr3: dp.rr3 != null ? Number(dp.rr3) : null,
+          netRr1: dp.net_rr_tp1 != null ? Number(dp.net_rr_tp1) : null,
+          atr: Number(dp.atr14 || atr),
+          source: 'OB_SETUP', sourceTf: '15m', symbol: sym,
+          slBasis: dp.sl_basis || 'OB + ATR',
+          slPct: dp.sl_pct_distance != null ? Number(dp.sl_pct_distance) : (entry > 0 ? Number(((risk / entry) * 100).toFixed(2)) : null),
+          slAtr: dp.sl_atr_distance != null ? Number(dp.sl_atr_distance) : null,
+          atrBuffer: dp.atr_buffer != null ? Number(dp.atr_buffer) : null,
+          structuralRef: dp.structural_ref || dp.sl_basis || '',
+          invalidationReason: dp.invalidation_reason || '',
+          calculatedAt: dp.calculated_at || calculatedAt,
+          lastCandleTs: dp.last_candle_ts || lastCandleTs,
+          signalId: dp.signal_id || obSetup.signal_id || computeSignalId({ symbol: sym, tf: '15m', direction: dir, entry, sl, tp1, candleTs: dp.last_candle_ts || lastCandleTs }),
+          valid: false,
+          status: ['INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(dpDec || dpVerdict) ? (dpDec || dpVerdict) : 'NO_TRADE',
+          signalDecision: dpDec || dpVerdict || 'NO_TRADE',
+          blockReason: dp.block_reason || (Array.isArray(dp.blockers) && dp.blockers[0]) || dp.explanation || 'Server blocked setup',
+          quality: { passed: false, status: dpVerdict || 'NO_TRADE', regime: dp.regime || classifyRegime(ohlc, opts.fullCloses), score: dp.quality_score && dp.quality_score.score, newsSentiment: dp.news_context && dp.news_context.sentiment, checks: [], blockers: dp.blockers || [] },
+        };
+      }
+      if (risk > 0 && Math.abs(tp1 - entry) / risk >= 1.5 - 1e-6) {
+        return _finalize({
+          direction: dir, entry, sl, tp1, tp2, tp3,
+          entryZoneLow: Number(obSetup.ob_low || entry - risk * 0.15),
+          entryZoneHigh: Number(obSetup.ob_high || entry + risk * 0.15),
+          rr1: Number(dp.rr1 || (Math.abs(tp1 - entry) / risk).toFixed(2)),
+          rr2: tp2 != null ? Number(dp.rr2 || (Math.abs(tp2 - entry) / risk).toFixed(2)) : null,
+          rr3: tp3 != null ? Number(dp.rr3 || (Math.abs(tp3 - entry) / risk).toFixed(2)) : null,
+          netRr1: dp.net_rr_tp1 != null ? Number(dp.net_rr_tp1) : null,
+          atr: Number(dp.atr14 || atr),
+          source: 'OB_SETUP', sourceTf: '15m',
+          slBasis: dp.sl_basis || 'OB + ATR',
+          slPct: dp.sl_pct_distance != null ? Number(dp.sl_pct_distance) : null,
+          slAtr: dp.sl_atr_distance != null ? Number(dp.sl_atr_distance) : null,
+          atrBuffer: dp.atr_buffer != null ? Number(dp.atr_buffer) : null,
+          structuralRef: dp.structural_ref || dp.sl_basis || '',
+          invalidationReason: dp.invalidation_reason || '',
+          calculatedAt: dp.calculated_at || calculatedAt,
+          lastCandleTs: dp.last_candle_ts || lastCandleTs,
+          signalId: dp.signal_id || obSetup.signal_id || null,
+          signalDecision: dpDec || null,
+          noiseFloorApplied: Boolean(dp.noise_floor_applied),
+          roundNudged: Boolean(dp.round_nudge_applied),
+          costBeOffset: dp.scale_out_plan && dp.scale_out_plan.true_be_offset != null ? Number(dp.scale_out_plan.true_be_offset) : undefined,
+          feeDragR: dp.scale_out_plan && dp.scale_out_plan.fee_drag_r != null ? Number(dp.scale_out_plan.fee_drag_r) : undefined,
+          scaleOutNote: `50% @ TP1 → TRUE BE (${trailMode})`,
+          newsContext: dp.news_context || null,
+          quality: { passed: true, status: 'OB_MTF', regime: dp.regime || classifyRegime(ohlc, opts.fullCloses), score: dp.quality_score && dp.quality_score.score, checks: [], blockers: [] },
+        }, { serverDecision: Boolean(dpDec) });
+      }
+    }
+
+    if (obTfMatches && obSetup && obSetup.z_level && obSetup.invalidation && obSetup.primary_target) {
+      const dir = _normDir(obSetup.trade_direction || obSetup.direction) || 'LONG';
+      const entry = Number(obSetup.z_level);
+      let sl = Number(obSetup.invalidation);
+      let noiseFloorApplied = false;
+      let slBasis = `OB ${dir === 'LONG' ? 'low' : 'high'} ${dir === 'LONG' ? '-' : '+'} ${prof.slAtrBuf.toFixed(2)}×ATR`;
+      if (mode === 'HYBRID' && atr > 0 && Math.abs(entry - sl) < atr * prof.minSlAtr) {
+        sl = dir === 'LONG' ? entry - atr * prof.minSlAtr : entry + atr * prof.minSlAtr;
+        noiseFloorApplied = true;
+        slBasis += ` → ${prof.minSlAtr.toFixed(2)}×ATR floor`;
+      }
+      let roundNudged = false;
+      if (prof.roundNudge && atr > 0) {
+        const res = nudgeOffRoundNumber(sl, dir, atr, entry);
+        sl = res.sl; roundNudged = res.nudged;
+        if (roundNudged) slBasis += ' + round nudge';
+      }
+      const risk = Math.abs(entry - sl);
+      const rawTp1 = Number(obSetup.primary_target);
+      const maxTp1Dist = Math.max(risk * minRr, atr * prof.maxTp1Atr);
+      const tp1 = (risk > 0 && atr > 0 && Math.abs(rawTp1 - entry) > maxTp1Dist)
+        ? (dir === 'LONG' ? entry + Math.min(risk * 2.0, maxTp1Dist) : Math.max(0.000001, entry - Math.min(risk * 2.0, maxTp1Dist)))
+        : rawTp1;
+      const reward1 = Math.abs(tp1 - entry);
+      if (risk > 0 && reward1 / risk >= minRr - 1e-6) {
+        const tp2 = dir === 'LONG'
+          ? entry + Math.max(reward1 * 1.35, risk * 2.0)
+          : Math.max(0.000001, entry - Math.max(reward1 * 1.35, risk * 2.0));
+        const tp3 = dir === 'LONG'
+          ? entry + Math.max(Math.abs(tp2 - entry) * 1.35, risk * 3.0)
+          : Math.max(0.000001, entry - Math.max(Math.abs(tp2 - entry) * 1.35, risk * 3.0));
+        return _finalize({
+          direction: dir, entry, sl, tp1, tp2, tp3,
           entryZoneLow: Number(obSetup.ob_low || entry - risk * 0.15),
           entryZoneHigh: Number(obSetup.ob_high || entry + risk * 0.15),
           rr1: Number((reward1 / risk).toFixed(2)),
           rr2: Number((Math.abs(tp2 - entry) / risk).toFixed(2)),
-          atr, source: 'OB_SETUP',
-        };
+          rr3: Number((Math.abs(tp3 - entry) / risk).toFixed(2)),
+          atr, source: 'OB_SETUP', sourceTf: '15m',
+          slBasis, structuralRef: `OB ${dir === 'LONG' ? 'low' : 'high'} ${obSetup.ob_low != null ? fmtPrice(dir === 'LONG' ? obSetup.ob_low : obSetup.ob_high) : fmtPrice(obSetup.invalidation)}`,
+          signalId: obSetup.signal_id || null,
+          signalDecision: obSetup.signal_decision ? String(obSetup.signal_decision).toUpperCase() : null,
+          noiseFloorApplied, roundNudged,
+          scaleOutNote: `50% @ TP1 → BE (${trailMode})`,
+          quality: { passed: true, status: 'OB_MTF', regime: classifyRegime(ohlc, opts.fullCloses), checks: [], blockers: [] },
+        });
       }
     }
 
     if (trendline && trendline.broken && atr > 0) {
-      const dir = trendline.direction;
-      const entry = lastC;
-      const risk = Math.max(atr * 1.35, entry * 0.0025);
-      const sl = dir === 'LONG' ? entry - risk : entry + risk;
-      const tp1 = dir === 'LONG' ? entry + risk * 2.0 : Math.max(0.000001, entry - risk * 2.0);
-      const tp2 = dir === 'LONG' ? entry + risk * 3.2 : Math.max(0.000001, entry - risk * 3.2);
+      const quality = evaluateSignalQuality(ohlc, trendline, opts);
+      const dir = _normDir(trendline.direction) || 'LONG';
+      // Anchor entry strictly to last completed candle close so live WS ticks never repaint levels mid-bar.
+      const entryIdx = candleIdx;
+      const entry = Number(c[entryIdx]);
+
+      // Swing invalidation + ATR buffer (HYBRID / STRUCTURE_ONLY) or pure ATR (ATR_ONLY)
+      let sl;
+      let slBasis;
+      let structuralRef = '';
+      let noiseFloorApplied = false;
+      const tailStart = Math.max(0, entryIdx - 18);
+      if (mode === 'ATR_ONLY') {
+        sl = dir === 'LONG' ? entry - atr * prof.fallbackSlAtr : entry + atr * prof.fallbackSlAtr;
+        slBasis = `ATR_ONLY (${prof.fallbackSlAtr.toFixed(2)}×ATR)`;
+        structuralRef = `Pure ATR (${prof.fallbackSlAtr.toFixed(2)}×ATR)`;
+      } else {
+        const swingCands = dir === 'LONG'
+          ? l.slice(tailStart, entryIdx).filter((v) => v > 0 && v < entry)
+          : h.slice(tailStart, entryIdx).filter((v) => v > entry);
+        const swingAnchor = swingCands.length ? (dir === 'LONG' ? Math.min(...swingCands) : Math.max(...swingCands)) : null;
+        if (swingAnchor != null) {
+          sl = dir === 'LONG' ? swingAnchor - atr * prof.slAtrBuf : swingAnchor + atr * prof.slAtrBuf;
+          slBasis = `Swing ${dir === 'LONG' ? 'low' : 'high'} ${dir === 'LONG' ? '-' : '+'} ${prof.slAtrBuf.toFixed(2)}×ATR`;
+          structuralRef = `Swing ${dir === 'LONG' ? 'low' : 'high'} ${fmtPrice(swingAnchor)}`;
+        } else {
+          sl = dir === 'LONG' ? entry - atr * prof.fallbackSlAtr : entry + atr * prof.fallbackSlAtr;
+          slBasis = `ATR fallback (${prof.fallbackSlAtr.toFixed(2)}×ATR)`;
+          structuralRef = `ATR fallback (${prof.fallbackSlAtr.toFixed(2)}×ATR)`;
+        }
+        if (mode === 'HYBRID' && Math.abs(entry - sl) < atr * prof.minSlAtr) {
+          sl = dir === 'LONG' ? entry - atr * prof.minSlAtr : entry + atr * prof.minSlAtr;
+          noiseFloorApplied = true;
+          slBasis += ` → ${prof.minSlAtr.toFixed(2)}×ATR floor`;
+        }
+      }
+      let roundNudged = false;
+      if (prof.roundNudge) {
+        const nud = nudgeOffRoundNumber(sl, dir, atr, entry);
+        sl = nud.sl; roundNudged = nud.nudged;
+        if (roundNudged) slBasis += ' + round nudge';
+      }
+
+      const risk = Math.max(Math.abs(entry - sl), entry * 0.0025);
+      sl = dir === 'LONG' ? entry - risk : entry + risk;
+
+      // Front-run nearest opposing swing level; skip if room < minRr
+      const levels = detectKeyLevels(ohlc, opts.srLookback || 4);
+      const frBuf = Math.max(atr * prof.frontRunAtr, entry * 0.001);
+      const oppArr = dir === 'LONG'
+        ? levels.filter((x) => x.kind === 'RES').map((x) => x.price - frBuf).filter((p) => p > entry).sort((a, b) => a - b)
+        : levels.filter((x) => x.kind === 'SUP').map((x) => x.price + frBuf).filter((p) => p > 0 && p < entry).sort((a, b) => b - a);
+      const nearestOpp = oppArr.length ? oppArr[0] : null;
+      let oppBlockedReason = null;
+      if (nearestOpp != null && Math.abs(nearestOpp - entry) / risk < minRr - 1e-6) {
+        quality.passed = false;
+        quality.status = 'FILTER_BLOCKED';
+        oppBlockedReason = `OPPOSING_LEVEL_TOO_CLOSE (${(Math.abs(nearestOpp - entry) / risk).toFixed(2)}R < ${minRr}R)`;
+        quality.blockers = [...(quality.blockers || []), oppBlockedReason];
+      }
+
+      if (opts.strictFilters !== false && !quality.passed) {
+        if (!retBlocked) return null;
+        return _finalize({
+          direction: dir, entry, sl,
+          tp1: dir === 'LONG' ? entry + risk * minRr : Math.max(0.000001, entry - risk * minRr),
+          tp2: dir === 'LONG' ? entry + risk * Math.max(2.0, minRr + 0.5) : Math.max(0.000001, entry - risk * Math.max(2.0, minRr + 0.5)),
+          tp3: dir === 'LONG' ? entry + risk * Math.max(3.0, minRr + 1.5) : Math.max(0.000001, entry - risk * Math.max(3.0, minRr + 1.5)),
+          rr1: minRr, rr2: Number(Math.max(2.0, minRr + 0.5).toFixed(2)), rr3: Number(Math.max(3.0, minRr + 1.5).toFixed(2)),
+          atr, source: 'TRENDLINE_BREAKOUT', sourceTf: tfStr,
+          slBasis, structuralRef, noiseFloorApplied, roundNudged,
+          status: 'NO_TRADE', signalDecision: 'NO_TRADE',
+          quality,
+        }, { blockReason: oppBlockedReason || (quality.blockers && quality.blockers[0]) || 'FILTER_BLOCKED' });
+      }
+
+      const maxTp1Dist = Math.max(risk * minRr, atr * prof.maxTp1Atr);
+      let tp1;
+      if (nearestOpp != null && Math.abs(nearestOpp - entry) <= maxTp1Dist && Math.abs(nearestOpp - entry) / risk >= minRr - 1e-6) {
+        tp1 = nearestOpp;
+      } else {
+        const d1 = Math.min(risk * Math.max(minRr, 1.5), maxTp1Dist);
+        tp1 = dir === 'LONG' ? entry + d1 : Math.max(0.000001, entry - d1);
+      }
+      const rr1 = Number((Math.abs(tp1 - entry) / risk).toFixed(2));
+      const tp2 = dir === 'LONG' ? entry + risk * Math.max(2.0, rr1 + 0.5) : Math.max(0.000001, entry - risk * Math.max(2.0, rr1 + 0.5));
+      const tp3 = dir === 'LONG' ? entry + risk * Math.max(3.0, Math.abs(tp2 - entry) / risk + 1.0) : Math.max(0.000001, entry - risk * Math.max(3.0, Math.abs(tp2 - entry) / risk + 1.0));
       const band = risk * 0.14;
-      return {
-        direction: dir, entry, sl, tp1, tp2,
+      return _finalize({
+        direction: dir, entry, sl, tp1, tp2, tp3,
         entryZoneLow: entry - band, entryZoneHigh: entry + band,
-        rr1: 2.0, rr2: 3.2, atr, source: 'TRENDLINE_BREAKOUT',
+        rr1,
+        rr2: Number((Math.abs(tp2 - entry) / risk).toFixed(2)),
+        rr3: Number((Math.abs(tp3 - entry) / risk).toFixed(2)),
+        atr, source: 'TRENDLINE_BREAKOUT', sourceTf: tfStr,
+        slBasis, structuralRef, noiseFloorApplied, roundNudged,
+        scaleOutNote: `50% @ TP1 → BE (${trailMode})`,
+        quality,
+      });
+    }
+
+    // Optional read-only reference SL/TP plan for NO_BREAKOUT charts (never an active/trackable signal)
+    if (opts.includeRefLevels && atr > 0) {
+      const ema50s = calcEmaSeries(c.slice(0, candleIdx + 1), Number(opts.emaFastPeriod || 50));
+      const ema200s = calcEmaSeries(c.slice(0, candleIdx + 1), Number(opts.emaSlowPeriod || 200));
+      const e50 = ema50s[ema50s.length - 1];
+      const e200 = ema200s[ema200s.length - 1];
+      const dir = (trendline && trendline.direction)
+        ? (_normDir(trendline.direction) || 'LONG')
+        : ((e50 != null && e200 != null) ? (e50 >= e200 ? 'LONG' : 'SHORT') : (c[candleIdx] >= (e50 || c[0]) ? 'LONG' : 'SHORT'));
+      const entry = Number(c[candleIdx]);
+      const tailStart = Math.max(0, candleIdx - 18);
+      const swingCands = dir === 'LONG'
+        ? l.slice(tailStart, candleIdx).filter((v) => v > 0 && v < entry)
+        : h.slice(tailStart, candleIdx).filter((v) => v > entry);
+      const swingAnchor = swingCands.length ? (dir === 'LONG' ? Math.min(...swingCands) : Math.max(...swingCands)) : null;
+      let sl;
+      let slBasis;
+      if (swingAnchor != null) {
+        sl = dir === 'LONG' ? swingAnchor - atr * prof.slAtrBuf : swingAnchor + atr * prof.slAtrBuf;
+        slBasis = `Ref swing ${dir === 'LONG' ? 'low' : 'high'} ${dir === 'LONG' ? '-' : '+'} ${prof.slAtrBuf.toFixed(2)}×ATR`;
+      } else {
+        sl = dir === 'LONG' ? entry - atr * prof.fallbackSlAtr : entry + atr * prof.fallbackSlAtr;
+        slBasis = `Ref ATR (${prof.fallbackSlAtr.toFixed(2)}×ATR)`;
+      }
+      if (Math.abs(entry - sl) < atr * prof.minSlAtr) {
+        sl = dir === 'LONG' ? entry - atr * prof.minSlAtr : entry + atr * prof.minSlAtr;
+        slBasis += ` → ${prof.minSlAtr.toFixed(2)}×ATR floor`;
+      }
+      if (prof.roundNudge) {
+        const nud = nudgeOffRoundNumber(sl, dir, atr, entry);
+        sl = nud.sl;
+        if (nud.nudged) slBasis += ' + round nudge';
+      }
+      const risk = Math.max(Math.abs(entry - sl), entry * 0.0025);
+      sl = dir === 'LONG' ? entry - risk : entry + risk;
+      const tp1 = dir === 'LONG' ? entry + risk * 1.5 : Math.max(0.000001, entry - risk * 1.5);
+      const tp2 = dir === 'LONG' ? entry + risk * 2.0 : Math.max(0.000001, entry - risk * 2.0);
+      const tp3 = dir === 'LONG' ? entry + risk * 3.0 : Math.max(0.000001, entry - risk * 3.0);
+      const refBox = {
+        direction: dir, entry, sl, tp1, tp2, tp3,
+        entryZoneLow: entry - risk * 0.14, entryZoneHigh: entry + risk * 0.14,
+        rr1: 1.5, rr2: 2.0, rr3: 3.0,
+        atr, source: 'REF_PLAN', sourceTf: tfStr, symbol: sym,
+        slBasis, structuralRef: slBasis,
+        slPct: entry > 0 ? Number(((risk / entry) * 100).toFixed(2)) : null,
+        slAtr: atr > 0 ? Number((risk / atr).toFixed(2)) : null,
+        atrBuffer: Number((atr * prof.slAtrBuf).toFixed(6)),
+        invalidationReason: dir === 'LONG' ? `Price <= SL ${fmtPrice(sl)} invalidates ref level` : `Price >= SL ${fmtPrice(sl)} invalidates ref level`,
+        calculatedAt, lastCandleTs, trailMode,
+        isReference: true, valid: false, status: 'REF_ONLY', signalDecision: 'NO_TRADE',
+        blockReason: 'NO_BREAKOUT (reference levels only)',
+        quality: { passed: false, status: 'NO_BREAKOUT', regime: classifyRegime(ohlc, opts.fullCloses), checks: [], blockers: ['No confirmed breakout yet'] },
       };
+      const rGeo = validateTradePlanGeometry(refBox, currentPrice, { symbol: sym, tf: tfStr, lastCandleTs });
+      refBox.geometry = rGeo;
+      refBox.signalId = computeSignalId({ symbol: sym, tf: tfStr, direction: dir, entry, sl, tp1, candleTs: lastCandleTs });
+      return rGeo.valid ? refBox : null;
     }
 
     return null;
@@ -235,8 +1016,36 @@
     const map = {
       '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000,
       '1h': 3600000, '2h': 7200000, '4h': 14400000, '1d': 86400000, '1w': 604800000,
+      '1M': 2592000000,
     };
     return map[s] || map[s.toLowerCase()] || 3600000;
+  }
+
+  function _fmtDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '—';
+    const mins = ms / 60000;
+    if (mins < 60) return `${Math.max(1, Math.round(mins))}m`;
+    const hrs = mins / 60;
+    if (hrs < 48) return `${hrs >= 10 ? Math.round(hrs) : Number(hrs.toFixed(1))}h`;
+    const days = hrs / 24;
+    if (days < 21) return `${Math.round(days)}d`;
+    return `${Math.round(days / 7)}w`;
+  }
+
+  function estimateTimeToLevel(entry, target, atr, tf) {
+    // Transparent volatility-scaled estimate (NOT a guaranteed clock target).
+    const dist = Math.abs(Number(target) - Number(entry));
+    const a = Number(atr);
+    if (!Number.isFinite(dist) || dist <= 0 || !Number.isFinite(a) || a <= 0) return null;
+    const minBars = Math.max(1, Math.ceil(dist / (a * 1.1)));
+    const maxBars = Math.max(minBars + 1, Math.ceil(dist / (a * 0.55)));
+    const barMs = tfDurationMs(tf);
+    return {
+      minBars,
+      maxBars,
+      label: `~${_fmtDuration(minBars * barMs)}–${_fmtDuration(maxBars * barMs)}`,
+      shortLabel: `~${_fmtDuration(maxBars * barMs)}`,
+    };
   }
 
   function formatCountdown(tf, nowMs = Date.now()) {
@@ -282,20 +1091,37 @@
     return sorted;
   }
 
+  function _roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+
   function _drawAxisPill(ctx, W, R, p) {
-    const x = W - R + 2;
-    const pw = Math.max(54, R - 4);
+    const x = W - R + 3;
+    const pw = Math.max(58, R - 6);
     const py = p.y - p.h / 2;
     ctx.fillStyle = p.bg;
-    ctx.fillRect(x, py, pw, p.h);
+    _roundRectPath(ctx, x, py, pw, p.h, 3);
+    ctx.fill();
     ctx.fillStyle = p.fg;
     ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(p.text, x + 3, py + 11);
+    const textY = p.subText ? py + 10.5 : py + p.h / 2 + 3.2;
+    ctx.fillText(p.text, x + 4, textY);
     if (p.subText) {
       ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = 'rgba(255,255,255,0.92)';
-      ctx.fillText(p.subText, x + 3, py + 22);
+      ctx.fillStyle = 'rgba(255,255,255,0.90)';
+      ctx.fillText(p.subText, x + 4, py + 21);
     }
   }
 
@@ -370,6 +1196,295 @@
     return zones.slice(0, 2);
   }
 
+  function calcSmaSeries(closes, period = 20) {
+    const arr = Array.isArray(closes) ? closes : [];
+    const out = new Array(arr.length).fill(null);
+    if (arr.length < period || period < 1) return out;
+    let sum = 0;
+    for (let i = 0; i < arr.length; i++) {
+      sum += Number(arr[i] || 0);
+      if (i >= period) sum -= Number(arr[i - period] || 0);
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  function calcBollingerSeries(closes, period = 20, mult = 2) {
+    const arr = Array.isArray(closes) ? closes : [];
+    const mid = calcSmaSeries(arr, period);
+    const upper = new Array(arr.length).fill(null);
+    const lower = new Array(arr.length).fill(null);
+    if (arr.length < period || period < 2) return { mid, upper, lower };
+    for (let i = period - 1; i < arr.length; i++) {
+      const m = mid[i];
+      let sq = 0;
+      for (let j = i - period + 1; j <= i; j++) {
+        const d = Number(arr[j] || 0) - m;
+        sq += d * d;
+      }
+      const sd = Math.sqrt(sq / period);
+      upper[i] = m + mult * sd;
+      lower[i] = m - mult * sd;
+    }
+    return { mid, upper, lower };
+  }
+
+  function calcRsiSeries(closes, period = 14) {
+    const arr = Array.isArray(closes) ? closes : [];
+    const out = new Array(arr.length).fill(null);
+    if (arr.length <= period || period < 2) return out;
+    let avgG = 0;
+    let avgL = 0;
+    for (let i = 1; i <= period; i++) {
+      const d = Number(arr[i]) - Number(arr[i - 1]);
+      if (d > 0) avgG += d; else avgL -= d;
+    }
+    avgG /= period;
+    avgL /= period;
+    out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+    for (let i = period + 1; i < arr.length; i++) {
+      const d = Number(arr[i]) - Number(arr[i - 1]);
+      avgG = (avgG * (period - 1) + (d > 0 ? d : 0)) / period;
+      avgL = (avgL * (period - 1) + (d < 0 ? -d : 0)) / period;
+      out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+    }
+    return out;
+  }
+
+  function calcMacdSeries(closes, fast = 12, slow = 26, sigP = 9) {
+    const arr = Array.isArray(closes) ? closes : [];
+    const ef = calcEmaSeries(arr, fast);
+    const es = calcEmaSeries(arr, slow);
+    const macd = arr.map((_, i) => (ef[i] != null && es[i] != null ? ef[i] - es[i] : null));
+    const valid = macd.filter((x) => x != null);
+    const sigValid = calcEmaSeries(valid, sigP);
+    const signal = new Array(arr.length).fill(null);
+    const hist = new Array(arr.length).fill(null);
+    let k = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (macd[i] != null) {
+        signal[i] = sigValid[k];
+        hist[i] = signal[i] != null ? macd[i] - signal[i] : null;
+        k++;
+      }
+    }
+    return { macd, signal, hist };
+  }
+
+  function detectFairValueGaps(ohlc, lookback = 60) {
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    const c = (ohlc && ohlc.c) || [];
+    const n = c.length;
+    if (n < 6) return [];
+    const lastCompleted = n - 2;
+    const startIdx = Math.max(2, lastCompleted - lookback);
+    const atr = calcAtr14(h, l, c) || Math.abs(c[lastCompleted] * 0.002);
+    const minGap = atr * 0.18;
+    const fvgs = [];
+    for (let i = lastCompleted; i >= startIdx; i--) {
+      // Bullish FVG: bar[i].low > bar[i-2].high (unfilled by later bars)
+      if (l[i] - h[i - 2] >= minGap) {
+        const unfilled = !l.slice(i + 1, lastCompleted + 1).some((px) => px <= h[i - 2]);
+        if (unfilled) {
+          fvgs.push({ kind: 'BULL_FVG', low: h[i - 2], high: l[i], startIx: i - 2 });
+        }
+      }
+      // Bearish FVG: bar[i-2].low > bar[i].high (unfilled by later bars)
+      if (l[i - 2] - h[i] >= minGap) {
+        const unfilled = !h.slice(i + 1, lastCompleted + 1).some((px) => px >= l[i - 2]);
+        if (unfilled) {
+          fvgs.push({ kind: 'BEAR_FVG', low: h[i], high: l[i - 2], startIx: i - 2 });
+        }
+      }
+      if (fvgs.length >= 3) break;
+    }
+    return fvgs;
+  }
+
+  function detectStructureBreaks(ohlc, left = 3, right = 3) {
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    const c = (ohlc && ohlc.c) || [];
+    const n = c.length;
+    if (n < left + right + 8) return [];
+    const lastCompleted = n - 2;
+    const pH = [];
+    const pL = [];
+    for (let i = left; i <= lastCompleted - right; i++) {
+      let isH = true;
+      let isL = true;
+      for (let j = i - left; j <= i + right; j++) {
+        if (j === i) continue;
+        if (h[j] >= h[i]) isH = false;
+        if (l[j] <= l[i]) isL = false;
+      }
+      if (isH) pH.push({ i, p: h[i] });
+      if (isL) pL.push({ i, p: l[i] });
+    }
+    const events = [];
+    let bias = 0;
+    const pivs = [...pH.map((x) => ({ ...x, t: 'H' })), ...pL.map((x) => ({ ...x, t: 'L' }))].sort((a, b) => a.i - b.i);
+    let lastHi = null;
+    let lastLo = null;
+    let pCursor = 0;
+    for (let k = left + right; k <= lastCompleted; k++) {
+      while (pCursor < pivs.length && pivs[pCursor].i + right <= k) {
+        const pv = pivs[pCursor++];
+        if (pv.t === 'H') lastHi = pv;
+        else lastLo = pv;
+      }
+      if (lastHi && !lastHi.broken && c[k] > lastHi.p) {
+        lastHi.broken = true;
+        events.push({ type: bias === -1 ? 'CHoCH' : 'BOS', direction: 'UP', i1: lastHi.i, i2: k, price: lastHi.p });
+        bias = 1;
+      }
+      if (lastLo && !lastLo.broken && c[k] < lastLo.p) {
+        lastLo.broken = true;
+        events.push({ type: bias === 1 ? 'CHoCH' : 'BOS', direction: 'DN', i1: lastLo.i, i2: k, price: lastLo.p });
+        bias = -1;
+      }
+    }
+    return events.slice(-3);
+  }
+
+  function calcVolumeProfile(ohlc, bins = 24) {
+    const h = (ohlc && ohlc.h) || [];
+    const l = (ohlc && ohlc.l) || [];
+    const c = (ohlc && ohlc.c) || [];
+    const v = (ohlc && ohlc.v) || [];
+    const n = Math.min(h.length, l.length, c.length, v.length);
+    if (n < 5) return null;
+    const minP = Math.min(...l.slice(0, n));
+    const maxP = Math.max(...h.slice(0, n));
+    const span = maxP - minP;
+    if (!Number.isFinite(span) || span <= 0) return null;
+    const bucketVol = new Array(bins).fill(0);
+    let totalVol = 0;
+    for (let i = 0; i < n; i++) {
+      const vi = Math.max(0, Number(v[i] || 0));
+      if (vi <= 0) continue;
+      const typ = (Number(h[i]) + Number(l[i]) + Number(c[i])) / 3;
+      const bi = Math.max(0, Math.min(bins - 1, Math.floor(((typ - minP) / span) * bins)));
+      bucketVol[bi] += vi;
+      totalVol += vi;
+    }
+    if (totalVol <= 0) return null;
+    let pocIdx = 0;
+    for (let i = 1; i < bins; i++) {
+      if (bucketVol[i] > bucketVol[pocIdx]) pocIdx = i;
+    }
+    let lo = pocIdx;
+    let hi = pocIdx;
+    let acc = bucketVol[pocIdx];
+    const target = totalVol * 0.70;
+    while (acc < target && (lo > 0 || hi < bins - 1)) {
+      const leftV = lo > 0 ? bucketVol[lo - 1] : -1;
+      const rightV = hi < bins - 1 ? bucketVol[hi + 1] : -1;
+      if (rightV >= leftV && hi < bins - 1) { hi++; acc += bucketVol[hi]; }
+      else if (lo > 0) { lo--; acc += bucketVol[lo]; }
+      else break;
+    }
+    const step = span / bins;
+    return {
+      minP,
+      maxP,
+      step,
+      maxVol: Math.max(...bucketVol, 1e-12),
+      buckets: bucketVol,
+      poc: minP + (pocIdx + 0.5) * step,
+      vah: minP + (hi + 1) * step,
+      val: minP + lo * step,
+    };
+  }
+
+  function drawOscillatorPane(ctx, layout, fullCloses, mode, isLight) {
+    if (!ctx || !layout || !mode || mode === 'none') return;
+    const { W, L, R, oscTop, oscBot, plotW, slotW, n } = layout;
+    const paneH = oscBot - oscTop;
+    if (paneH < 24 || !Array.isArray(fullCloses) || fullCloses.length < 16) return;
+    const offset = Math.max(0, fullCloses.length - n);
+    ctx.save();
+    ctx.fillStyle = isLight ? '#F8FAFC' : '#090F1B';
+    ctx.fillRect(L, oscTop, plotW, paneH);
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.20)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(L, oscTop + 0.5);
+    ctx.lineTo(L + plotW, oscTop + 0.5);
+    ctx.stroke();
+
+    if (mode === 'rsi') {
+      const rsi = calcRsiSeries(fullCloses, 14).slice(offset);
+      const yFor = (val) => oscTop + 6 + ((100 - val) / 100) * (paneH - 12);
+      ctx.fillStyle = isLight ? 'rgba(99,102,241,0.06)' : 'rgba(99,102,241,0.09)';
+      ctx.fillRect(L, yFor(70), plotW, yFor(30) - yFor(70));
+      [70, 50, 30].forEach((lv) => {
+        ctx.strokeStyle = lv === 50 ? 'rgba(148,163,184,0.22)' : 'rgba(129,140,248,0.40)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(L, yFor(lv)); ctx.lineTo(L + plotW, yFor(lv)); ctx.stroke();
+      });
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#818CF8';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      let started = false;
+      let lastRsi = null;
+      for (let i = 0; i < n; i++) {
+        if (rsi[i] == null) continue;
+        const x = L + (i + 0.5) * slotW;
+        const y = yFor(rsi[i]);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+        lastRsi = rsi[i];
+      }
+      if (started) ctx.stroke();
+      ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isLight ? '#4338CA' : '#A5B4FC';
+      ctx.fillText(`RSI(14) ${lastRsi != null ? lastRsi.toFixed(1) : '—'}`, L + 5, oscTop + 10);
+      ctx.fillStyle = isLight ? '#475569' : '#94A3B8';
+      ctx.fillText('70', W - R + 6, yFor(70) + 3);
+      ctx.fillText('30', W - R + 6, yFor(30) + 3);
+    } else if (mode === 'macd') {
+      const mObj = calcMacdSeries(fullCloses, 12, 26, 9);
+      const macd = mObj.macd.slice(offset);
+      const sig = mObj.signal.slice(offset);
+      const hist = mObj.hist.slice(offset);
+      const vals = [...macd, ...sig, ...hist].filter((x) => x != null && Number.isFinite(x));
+      if (!vals.length) { ctx.restore(); return; }
+      const absMax = Math.max(...vals.map(Math.abs), 1e-8);
+      const yFor = (val) => oscTop + 8 + ((absMax - val) / (2 * absMax)) * (paneH - 16);
+      const y0 = yFor(0);
+      ctx.strokeStyle = 'rgba(148,163,184,0.28)';
+      ctx.beginPath(); ctx.moveTo(L, y0); ctx.lineTo(L + plotW, y0); ctx.stroke();
+      const bw = Math.max(1, Math.min(10, slotW * 0.58));
+      for (let i = 0; i < n; i++) {
+        if (hist[i] == null) continue;
+        const yh = yFor(hist[i]);
+        ctx.fillStyle = hist[i] >= 0 ? 'rgba(8,153,129,0.58)' : 'rgba(242,54,69,0.58)';
+        ctx.fillRect(L + (i + 0.5) * slotW - bw / 2, Math.min(yh, y0), bw, Math.max(1, Math.abs(yh - y0)));
+      }
+      const _line = (arr, col) => {
+        ctx.strokeStyle = col; ctx.lineWidth = 1.25; ctx.beginPath();
+        let st = false;
+        for (let i = 0; i < n; i++) {
+          if (arr[i] == null) continue;
+          const x = L + (i + 0.5) * slotW, y = yFor(arr[i]);
+          if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+        }
+        if (st) ctx.stroke();
+      };
+      _line(macd, '#38BDF8');
+      _line(sig, '#F59E0B');
+      const lastH = [...hist].reverse().find((x) => x != null);
+      ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isLight ? '#0F172A' : '#E2E8F0';
+      ctx.fillText(`MACD(12,26,9) ${lastH != null ? (lastH >= 0 ? '+' : '') + lastH.toFixed(2) : '—'}`, L + 5, oscTop + 10);
+    }
+    ctx.restore();
+  }
+
   function _drawLabelChip(ctx, text, x, y, anchorY, fg, bg, borderCol, align = 'left') {
     ctx.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, monospace';
     const tw = ctx.measureText(text).width;
@@ -404,17 +1519,29 @@
     const { W, L, R, T, priceBot, plotW, slotW, n, priceY } = layout;
     const { c } = slice;
     const showEma = opts.showEma !== false;
+    const showSma = Boolean(opts.showSma);
+    const showBb = Boolean(opts.showBb);
     const showTrendline = opts.showTrendline !== false;
     const showRrBox = opts.showRrBox !== false;
     const showSr = Boolean(opts.showSr);
     const showOb = opts.showOb !== false;
+    const showFvg = Boolean(opts.showFvg);
+    const showBos = Boolean(opts.showBos);
+    const showVp = Boolean(opts.showVp);
     const showVwap = Boolean(opts.showVwap);
+    const emaFastP = Math.max(5, Math.min(200, Number(opts.emaFastPeriod || 50)));
+    const emaSlowP = Math.max(10, Math.min(300, Number(opts.emaSlowPeriod || 200)));
+    const smaP = Math.max(5, Math.min(200, Number(opts.smaPeriod || 20)));
+    const rrAlpha = Math.max(0.03, Math.min(0.24, Number(opts.rrOpacity != null ? opts.rrOpacity : 0.08)));
+    const rrProjBars = Math.max(8, Math.min(45, Number(opts.rrProjBars || 18)));
+    const colors = opts.colors || {};
     const isLight = Boolean(opts.isLight);
     const tf = opts.tf || '15m';
     const chipBg = isLight ? 'rgba(255,255,255,0.95)' : 'rgba(11,18,32,0.90)';
-    const legendTopY = T + 22;
+    const legendTopY = T + 25;
     const minLblY = legendTopY + 8;
-    const maxLblY = priceBot - 6;
+    const maxLblY = priceBot - 8;
+    const compact = plotW < 420;
 
     ctx.save();
     ctx.beginPath();
@@ -462,55 +1589,222 @@
       leftQueue.push({
         desiredY: midY,
         anchorY: midY,
-        text: isBull ? `BULL OB ${fmtPrice(z.low)}–${fmtPrice(z.high)}` : `BEAR OB ${fmtPrice(z.low)}–${fmtPrice(z.high)}`,
+        text: isBull ? (compact ? `OB+ ${fmtPrice(z.low)}` : `BULL OB ${fmtPrice(z.low)}–${fmtPrice(z.high)}`) : (compact ? `OB− ${fmtPrice(z.high)}` : `BEAR OB ${fmtPrice(z.low)}–${fmtPrice(z.high)}`),
         fg: isBull ? (isLight ? '#15803D' : '#86EFAC') : (isLight ? '#B91C1C' : '#FCA5A5'),
         border: isBull ? 'rgba(22,163,74,0.55)' : 'rgba(239,68,68,0.55)',
       });
     }
 
-    // 1. Position Tool R:R Overlay Box
-    const box = showRrBox ? opts.tradeBox : null;
+    // 0c. Fair Value Gaps (FVG) — subtle unmitigated imbalance bands
+    const fvgZones = showFvg ? detectFairValueGaps(slice) : [];
+    for (const fg of fvgZones) {
+      const x1 = L + fg.startIx * slotW;
+      const yTop = priceY(fg.high);
+      const yBot = priceY(fg.low);
+      const zh = Math.max(3, yBot - yTop);
+      const isBull = fg.kind === 'BULL_FVG';
+      ctx.fillStyle = isBull ? 'rgba(56,189,248,0.10)' : 'rgba(251,191,36,0.10)';
+      ctx.fillRect(x1, yTop, L + plotW - x1, zh);
+      ctx.strokeStyle = isBull ? 'rgba(56,189,248,0.40)' : 'rgba(251,191,36,0.40)';
+      ctx.setLineDash([2, 2]);
+      ctx.strokeRect(x1 + 0.5, yTop + 0.5, Math.max(1, L + plotW - x1 - 1), Math.max(2, zh - 1));
+      ctx.setLineDash([]);
+      leftQueue.push({
+        desiredY: Math.max(T + 4, Math.min(priceBot - 4, yTop + zh / 2 + 2)),
+        anchorY: yTop + zh / 2,
+        text: isBull ? `FVG+ ${fmtPrice(fg.low)}` : `FVG− ${fmtPrice(fg.high)}`,
+        fg: isBull ? (isLight ? '#0369A1' : '#7DD3FC') : (isLight ? '#92400E' : '#FDE68A'),
+        border: isBull ? 'rgba(56,189,248,0.45)' : 'rgba(251,191,36,0.45)',
+      });
+    }
+
+    // 0d. BOS / CHoCH confirmed swing structure breaks (zero lookahead)
+    const bosEvents = showBos ? detectStructureBreaks(slice) : [];
+    for (const ev of bosEvents) {
+      const x1 = L + (ev.i1 + 0.5) * slotW;
+      const x2 = L + (ev.i2 + 0.5) * slotW;
+      const yEv = priceY(ev.price);
+      if (yEv < T || yEv > priceBot) continue;
+      const col = ev.type === 'CHoCH' ? '#F59E0B' : (ev.direction === 'UP' ? '#10B981' : '#F43F5E');
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(x1, yEv); ctx.lineTo(x2, yEv); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = 'bold 8px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = col;
+      ctx.textAlign = 'center';
+      ctx.fillText(ev.type, (x1 + x2) / 2, Math.max(minLblY, yEv - 3));
+    }
+
+    // 0e. Visible-Range Volume Profile (POC / VAH / VAL) anchored along left edge
+    const vp = showVp ? calcVolumeProfile(slice, 24) : null;
+    if (vp) {
+      const vpW = Math.min(72, plotW * 0.14);
+      const binH = (priceY(vp.minP) - priceY(vp.maxP)) / vp.buckets.length;
+      for (let i = 0; i < vp.buckets.length; i++) {
+        const ratio = vp.buckets[i] / vp.maxVol;
+        const pMid = vp.minP + (i + 0.5) * vp.step;
+        const py = priceY(pMid);
+        const inVa = pMid >= vp.val && pMid <= vp.vah;
+        ctx.fillStyle = inVa ? (isLight ? 'rgba(41,98,255,0.16)' : 'rgba(91,141,239,0.22)') : (isLight ? 'rgba(100,116,139,0.11)' : 'rgba(148,163,184,0.12)');
+        ctx.fillRect(L + 1, py - Math.max(1, binH / 2), Math.max(1, ratio * vpW), Math.max(1, binH - 1));
+      }
+      const _vpLine = (px, lbl, col, dash = [3, 3]) => {
+        const y = priceY(px);
+        if (y < T || y > priceBot) return;
+        ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + plotW, y); ctx.stroke(); ctx.setLineDash([]);
+        leftQueue.push({ desiredY: y, anchorY: y, text: `${lbl} ${fmtPrice(px)}`, fg: col, border: col });
+      };
+      _vpLine(vp.poc, 'POC', isLight ? '#B45309' : '#FBBF24', []);
+      _vpLine(vp.vah, 'VAH', isLight ? '#1D4ED8' : '#93C5FD');
+      _vpLine(vp.val, 'VAL', isLight ? '#1D4ED8' : '#93C5FD');
+    }
+
+    // 1. Position Tool R:R Overlay Box — strictly validate geometry & live SL breach before drawing
+    const livePx = (opts.currentPrice != null && Number.isFinite(Number(opts.currentPrice)) && Number(opts.currentPrice) > 0)
+      ? Number(opts.currentPrice)
+      : Number(c[n - 1]);
+    const rawBox = opts.tradeBox || null;
+    const boxGeo = rawBox ? validateTradePlanGeometry(rawBox, livePx, { tf }) : null;
+    const boxBlocked = Boolean(rawBox && (
+      rawBox.valid === false ||
+      ['NO_TRADE', 'INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(String(rawBox.status || '').toUpperCase()) ||
+      ['NO_TRADE', 'INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(String(rawBox.signalDecision || '').toUpperCase()) ||
+      (boxGeo && !boxGeo.valid)
+    ));
+    const box = (showRrBox && rawBox && !boxBlocked && boxGeo && boxGeo.valid) ? rawBox : null;
+    const refBoxDraw = (
+      showRrBox && opts.showRefLevels !== false && !box && rawBox && boxGeo && boxGeo.valid &&
+      ['NO_TRADE', 'REF_ONLY'].includes(String(rawBox.status || '').toUpperCase()) &&
+      !['SL_HIT', 'INVALID_TRADE_PLAN', 'EXPIRED'].includes(String(rawBox.signalDecision || '').toUpperCase())
+    ) ? rawBox : null;
+    const rawDir = rawBox ? _normDir(rawBox.direction) : '';
+    const tlOpposesBox = Boolean(opts.trendline && opts.trendline.broken && rawBox && rawDir && !rawBox.isReference && _normDir(opts.trendline.direction) !== rawDir);
+    if (refBoxDraw) {
+      const rxStart = L + Math.max(0, n - rrProjBars) * slotW;
+      const rxEnd = Math.min(L + plotW - 2, rxStart + Math.max(46, rrProjBars * slotW));
+      const _refLine = (px, lbl, stroke, fg, border, dash = [5, 4]) => {
+        if (px == null || !Number.isFinite(Number(px))) return;
+        const y = priceY(Number(px));
+        if (y < T || y > priceBot) return;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.05;
+        ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(rxStart, y); ctx.lineTo(rxEnd, y); ctx.stroke();
+        ctx.setLineDash([]);
+        rightQueue.push({ desiredY: y + 2, anchorY: y, text: lbl, fg, border });
+      };
+      const refTf = String(refBoxDraw.sourceTf || tf || '').toUpperCase();
+      _refLine(refBoxDraw.tp3, compact ? `REF TP3 ${fmtPrice(refBoxDraw.tp3)}` : `REF TP3 ${fmtPrice(refBoxDraw.tp3)} (1:${refBoxDraw.rr3 || '—'})`, 'rgba(16,185,129,0.42)', isLight ? '#065F46' : '#6EE7B7', 'rgba(16,185,129,0.36)', [2, 4]);
+      _refLine(refBoxDraw.tp2, compact ? `REF TP2 ${fmtPrice(refBoxDraw.tp2)}` : `REF TP2 ${fmtPrice(refBoxDraw.tp2)} (1:${refBoxDraw.rr2 || '—'})`, 'rgba(22,163,74,0.48)', isLight ? '#14532D' : '#86EFAC', 'rgba(22,163,74,0.42)', [4, 4]);
+      _refLine(refBoxDraw.tp1, compact ? `REF TP1 ${fmtPrice(refBoxDraw.tp1)}` : `REF TP1 ${fmtPrice(refBoxDraw.tp1)} (1:${refBoxDraw.rr1 || '—'})`, 'rgba(74,222,128,0.52)', isLight ? '#14532D' : '#BBF7D0', 'rgba(74,222,128,0.44)', [4, 4]);
+      _refLine(refBoxDraw.entry, `REF ENT ${fmtPrice(refBoxDraw.entry)}`, 'rgba(91,141,239,0.55)', isLight ? '#1D4ED8' : '#93C5FD', 'rgba(91,141,239,0.48)', [2, 3]);
+      _refLine(refBoxDraw.sl, compact ? `REF SL ${fmtPrice(refBoxDraw.sl)}` : `REF SL ${fmtPrice(refBoxDraw.sl)} (${refTf})`, 'rgba(239,68,68,0.62)', isLight ? '#991B1B' : '#FCA5A5', 'rgba(239,68,68,0.48)', [5, 3]);
+    }
+    if (showRrBox && rawBox && boxGeo && boxGeo.status === 'SL_HIT' && Number.isFinite(Number(rawBox.sl))) {
+      const yHit = priceY(Number(rawBox.sl));
+      if (yHit >= T && yHit <= priceBot) {
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.25;
+        ctx.beginPath(); ctx.moveTo(L, yHit); ctx.lineTo(L + plotW, yHit); ctx.stroke();
+        ctx.setLineDash([]);
+        rightQueue.push({
+          desiredY: yHit + 2, anchorY: yHit,
+          text: `SL_HIT ${fmtPrice(rawBox.sl)}`,
+          fg: isLight ? '#991B1B' : '#FCA5A5',
+          border: 'rgba(239,68,68,0.65)',
+        });
+      }
+    }
     if (box) {
-      const startIx = Math.max(Math.floor(n * 0.55), n - 26);
+      const boxTp2 = box.tp2 != null && Number(box.tp2) > 0 ? Number(box.tp2) : box.tp1;
+      const anchorIx = (box.source === 'TRENDLINE_BREAKOUT' && !tlOpposesBox && opts.trendline && opts.trendline.broken && opts.trendline.breakIndex >= 0 && opts.trendline.breakIndex < n)
+        ? opts.trendline.breakIndex
+        : Math.max(0, n - rrProjBars);
+      const startIx = Math.max(0, Math.min(n - 2, anchorIx));
       const xStart = L + startIx * slotW;
-      const boxW = Math.max(44, L + plotW - xStart - 2);
+      const projRight = Math.min(L + plotW - 2, L + (startIx + rrProjBars) * slotW);
+      const boxW = Math.max(46, projRight - xStart);
       const yEntry = priceY(box.entry);
       const ySl = priceY(box.sl);
       const yTp1 = priceY(box.tp1);
-      const yTp2 = priceY(box.tp2);
-      const yBandTop = priceY(box.entryZoneHigh);
-      const yBandBot = priceY(box.entryZoneLow);
+      const yTp2 = priceY(boxTp2);
+      const yBandTop = priceY(box.entryZoneHigh != null ? box.entryZoneHigh : box.entry);
+      const yBandBot = priceY(box.entryZoneLow != null ? box.entryZoneLow : box.entry);
+      const isLiveAlert = opts.trailingSl != null && Number.isFinite(Number(opts.trailingSl));
 
-      ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
+      ctx.fillStyle = `rgba(22, 163, 74, ${rrAlpha})`;
       ctx.fillRect(xStart, Math.min(yEntry, yTp2), boxW, Math.abs(yTp2 - yEntry));
-      ctx.strokeStyle = 'rgba(22, 163, 74, 0.78)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(22, 163, 74, 0.72)';
+      ctx.lineWidth = 1.15;
       ctx.beginPath(); ctx.moveTo(xStart, yTp2); ctx.lineTo(xStart + boxW, yTp2); ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.80)';
       ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.moveTo(xStart, yTp1); ctx.lineTo(xStart + boxW, yTp1); ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.15)';
+      if (box.tp3 != null && Number.isFinite(Number(box.tp3))) {
+        const yTp3 = priceY(box.tp3);
+        if (yTp3 >= T && yTp3 <= priceBot) {
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.55)';
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath(); ctx.moveTo(xStart, yTp3); ctx.lineTo(xStart + boxW, yTp3); ctx.stroke();
+          ctx.setLineDash([]);
+          rightQueue.push({
+            desiredY: yTp3 + 2, anchorY: yTp3,
+            text: compact ? `TP3 ${fmtPrice(box.tp3)}` : `TP3 ${fmtPrice(box.tp3)} (1:${box.rr3 || '—'})`,
+            fg: isLight ? '#065F46' : '#34D399', border: 'rgba(16,185,129,0.42)',
+          });
+        }
+      }
+
+      ctx.fillStyle = `rgba(239, 68, 68, ${Math.min(0.24, rrAlpha + 0.01)})`;
       ctx.fillRect(xStart, Math.min(yEntry, ySl), boxW, Math.abs(ySl - yEntry));
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.80)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.76)';
+      ctx.lineWidth = 1.15;
       ctx.beginPath(); ctx.moveTo(xStart, ySl); ctx.lineTo(xStart + boxW, ySl); ctx.stroke();
 
-      ctx.fillStyle = 'rgba(41, 98, 255, 0.20)';
-      ctx.fillRect(L + Math.max(0, startIx - 14) * slotW, Math.min(yBandTop, yBandBot), plotW - Math.max(0, startIx - 14) * slotW, Math.max(3, Math.abs(yBandBot - yBandTop)));
-      ctx.strokeStyle = 'rgba(91, 141, 239, 0.82)';
+      ctx.fillStyle = `rgba(41, 98, 255, ${Math.min(0.20, rrAlpha + 0.03)})`;
+      ctx.fillRect(xStart, Math.min(yBandTop, yBandBot), boxW, Math.max(3, Math.abs(yBandBot - yBandTop)));
+      ctx.strokeStyle = 'rgba(91, 141, 239, 0.85)';
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(xStart, yEntry); ctx.lineTo(xStart + boxW, yEntry); ctx.stroke();
 
-      const trailVal = (opts.trailingSl != null && Number.isFinite(Number(opts.trailingSl))) ? Number(opts.trailingSl) : null;
+      if (boxW >= 100) {
+        const entryTxt = isLiveAlert ? `ACTIVE ${fmtPrice(box.entry)}` : `ENTRY ${fmtPrice(box.entry)}`;
+        ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const etw = ctx.measureText(entryTxt).width;
+        const ex = xStart + 4;
+        const ey = Math.max(minLblY, Math.min(maxLblY, yEntry - 6));
+        ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(11,18,32,0.88)';
+        _roundRectPath(ctx, ex, ey - 5, etw + 8, 12, 2);
+        ctx.fill();
+        ctx.strokeStyle = isLiveAlert ? 'rgba(245,158,11,0.75)' : 'rgba(91, 141, 239, 0.65)';
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+        ctx.fillStyle = isLiveAlert ? (isLight ? '#B45309' : '#FBBF24') : (isLight ? '#1D4ED8' : '#93C5FD');
+        ctx.textAlign = 'left';
+        ctx.fillText(entryTxt, ex + 4, ey + 3.8);
+      }
+
+      const trailVal = isLiveAlert ? Number(opts.trailingSl) : null;
       const trailMatchesSl = trailVal != null && Math.abs(trailVal - box.sl) <= Math.max(1e-9, Math.abs(box.sl) * 0.0001);
-      const compact = plotW < 340;
+      const srcTf = String(box.sourceTf || tf || '').toUpperCase();
+      const boxAtr = Number(box.atr || 0) || calcAtr14(slice.h || [], slice.l || [], c);
+      const eta1 = estimateTimeToLevel(box.entry, box.tp1, boxAtr, box.sourceTf || tf);
+      const eta2 = estimateTimeToLevel(box.entry, boxTp2, boxAtr, box.sourceTf || tf);
+      const etaSl = estimateTimeToLevel(box.entry, box.sl, boxAtr, box.sourceTf || tf);
+      const t1Extra = eta1 ? ` · ${eta1.shortLabel}` : '';
+      const t2Extra = eta2 ? ` · ${eta2.shortLabel}` : '';
+      const slExtra = srcTf ? ` (${srcTf}${etaSl ? ' ' + etaSl.shortLabel : ''})` : '';
       rightQueue.push(
-        { desiredY: yTp2 + 2, anchorY: yTp2, text: compact ? `TP2 ${fmtPrice(box.tp2)}` : `TP2 ${fmtPrice(box.tp2)} (1:${box.rr2})`, fg: isLight ? '#14532D' : '#4ADE80', border: 'rgba(22,163,74,0.55)' },
-        { desiredY: yTp1 + 2, anchorY: yTp1, text: compact ? `TP1 ${fmtPrice(box.tp1)}` : `TP1 ${fmtPrice(box.tp1)} (1:${box.rr1})`, fg: isLight ? '#14532D' : '#86EFAC', border: 'rgba(22,163,74,0.45)' },
-        { desiredY: ySl + 2, anchorY: ySl, text: trailMatchesSl ? `SL/TRL ${fmtPrice(box.sl)}` : `SL ${fmtPrice(box.sl)}`, fg: trailMatchesSl ? (isLight ? '#B45309' : '#FBBF24') : (isLight ? '#991B1B' : '#FCA5A5'), border: trailMatchesSl ? 'rgba(245,158,11,0.58)' : 'rgba(239,68,68,0.55)' },
+        { desiredY: yTp2 + 2, anchorY: yTp2, text: compact ? `TP2 ${fmtPrice(boxTp2)}${t2Extra}` : `TP2 ${fmtPrice(boxTp2)} (1:${box.rr2 || '—'}${t2Extra})`, fg: isLight ? '#14532D' : '#4ADE80', border: 'rgba(22,163,74,0.55)' },
+        { desiredY: yTp1 + 2, anchorY: yTp1, text: compact ? `TP1 ${fmtPrice(box.tp1)}${t1Extra}` : `TP1 ${fmtPrice(box.tp1)} (1:${box.rr1}${t1Extra})`, fg: isLight ? '#14532D' : '#86EFAC', border: 'rgba(22,163,74,0.45)' },
+        { desiredY: ySl + 2, anchorY: ySl, text: `${trailMatchesSl ? 'SL/TRL' : 'SL'} ${fmtPrice(box.sl)}${compact ? '' : slExtra}`, fg: trailMatchesSl ? (isLight ? '#B45309' : '#FBBF24') : (isLight ? '#991B1B' : '#FCA5A5'), border: trailMatchesSl ? 'rgba(245,158,11,0.58)' : 'rgba(239,68,68,0.55)' },
       );
     }
 
@@ -535,19 +1829,51 @@
       return lastVal;
     };
 
+    const fullCloses = (opts.fullCloses && opts.fullCloses.length >= c.length) ? opts.fullCloses : c;
+    const fcOffset = fullCloses.length - c.length;
+
     let lastVwap = null;
-    if (showVwap) lastVwap = _drawCurve(calcVwapSeries(slice), '#A855F7', [3, 2]);
+    if (showVwap) lastVwap = _drawCurve(calcVwapSeries(slice), colors.vwap || '#A855F7', [3, 2]);
+
+    let lastSma = null;
+    if (showSma) lastSma = _drawCurve(calcSmaSeries(fullCloses, smaP).slice(fcOffset), colors.sma || '#F59E0B', [2, 2]);
+
+    let lastBbU = null;
+    let lastBbL = null;
+    if (showBb) {
+      const bb = calcBollingerSeries(fullCloses, 20, 2);
+      const u = bb.upper.slice(fcOffset);
+      const m = bb.mid.slice(fcOffset);
+      const lo = bb.lower.slice(fcOffset);
+      const bbCol = colors.bb || '#38BDF8';
+      ctx.save();
+      ctx.fillStyle = isLight ? 'rgba(56,189,248,0.06)' : 'rgba(56,189,248,0.08)';
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < n; i++) {
+        if (u[i] == null) continue;
+        const x = L + (i + 0.5) * slotW;
+        if (!started) { ctx.moveTo(x, priceY(u[i])); started = true; } else ctx.lineTo(x, priceY(u[i]));
+      }
+      for (let i = n - 1; i >= 0; i--) {
+        if (lo[i] == null) continue;
+        ctx.lineTo(L + (i + 0.5) * slotW, priceY(lo[i]));
+      }
+      if (started) { ctx.closePath(); ctx.fill(); }
+      ctx.restore();
+      lastBbU = _drawCurve(u, bbCol, [2, 2]);
+      _drawCurve(m, 'rgba(148,163,184,0.65)', [4, 4]);
+      lastBbL = _drawCurve(lo, bbCol, [2, 2]);
+    }
 
     let lastEma50 = null;
     let lastEma200 = null;
     if (showEma) {
-      const fullCloses = (opts.fullCloses && opts.fullCloses.length >= c.length) ? opts.fullCloses : c;
-      const offset = fullCloses.length - c.length;
-      lastEma50 = _drawCurve(calcEmaSeries(fullCloses, 50).slice(offset), '#EF4444');
-      lastEma200 = _drawCurve(calcEmaSeries(fullCloses, 200).slice(offset), '#2962FF');
+      lastEma50 = _drawCurve(calcEmaSeries(fullCloses, emaFastP).slice(fcOffset), colors.ema50 || '#EF4444');
+      lastEma200 = _drawCurve(calcEmaSeries(fullCloses, emaSlowP).slice(fcOffset), colors.ema200 || '#2962FF');
     }
 
-    // 3. Auto-drawn Trendline Breakout
+    // 3. Auto-drawn Trendline Breakout (dimmed if it opposes an owning LOCKED_ALERT / OB_SETUP box)
     const tl = showTrendline ? opts.trendline : null;
     if (tl) {
       const endIx = Math.min(n - 1, Math.max(tl.i2 + 6, n - 1));
@@ -555,16 +1881,23 @@
       const y1 = priceY(tl.p1);
       const x2 = L + (endIx + 0.5) * slotW;
       const y2 = priceY(tl.lineAt(endIx));
-      ctx.strokeStyle = tl.broken ? (isLight ? '#0F172A' : '#F8FAFC') : (isLight ? 'rgba(15,23,42,0.65)' : 'rgba(226, 232, 240, 0.72)');
-      ctx.lineWidth = tl.broken ? 2.2 : 1.5;
+      if (tlOpposesBox) {
+        ctx.strokeStyle = isLight ? 'rgba(180,83,9,0.40)' : 'rgba(245,158,11,0.38)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.1;
+      } else {
+        ctx.strokeStyle = tl.broken ? (isLight ? '#0F172A' : '#F8FAFC') : (isLight ? 'rgba(15,23,42,0.65)' : 'rgba(226, 232, 240, 0.72)');
+        ctx.lineWidth = tl.broken ? 2.2 : 1.5;
+      }
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-      ctx.fillStyle = isLight ? '#0F172A' : '#F8FAFC';
+      ctx.setLineDash([]);
+      ctx.fillStyle = tlOpposesBox ? 'rgba(245,158,11,0.55)' : (isLight ? '#0F172A' : '#F8FAFC');
       ctx.beginPath(); ctx.arc(x1, y1, 2.8, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(L + (tl.i2 + 0.5) * slotW, priceY(tl.p2), 2.8, 0, Math.PI * 2); ctx.fill();
     }
 
-    // Dashed amber Trailing SL line from active tracked paper alert
-    if (opts.trailingSl != null && Number.isFinite(Number(opts.trailingSl))) {
+    // Dashed amber Trailing SL line from active tracked paper alert (suppressed when SL_HIT / invalid / expired)
+    if (!boxBlocked && opts.trailingSl != null && Number.isFinite(Number(opts.trailingSl))) {
       const trNum = Number(opts.trailingSl);
       const yTr = priceY(trNum);
       ctx.strokeStyle = '#F59E0B';
@@ -578,8 +1911,10 @@
       }
     }
 
-    // Intelligent collision-free rendering for both left-lane & right-lane labels
-    const leftPlaced = layoutAnnotations(leftQueue, minLblY, maxLblY, 15);
+    // Intelligent collision-free rendering — prioritize active trade levels on right, cap clutter on left
+    const maxLeft = Math.max(2, Math.floor((maxLblY - minLblY) / 18));
+    const cappedLeft = leftQueue.slice(0, maxLeft);
+    const leftPlaced = layoutAnnotations(cappedLeft, minLblY, maxLblY, 15);
     for (const it of leftPlaced) {
       _drawLabelChip(ctx, it.text, L + 5, it.y, it.anchorY, it.fg, chipBg, it.border, 'left');
     }
@@ -588,74 +1923,217 @@
       _drawLabelChip(ctx, it.text, L + plotW - 10, it.y, it.anchorY, it.fg, chipBg, it.border, 'right');
     }
 
-    // Live dashed horizontal LTP guide line
+    // Live dashed horizontal LTP guide line (TradingView #089981 / #F23645)
     const lastC = c[n - 1];
-    const yLtp = priceY(lastC);
+    const yLtp = Math.round(priceY(lastC)) + 0.5;
     const ltpBull = c[n - 1] >= (slice.o ? slice.o[n - 1] : lastC);
-    ctx.strokeStyle = ltpBull ? 'rgba(22,163,74,0.52)' : 'rgba(239,68,68,0.52)';
-    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = ltpBull ? 'rgba(8,153,129,0.72)' : 'rgba(242,54,69,0.72)';
+    ctx.setLineDash([2, 3]);
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(L, yLtp); ctx.lineTo(L + plotW, yLtp); ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.restore();
 
-    // Collision-free Right-Axis Callout Pills
+    // Collision-free Right-Axis Callout Pills (only show indicator pills when in-range)
+    const inPane = (yVal) => Number.isFinite(yVal) && yVal >= T - 2 && yVal <= priceBot + 2;
     const pillSpecs = [
-      { desiredY: yLtp, text: fmtPrice(lastC), bg: ltpBull ? '#16A34A' : '#DC2626', fg: '#FFFFFF', subText: formatCountdown(tf) },
+      { desiredY: yLtp, text: fmtPrice(lastC), bg: ltpBull ? '#089981' : '#F23645', fg: '#FFFFFF', subText: formatCountdown(tf) },
     ];
-    if (showEma && lastEma50 != null) pillSpecs.push({ desiredY: priceY(lastEma50), text: fmtPrice(lastEma50), bg: '#DC2626', fg: '#FFFFFF' });
-    if (showEma && lastEma200 != null) pillSpecs.push({ desiredY: priceY(lastEma200), text: fmtPrice(lastEma200), bg: '#2962FF', fg: '#FFFFFF' });
-    if (showVwap && lastVwap != null) pillSpecs.push({ desiredY: priceY(lastVwap), text: fmtPrice(lastVwap), bg: '#7C3AED', fg: '#FFFFFF' });
-    for (const p of layoutAxisPills(pillSpecs, T + 2, priceBot - 2)) {
+    if (showEma && lastEma50 != null && inPane(priceY(lastEma50))) {
+      pillSpecs.push({ desiredY: priceY(lastEma50), text: fmtPrice(lastEma50), bg: colors.ema50 || '#DC2626', fg: '#FFFFFF' });
+    }
+    if (showEma && lastEma200 != null && inPane(priceY(lastEma200))) {
+      pillSpecs.push({ desiredY: priceY(lastEma200), text: fmtPrice(lastEma200), bg: colors.ema200 || '#2962FF', fg: '#FFFFFF' });
+    }
+    if (showVwap && lastVwap != null && inPane(priceY(lastVwap))) {
+      pillSpecs.push({ desiredY: priceY(lastVwap), text: fmtPrice(lastVwap), bg: colors.vwap || '#7C3AED', fg: '#FFFFFF' });
+    }
+    if (showSma && lastSma != null && inPane(priceY(lastSma))) {
+      pillSpecs.push({ desiredY: priceY(lastSma), text: fmtPrice(lastSma), bg: colors.sma || '#D97706', fg: '#FFFFFF' });
+    }
+    const placedPills = layoutAxisPills(pillSpecs, T + 2, priceBot - 2);
+
+    // Draw right-axis ticks suppressing any label that collides with a placed pill or hugs the divider
+    if (Array.isArray(opts.axisTicks) && opts.axisTicks.length) {
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isLight ? '#475569' : '#94A3B8';
+      for (const tk of opts.axisTicks) {
+        if (tk.py < T + 6 || tk.py > priceBot - 8) continue;
+        const collides = placedPills.some((p) => Math.abs(tk.py - p.y) < p.h / 2 + 7);
+        if (collides) continue;
+        ctx.fillText(tk.label, W - R + 6, tk.py + 3.2);
+      }
+    }
+
+    for (const p of placedPills) {
       _drawAxisPill(ctx, W, R, p);
     }
 
-    // Top-left compact legend with solid backdrop pill so candles/labels never bleed through
+    // Top-left compact legend with swatch dots, live values, and off-range direction hints
     const tags = [];
+    const showVals = plotW >= 420;
+    const rangeHint = (val) => {
+      if (val == null || !Number.isFinite(val)) return '';
+      const py = priceY(val);
+      if (py > priceBot + 2) return ' ↓';
+      if (py < T - 2) return ' ↑';
+      return '';
+    };
     if (showEma) {
-      tags.push(['EMA 50', isLight ? '#DC2626' : '#EF4444']);
-      tags.push(['EMA 200', isLight ? '#2563EB' : '#5B8DEF']);
+      const ema50Col = colors.ema50 || (isLight ? '#DC2626' : '#EF4444');
+      const ema200Col = colors.ema200 || (isLight ? '#2563EB' : '#5B8DEF');
+      const ema50Txt = showVals && lastEma50 != null ? `EMA ${emaFastP} ${fmtPrice(lastEma50)}${rangeHint(lastEma50)}` : `EMA ${emaFastP}`;
+      const ema200Txt = showVals && lastEma200 != null ? `EMA ${emaSlowP} ${fmtPrice(lastEma200)}${rangeHint(lastEma200)}` : `EMA ${emaSlowP}`;
+      tags.push({ text: ema50Txt, col: ema50Col, dot: ema50Col });
+      tags.push({ text: ema200Txt, col: ema200Col, dot: ema200Col });
       if (lastEma50 != null && lastEma200 != null) {
-        tags.push([lastEma50 >= lastEma200 ? 'BULL' : 'BEAR', lastEma50 >= lastEma200 ? (isLight ? '#15803D' : '#4ADE80') : (isLight ? '#B91C1C' : '#F87171')]);
+        const isBull = lastEma50 >= lastEma200;
+        tags.push({
+          text: isBull ? 'EMA↑' : 'EMA↓',
+          col: isBull ? (isLight ? '#15803D' : '#4ADE80') : (isLight ? '#B91C1C' : '#F87171'),
+          badgeBg: isBull ? (isLight ? 'rgba(22,163,74,0.12)' : 'rgba(34,197,94,0.16)') : (isLight ? 'rgba(220,38,38,0.12)' : 'rgba(239,68,68,0.16)'),
+        });
       }
     }
-    if (showOb && obZones.length) tags.push([`OB:${obZones.length}`, isLight ? '#1D4ED8' : '#93C5FD']);
-    if (showVwap && lastVwap != null) tags.push(['VWAP', '#A855F7']);
-    if (tl) tags.push([tl.broken ? `TL BREAK (${tl.direction})` : 'TL', isLight ? '#0F172A' : '#F8FAFC']);
+    if (showSma && lastSma != null) {
+      tags.push({ text: showVals ? `SMA ${smaP} ${fmtPrice(lastSma)}` : `SMA ${smaP}`, col: colors.sma || '#F59E0B', dot: colors.sma || '#F59E0B' });
+    }
+    if (showBb && lastBbU != null && lastBbL != null) {
+      tags.push({ text: 'BB(20,2)', col: colors.bb || '#38BDF8', dot: colors.bb || '#38BDF8' });
+    }
+    if (showOb && obZones.length) tags.push({ text: `OB:${obZones.length}`, col: isLight ? '#1D4ED8' : '#93C5FD' });
+    if (showFvg && fvgZones.length) tags.push({ text: `FVG:${fvgZones.length}`, col: isLight ? '#0369A1' : '#7DD3FC' });
+    if (showBos && bosEvents.length) tags.push({ text: `${bosEvents[bosEvents.length - 1].type}`, col: '#F59E0B' });
+    if (showVp && vp) tags.push({ text: showVals ? `POC ${fmtPrice(vp.poc)}` : 'VP', col: isLight ? '#B45309' : '#FBBF24' });
+    if (showVwap && lastVwap != null) {
+      tags.push({
+        text: showVals ? `VWAP ${fmtPrice(lastVwap)}${rangeHint(lastVwap)}` : 'VWAP',
+        col: '#A855F7',
+        dot: '#A855F7',
+      });
+    }
+    // Legend MUST NEVER contradict the active/owning tradeBox direction.
+    if (rawBox) {
+      const idShort = rawBox.signalId ? ` #${String(rawBox.signalId).slice(-4)}` : '';
+      const rawStatusU = String((boxGeo && !boxGeo.valid) ? boxGeo.status : (rawBox.signalDecision || rawBox.status || 'OK')).toUpperCase();
+      if (rawStatusU === 'SL_HIT') {
+        tags.push({
+          text: `SL_HIT (${rawDir || '?'}${idShort})`,
+          col: isLight ? '#B91C1C' : '#F87171',
+          badgeBg: isLight ? 'rgba(220,38,38,0.12)' : 'rgba(239,68,68,0.18)',
+        });
+      } else if (rawStatusU === 'INVALID_TRADE_PLAN') {
+        tags.push({
+          text: `INVALID PLAN${idShort}`,
+          col: isLight ? '#B91C1C' : '#F87171',
+          badgeBg: isLight ? 'rgba(220,38,38,0.12)' : 'rgba(239,68,68,0.18)',
+        });
+      } else if (rawStatusU === 'EXPIRED') {
+        tags.push({ text: `EXPIRED${idShort}`, col: '#F59E0B' });
+      } else if (refBoxDraw) {
+        const shortWhy = String(refBoxDraw.blockReason || 'NO_TRADE').split('(')[0].trim().slice(0, 26);
+        tags.push({
+          text: `REF ${refBoxDraw.direction} · ${refBoxDraw.source === 'REF_PLAN' ? 'NO BREAK' : shortWhy}`,
+          col: isLight ? '#B45309' : '#FBBF24',
+          badgeBg: isLight ? 'rgba(217,119,6,0.12)' : 'rgba(245,158,11,0.16)',
+        });
+      } else if (box) {
+        const ownerLbl = box.source === 'LOCKED_ALERT' ? 'LOCKED' : (box.source === 'OB_SETUP' ? 'OB' : 'TL');
+        tags.push({
+          text: `${ownerLbl} ${box.direction}${idShort}`,
+          col: box.direction === 'LONG' ? (isLight ? '#15803D' : '#4ADE80') : (isLight ? '#B91C1C' : '#F87171'),
+        });
+      }
+    }
+    if (tl) {
+      if (tlOpposesBox) {
+        tags.push({
+          text: 'OPPOSING TL IGNORED',
+          col: isLight ? '#B45309' : '#FBBF24',
+          badgeBg: isLight ? 'rgba(217,119,6,0.12)' : 'rgba(245,158,11,0.16)',
+        });
+      } else if (!rawBox || !rawDir || _normDir(tl.direction) === rawDir) {
+        tags.push({ text: tl.broken ? `TL BREAK (${tl.direction})` : 'TL', col: isLight ? '#0F172A' : '#E2E8F0' });
+      }
+    }
     const volRatio = slice.v ? calcVolumeRatio(slice.v, 20) : null;
-    if (volRatio != null && volRatio >= 1.5) tags.push([`VOL ${volRatio}x`, '#F59E0B']);
+    if (volRatio != null && volRatio >= 1.5) tags.push({ text: `VOL ${volRatio}x`, col: '#F59E0B' });
     if (tags.length) {
-      ctx.font = 'bold 9px Inter, sans-serif';
-      let totalW = 6;
-      for (const [label] of tags) totalW += ctx.measureText(label).width + 10;
-      ctx.fillStyle = isLight ? 'rgba(255,255,255,0.88)' : 'rgba(11,18,32,0.82)';
-      ctx.fillRect(L + 3, T + 2, Math.min(plotW - 6, totalW), 15);
-      let lx = L + 7;
+      ctx.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      let totalW = 10;
+      for (const tg of tags) {
+        const extra = (tg.dot ? 9 : 0) + (tg.badgeBg ? 8 : 0);
+        totalW += ctx.measureText(tg.text).width + extra + 10;
+      }
+      const barW = Math.min(plotW - 8, totalW);
+      ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(11,18,32,0.88)';
+      _roundRectPath(ctx, L + 4, T + 3, barW, 18, 4);
+      ctx.fill();
+      ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.10)' : 'rgba(148,163,184,0.16)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      let lx = L + 9;
       ctx.textAlign = 'left';
-      for (const [label, col] of tags) {
-        const tw = ctx.measureText(label).width;
-        if (lx + tw > L + plotW - 6) break;
-        ctx.fillStyle = col;
-        ctx.fillText(label, lx, T + 12.5);
-        lx += tw + 10;
+      for (const tg of tags) {
+        const tw = ctx.measureText(tg.text).width;
+        const itemW = tw + (tg.dot ? 9 : 0) + (tg.badgeBg ? 8 : 0);
+        if (lx + itemW > L + plotW - 6) break;
+        if (tg.badgeBg) {
+          ctx.fillStyle = tg.badgeBg;
+          _roundRectPath(ctx, lx - 1, T + 6, tw + 8, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = tg.col;
+          ctx.fillText(tg.text, lx + 3, T + 15);
+          lx += itemW + 8;
+        } else {
+          if (tg.dot) {
+            ctx.fillStyle = tg.dot;
+            ctx.beginPath();
+            ctx.arc(lx + 2.5, T + 12, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            lx += 8;
+          }
+          ctx.fillStyle = tg.col;
+          ctx.fillText(tg.text, lx, T + 15);
+          lx += tw + 11;
+        }
       }
     }
+    return { placedPills, lastEma50, lastEma200, lastVwap };
   }
 
   const api = {
     fmtPrice,
     calcEmaSeries,
+    calcSmaSeries,
+    calcBollingerSeries,
+    calcRsiSeries,
+    calcMacdSeries,
     calcVwapSeries,
     calcAtr14,
+    calcRsi14,
     calcVolumeRatio,
+    calcVolumeProfile,
+    classifyRegime,
+    evaluateSignalQuality,
     detectKeyLevels,
     detectOrderBlockZones,
+    detectFairValueGaps,
+    detectStructureBreaks,
     detectTrendlineBreakout,
+    MARKET_SL_TP_PROFILES,
+    computeSignalId,
+    validateTradePlanGeometry,
+    nudgeOffRoundNumber,
+    computePositionSizeAndTax,
     buildTradeBoxLevels,
+    estimateTimeToLevel,
     formatCountdown,
     layoutAxisPills,
     layoutAnnotations,
+    drawOscillatorPane,
     drawBreakoutOverlays,
   };
 

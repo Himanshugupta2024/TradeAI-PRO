@@ -1467,17 +1467,21 @@ async def get_crypto_news(limit: int = Query(12, ge=3, le=40)):
 
     feeds = [
 
-        ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
-
         ("Cointelegraph", "https://cointelegraph.com/rss"),
 
         ("Decrypt", "https://decrypt.co/feed"),
+
+        ("Yahoo BTC", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=BTC-USD&region=US&lang=en-US"),
 
         ("CryptoSlate", "https://cryptoslate.com/feed/"),
 
         ("The Block", "https://www.theblock.co/rss.xml"),
 
         ("Blockworks", "https://blockworks.co/feed"),
+
+        ("Kraken Blog", "https://blog.kraken.com/feed/"),
+
+        ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
 
     ]
 
@@ -1593,10 +1597,41 @@ async def get_crypto_news(limit: int = Query(12, ge=3, le=40)):
 
         unique_news.append(row)
 
+    # Score each headline with deterministic sentiment & impact (zero fabricated probabilities)
+    try:
+        from agents.market_intelligence.news_sentiment import classify_news_item
+        from agents.market_intelligence.news_sources import parse_pubdate_utc
+
+        now_dt = datetime.now(timezone.utc)
+        for row in unique_news:
+            pub_iso = parse_pubdate_utc(str(row.get("published") or ""))
+            age_h = None
+            if pub_iso:
+                try:
+                    age_h = max(0.0, (now_dt - datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))).total_seconds() / 3600.0)
+                except Exception:
+                    age_h = None
+            scored = classify_news_item(
+                str(row.get("title") or ""),
+                "",
+                source_reliability=0.82,
+                age_hours=age_h,
+                symbol_matched=("bitcoin" in str(row.get("title") or "").lower() or "btc" in str(row.get("title") or "").lower()),
+            )
+            row["sentiment"] = scored["sentiment"]
+            row["sentiment_score"] = scored["sentiment_score"]
+            row["impact"] = scored["impact"]
+            row["reason"] = scored["reason"]
+            row["published_at_utc"] = pub_iso
+    except Exception as sc_exc:
+        logger.debug("Crypto news sentiment enrichment skipped: %s", sc_exc)
+
+    degraded_sources = failed_sources if len(sources_ok) < 2 else []
     full_payload = {
         "items": unique_news,
         "sources_ok": sources_ok,
         "failed_sources": failed_sources,
+        "degraded_sources": degraded_sources,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     _CRYPTO_NEWS_CACHE["ts"] = time.time()
