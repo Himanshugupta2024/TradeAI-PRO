@@ -52,11 +52,13 @@ class GateAblationTracker:
     Tracks and resolves counterfactual outcomes of trades rejected by risk gates.
     """
 
-    def __init__(self, storage_file: str = _SHADOW_FILE, state_key: Optional[str] = None):
-        self.storage_file = os.path.abspath(storage_file)
+    def __init__(self, storage_file: Optional[str] = None, state_key: Optional[str] = None):
+        default_file = os.environ.get("SHADOW_BLOCKED_TRADES_FILE") or _SHADOW_FILE
+        resolved = default_file if storage_file is None else storage_file
+        self.storage_file = os.path.abspath(resolved)
         if state_key is not None:
             self.state_key = str(state_key)
-        elif self.storage_file == os.path.abspath(_SHADOW_FILE):
+        elif self.storage_file in (os.path.abspath(_SHADOW_FILE), os.path.abspath(default_file)):
             self.state_key = STATE_KEY
         else:
             self.state_key = f"gate_ablation:{self.storage_file}"

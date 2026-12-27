@@ -4,9 +4,40 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
+
+
+def _open_unique_temp(
+    parent: Path,
+    prefix: str,
+    suffix: str,
+    *,
+    max_attempts: int = 8,
+) -> tuple[int, str]:
+    """Create a unique temp file without CPython tempfile's PermissionError spin-loop.
+
+    On Windows Low Mandatory Level tokens, ``os.access(dir, os.W_OK)`` returns True
+    even when creating a file fails with ``PermissionError(13)``. CPython's
+    ``tempfile.mkstemp`` catches ``PermissionError`` and retries ``TMP_MAX`` times.
+    Opening directly with ``O_CREAT | O_EXCL`` retries only on ``FileExistsError``.
+    """
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOINHERIT", 0)
+    )
+    for _ in range(max_attempts):
+        candidate = str(parent / f"{prefix}{uuid.uuid4().hex}{suffix}")
+        try:
+            fd = os.open(candidate, flags, 0o600)
+            return fd, candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"Could not create unique temp file in {parent} after {max_attempts} attempts")
 
 
 def atomic_write_json(
@@ -22,7 +53,7 @@ def atomic_write_json(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    fd, tmp_name = _open_unique_temp(target.parent, f".{target.name}.", ".tmp")
     try:
         with os.fdopen(fd, "w", encoding=encoding) as f:
             json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, default=default)

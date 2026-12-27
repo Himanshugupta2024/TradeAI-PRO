@@ -66,6 +66,20 @@ def _mock_response(json_data: Any, status_code: int = 200) -> MagicMock:
 def _clear_caches():
     _ohlcv_cache.clear()
     _rate_cache.clear()
+    ff._minute_backoff_until = 0.0
+
+
+def _make_ohlcv_df(rows: int = 25, base_close: float = 1.084) -> pd.DataFrame:
+    ts = pd.date_range("2026-04-14 00:00:00", periods=rows, freq="4h", tz="UTC")
+    closes = [base_close + i * 0.0005 for i in range(rows)]
+    return pd.DataFrame({
+        "timestamp": ts,
+        "open": [c - 0.001 for c in closes],
+        "high": [c + 0.002 for c in closes],
+        "low": [c - 0.002 for c in closes],
+        "close": closes,
+        "volume": [0.0] * rows,
+    })
 
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
@@ -88,11 +102,14 @@ def test_get_pip_value_jpy_pairs():
     assert get_pip_value("GBP/USD") == 0.0001
 
 
+@patch("agents.data_ingestion.forex_fetcher._wait_for_rate_limit")
+@patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame())
+@patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame())
 @patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=_DAILY_USAGE_FRESH.copy())
 @patch("agents.data_ingestion.forex_fetcher._save_api_usage")
 @patch("requests.get")
-def test_get_forex_ohlcv_returns_dataframe(mock_get, mock_save, mock_load):
-    """get_forex_ohlcv should return a DataFrame with required columns."""
+def test_get_forex_ohlcv_returns_dataframe(mock_get, mock_save, mock_load, mock_v8, mock_yf, mock_wait):
+    """get_forex_ohlcv should return a DataFrame with required columns from Twelve Data fallback."""
     _clear_caches()
     mock_get.return_value = _mock_response(_GOOD_OHLCV_RESPONSE)
 
@@ -104,13 +121,18 @@ def test_get_forex_ohlcv_returns_dataframe(mock_get, mock_save, mock_load):
         assert col in df.columns, f"Missing column: {col}"
     assert (df["volume"] == 0.0).all(), "Forex volume should always be 0"
     assert pd.api.types.is_datetime64_any_dtype(df["timestamp"]), "timestamp should be datetime"
+    mock_get.assert_called_once()
 
 
+@patch("time.sleep")
+@patch("agents.data_ingestion.forex_fetcher._wait_for_rate_limit")
+@patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame())
+@patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame())
 @patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=_DAILY_USAGE_FRESH.copy())
 @patch("agents.data_ingestion.forex_fetcher._save_api_usage")
 @patch("requests.get")
-def test_api_failure_returns_cached_data(mock_get, mock_save, mock_load):
-    """On API failure, get_forex_ohlcv should return previously cached data."""
+def test_api_failure_returns_cached_data(mock_get, mock_save, mock_load, mock_v8, mock_yf, mock_wait, mock_sleep):
+    """On API failure after cache expiry, get_forex_ohlcv should return previously cached data."""
     _clear_caches()
 
     # Prime the cache with good data
@@ -118,9 +140,12 @@ def test_api_failure_returns_cached_data(mock_get, mock_save, mock_load):
     df_first = get_forex_ohlcv("EUR/USD", "4h")
     assert not df_first.empty
 
+    # Expire cache so the second call hits upstream providers
+    _ohlcv_cache[("EUR/USD", "4h")]["fetched_at"] = time.time() - (settings.FOREX_CACHE_MINUTES * 60 + 300)
+
     # Now simulate a network failure
     mock_get.side_effect = requests.RequestException("Connection refused")
-    # Also reset mock_load so daily limit check passes (calls still 0 for second fetch attempt)
+    # Also reset mock_load so daily limit check passes
     mock_load.return_value = {
         "date": _DAILY_USAGE_FRESH["date"],
         "twelve_data_calls": 1,
@@ -132,20 +157,21 @@ def test_api_failure_returns_cached_data(mock_get, mock_save, mock_load):
     assert isinstance(df_second, pd.DataFrame), "Should return DataFrame even on failure"
     assert not df_second.empty, "Should return cached data on failure"
     assert len(df_second) == len(df_first), "Cached data should match first fetch"
+    assert df_second["close"].tolist() == df_first["close"].tolist()
 
 
 @patch("agents.data_ingestion.forex_fetcher._save_api_usage")
 def test_daily_limit_uses_cache_when_exceeded(mock_save):
-    """When daily API limit is reached, get_forex_ohlcv should use cache only."""
+    """When daily API limit is reached, get_forex_ohlcv should return stale cache with zero Twelve Data calls."""
     _clear_caches()
 
-    # Prime cache manually
+    # Prime cache manually as stale (> FOREX_CACHE_MINUTES)
     cache_key = ("GBP/USD", "4h")
     dummy_df = pd.DataFrame({
         "timestamp": pd.to_datetime(["2026-04-14 00:00:00"], utc=True),
         "open": [1.26], "high": [1.27], "low": [1.25], "close": [1.265], "volume": [0.0],
     })
-    _ohlcv_cache[cache_key] = {"df": dummy_df.copy(), "fetched_at": time.time() - 3600}
+    _ohlcv_cache[cache_key] = {"df": dummy_df.copy(), "fetched_at": time.time() - 7200}
 
     # Simulate daily limit exceeded
     exhausted_usage = {
@@ -155,11 +181,216 @@ def test_daily_limit_uses_cache_when_exceeded(mock_save):
     }
 
     with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=exhausted_usage):
-        with patch("requests.get") as mock_get:
-            df = get_forex_ohlcv("GBP/USD", "4h")
-            mock_get.assert_not_called()  # No HTTP call should be made
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()) as mock_v8:
+            with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()) as mock_yf:
+                with patch("requests.get") as mock_get:
+                    df = get_forex_ohlcv("GBP/USD", "4h")
+                    mock_v8.assert_called_once()
+                    mock_yf.assert_called_once()
+                    mock_get.assert_not_called()  # No Twelve Data HTTP call when limit is exceeded
 
     assert not df.empty, "Should return cached data when limit is exceeded"
+    assert df["close"].iloc[0] == 1.265
+    df.loc[0, "close"] = 99.0
+    assert _ohlcv_cache[cache_key]["df"]["close"].iloc[0] == 1.265, "Must return a copy of cache"
+
+
+def test_ohlcv_cache_hit_within_ttl_skips_all_providers():
+    """Fresh cache hit within FOREX_CACHE_MINUTES should not call any upstream provider or quota counter."""
+    _clear_caches()
+    cache_key = ("EUR/USD", "4h")
+    cached_df = _make_ohlcv_df(rows=25, base_close=1.091)
+    _ohlcv_cache[cache_key] = {"df": cached_df.copy(), "fetched_at": time.time() - 60}
+
+    with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8") as mock_v8:
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance") as mock_yf:
+            with patch("agents.data_ingestion.forex_fetcher._increment_api_calls") as mock_inc:
+                with patch("requests.get") as mock_get:
+                    df = get_forex_ohlcv("EUR/USD", "4h", outputsize=25)
+
+    mock_v8.assert_not_called()
+    mock_yf.assert_not_called()
+    mock_inc.assert_not_called()
+    mock_get.assert_not_called()
+    assert len(df) == 25
+    assert df["close"].iloc[0] == pytest.approx(1.091)
+    df.loc[0, "close"] = 9.999
+    assert _ohlcv_cache[cache_key]["df"]["close"].iloc[0] == pytest.approx(1.091)
+
+
+def test_ohlcv_cache_miss_prefers_yahoo_v8_without_td_call():
+    """Cache miss should serve keyless Yahoo Chart v8 bars, populate cache, and skip yfinance/Twelve Data."""
+    _clear_caches()
+    v8_df = _make_ohlcv_df(rows=24, base_close=1.102)
+
+    with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=v8_df) as mock_v8:
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance") as mock_yf:
+            with patch("agents.data_ingestion.forex_fetcher._increment_api_calls") as mock_inc:
+                with patch("requests.get") as mock_get:
+                    df = get_forex_ohlcv("EUR/USD", "4h", outputsize=200)
+
+    mock_v8.assert_called_once_with("EUR/USD", "4h", 200)
+    mock_yf.assert_not_called()
+    mock_inc.assert_not_called()
+    mock_get.assert_not_called()
+    assert len(df) == 24
+    assert ("EUR/USD", "4h") in _ohlcv_cache
+
+
+def test_ohlcv_cache_miss_short_outputsize_accepts_yahoo_v8():
+    """When outputsize < 20, valid Yahoo Chart v8 bars matching outputsize must not be discarded."""
+    _clear_caches()
+    v8_df = _make_ohlcv_df(rows=5, base_close=1.080)
+
+    with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=v8_df) as mock_v8:
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance") as mock_yf:
+            with patch("requests.get") as mock_get:
+                df = get_forex_ohlcv("USD/JPY", "1day", outputsize=5)
+
+    mock_v8.assert_called_once_with("USD/JPY", "1day", 5)
+    mock_yf.assert_not_called()
+    mock_get.assert_not_called()
+    assert len(df) == 5
+
+
+def test_ohlcv_cache_miss_falls_back_to_yfinance_when_v8_empty():
+    """When Yahoo Chart v8 returns empty, cache miss should fall back to yfinance before Twelve Data."""
+    _clear_caches()
+    yf_df = _make_ohlcv_df(rows=22, base_close=1.275)
+
+    with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()) as mock_v8:
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=yf_df) as mock_yf:
+            with patch("agents.data_ingestion.forex_fetcher._increment_api_calls") as mock_inc:
+                with patch("requests.get") as mock_get:
+                    df = get_forex_ohlcv("GBP/USD", "4h", outputsize=200)
+
+    mock_v8.assert_called_once()
+    mock_yf.assert_called_once()
+    mock_inc.assert_not_called()
+    mock_get.assert_not_called()
+    assert len(df) == 22
+    assert ("GBP/USD", "4h") in _ohlcv_cache
+
+
+def test_daily_limit_exceeded_without_cache_returns_empty_and_no_td_call():
+    """When daily limit is exceeded and cache/keyless providers are empty, return empty DataFrame with zero TD calls."""
+    _clear_caches()
+    exhausted_usage = {
+        "date": datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d"),
+        "twelve_data_calls": settings.TWELVE_DATA_DAILY_LIMIT,
+    }
+
+    with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=exhausted_usage):
+        with patch("agents.data_ingestion.forex_fetcher._save_api_usage"):
+            with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()):
+                with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()):
+                    with patch("requests.get") as mock_get:
+                        df = get_forex_ohlcv("EUR/USD", "4h")
+                        mock_get.assert_not_called()
+
+    assert isinstance(df, pd.DataFrame)
+    assert df.empty
+
+
+def test_daily_limit_exceeded_still_uses_keyless_yahoo_v8():
+    """Keyless Yahoo Chart v8 should still succeed even when Twelve Data daily limit is exhausted."""
+    _clear_caches()
+    v8_df = _make_ohlcv_df(rows=25, base_close=1.355)
+    exhausted_usage = {
+        "date": datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d"),
+        "twelve_data_calls": settings.TWELVE_DATA_DAILY_LIMIT,
+    }
+
+    with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=exhausted_usage):
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=v8_df):
+            with patch("requests.get") as mock_get:
+                df = get_forex_ohlcv("USD/CAD", "4h", outputsize=200)
+                mock_get.assert_not_called()
+
+    assert len(df) == 25
+    assert df["close"].iloc[0] == pytest.approx(1.355)
+
+
+def test_minute_backoff_skips_twelve_data_and_returns_stale_cache():
+    """When Twelve Data minute backoff is active, return stale cache without calling requests.get."""
+    _clear_caches()
+    cache_key = ("AUD/USD", "1day")
+    stale_df = _make_ohlcv_df(rows=5, base_close=0.662)
+    _ohlcv_cache[cache_key] = {"df": stale_df.copy(), "fetched_at": time.time() - 7200}
+    ff._minute_backoff_until = time.time() + 60
+
+    try:
+        with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()):
+            with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()):
+                with patch("requests.get") as mock_get:
+                    df = get_forex_ohlcv("AUD/USD", "1day", outputsize=200)
+                    mock_get.assert_not_called()
+    finally:
+        ff._minute_backoff_until = 0.0
+
+    assert len(df) == 5
+    assert df["close"].iloc[0] == pytest.approx(0.662)
+
+
+def test_provider_unavailable_no_cache_returns_empty_dataframe():
+    """When all providers fail and no cache exists, get_forex_ohlcv returns empty DataFrame without raising."""
+    _clear_caches()
+
+    with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=_DAILY_USAGE_FRESH.copy()):
+        with patch("agents.data_ingestion.forex_fetcher._save_api_usage"):
+            with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()):
+                with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()):
+                    with patch("agents.data_ingestion.forex_fetcher._wait_for_rate_limit"):
+                        with patch("time.sleep"):
+                            with patch("requests.get", side_effect=requests.RequestException("Upstream down")):
+                                df = get_forex_ohlcv("EUR/USD", "4h")
+
+    assert isinstance(df, pd.DataFrame)
+    assert df.empty
+
+
+def test_provider_unavailable_429_sets_backoff_and_returns_stale_cache():
+    """HTTP 429 from Twelve Data should trigger minute backoff and return stale cached DataFrame."""
+    _clear_caches()
+    cache_key = ("EUR/GBP", "4h")
+    stale_df = _make_ohlcv_df(rows=3, base_close=0.855)
+    _ohlcv_cache[cache_key] = {"df": stale_df.copy(), "fetched_at": time.time() - 7200}
+
+    try:
+        with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=_DAILY_USAGE_FRESH.copy()):
+            with patch("agents.data_ingestion.forex_fetcher._save_api_usage"):
+                with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=pd.DataFrame()):
+                    with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()):
+                        with patch("agents.data_ingestion.forex_fetcher._wait_for_rate_limit"):
+                            with patch("requests.get", return_value=_mock_response({}, status_code=429)):
+                                df = get_forex_ohlcv("EUR/GBP", "4h", outputsize=200)
+        assert ff.is_twelve_data_backed_off() is True
+    finally:
+        ff._minute_backoff_until = 0.0
+
+    assert len(df) == 3
+    assert df["close"].iloc[0] == pytest.approx(0.855)
+
+
+def test_provider_unavailable_returns_partial_v8_when_no_cache():
+    """With no cache and Twelve Data unavailable, partial Yahoo v8 bars (< 20) should be preserved instead of dropped."""
+    _clear_caches()
+    partial_v8 = _make_ohlcv_df(rows=5, base_close=1.071)
+    exhausted_usage = {
+        "date": datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d"),
+        "twelve_data_calls": settings.TWELVE_DATA_DAILY_LIMIT,
+    }
+
+    with patch("agents.data_ingestion.forex_fetcher._load_api_usage", return_value=exhausted_usage):
+        with patch("agents.data_ingestion.forex_fetcher._save_api_usage"):
+            with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yahoo_chart_v8", return_value=partial_v8):
+                with patch("agents.data_ingestion.forex_fetcher._fetch_ohlcv_yfinance", return_value=pd.DataFrame()):
+                    with patch("requests.get") as mock_get:
+                        df = get_forex_ohlcv("EUR/USD", "4h", outputsize=200)
+                        mock_get.assert_not_called()
+
+    assert len(df) == 5
+    assert ("EUR/USD", "4h") not in _ohlcv_cache, "Partial (< min_bars) result must not poison cache"
 
 
 def test_is_session_active_inr_outside_hours():
