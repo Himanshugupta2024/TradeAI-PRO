@@ -66,6 +66,12 @@ jobs:
               "api.routers.swing",
               "api.routers.portfolio",
               "api.routers.market",
+              "api.routers.checklist",
+              "api.routers.journal",
+              "api.routers.commodity",
+              "api.routers.orderblock",
+              "api.routers.prediction",
+              "api.routers.selector",
           ]
           failed = []
           for name in modules:

@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .env
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 .venv/
 venv/
@@ -17,6 +19,9 @@ tradvix-app/node_modules/
 .agents/
 awesome-codex-skills/
 .pytest_cache/
+pytest-of-*/
+trading-pytest-db-*/
+trading-pytest-artifacts-*/
 .mypy_cache/
 .ruff_cache/
 *.log
@@ -91,9 +96,6 @@ scripts/migrate_live_to_supabase.py
 scripts/set_render_database_url.py
 scripts/update_worker_spa.py
 scripts/verify_render_supabase.py
-scripts/clean_supabase_state.py
-scripts/.audit_prev.json
-scripts/audit_report.json
 
 # Test coverage
 .coverage

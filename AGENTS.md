@@ -74,8 +74,8 @@ Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
   - Automation: `.github/workflows/model_train_scheduled.yml` executes weekly (Sunday 00:00 UTC) with repo secret `DATABASE_URL`.
 - ML Batch Feature Slicing Contract:
   - `extract_features(df)` extracts 173 total indicators (22 base + 23 advanced + 128 LSTM embeddings).
-  - Serialized model bundles (`models/xgb_model.pkl`, `models/lgbm_model.pkl`) are fitted on 45 base+advanced features (`self.feature_cols`).
-  - Both `predict_row` and `predict_batch` in `xgboost_model.py` and `lightgbm_model.py` must strictly align columns via `features.reindex(columns=self.feature_cols, fill_value=0.0)` and sanitize NaNs via `np.nan_to_num(X, nan=0.0)`. Passing raw 173-feature arrays causes silent fallback to flat `50.0%` conviction.
+  - Current `scale_free_v2` model bundles (`models/xgb_model.pkl`, `models/lgbm_model.pkl`, `2026-12-03`) use 173 columns (`self.feature_cols`: 45 base+advanced + 128 zero-padded `lstm_h_*` columns, 0/128 nonzero importance in XGB/LGBM); legacy 45-column bundles remain supported.
+  - Both `predict_row` and `predict_batch` in `xgboost_model.py` and `lightgbm_model.py` must strictly align columns via `_prepare_inference_features` (`features.reindex(columns=feature_cols, fill_value=0.0)`) and sanitize NaN/Inf via `np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)` so mismatched feature counts never fall back silently to flat `50.0%` conviction.
 - Admin & Telemetry API Contract:
   - `/api/health` returns `database.connected` (boolean) and `uptime_seconds` (float).
   - `/api/stats` returns `capital` (base equity) and `total_equity`.

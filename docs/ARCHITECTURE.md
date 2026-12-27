@@ -76,8 +76,8 @@ The system consists of one edge router/proxy and three dedicated backend process
                     └──────────────┘                                    │
                                                                         │
 Box B & Box C Keep-Alive:                                               │
-- Box B Ping: GET https://trading-ml-8umr.onrender.com/health/live ─────┤ (src/worker.js:1088)
-- Box C Ping: GET https://trading-feed.onrender.com/health/live ────────┘ (src/worker.js:1103)
+- Box B Ping: GET https://trading-ml-8umr.onrender.com/health/live ─────┤ (src/worker.js:1525)
+- Box C Ping: GET https://trading-feed-pp80.onrender.com/health/live ───┘ (src/worker.js:1540)
 ```
 
 ### Protocol & Authentication Hop Specifications:
@@ -249,8 +249,8 @@ Defined in `wrangler.jsonc:7-10`:
 
 ### Cron Execution Actions (`src/worker.js:933-1161`):
 1. **Box A Liveness Keep-Warm**: Pings `GET https://trading-api-n1wt.onrender.com/api/health/live` (`src/worker.js:1075`).
-2. **Box B Liveness Keep-Warm**: Pings `GET https://trading-ml-8umr.onrender.com/health/live` (`src/worker.js:1088`).
-3. **Box C Liveness Keep-Warm**: Pings `GET https://trading-feed.onrender.com/health/live` (`src/worker.js:1103`).
+2. **Box B Liveness Keep-Warm**: Pings `GET https://trading-ml-8umr.onrender.com/health/live` (`src/worker.js:1525`, via `ML_BACKEND_ORIGIN` in `wrangler.jsonc`).
+3. **Box C Liveness Keep-Warm**: Pings `GET https://trading-feed-pp80.onrender.com/health/live` (`src/worker.js:1540`, via `FEED_BACKEND_ORIGIN` in `wrangler.jsonc`).
 4. **Market Refresh Trigger**: Sends authenticated `POST https://trading-api-n1wt.onrender.com/api/cron/refresh` with header `X-Cron-Secret: env.CRON_SECRET` (`src/worker.js:1125`).
 5. **Edge Cache Pre-Warming**: Pre-fills shared cache across 8 primary dashboard endpoints (`EDGE_WARM_PATHS`, `src/worker.js:1005-1014`) during the IST pre-open window (08:30 to 09:45 IST, `src/worker.js:1019-1020`).
 6. **Autonomous Cycle Dispatch**: Calls GitHub API `POST /repos/Himanshugupta2024/TradeAI-PRO/actions/workflows/autonomous_cycle.yml/dispatches` every 20 minutes during live market hours (`src/worker.js:940, 974`).

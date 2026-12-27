@@ -75,7 +75,7 @@ The table below catalogs all 327 environment variables grouped by functional sub
 | `BOX_B_URL` | `scripts/verify_box_b.py:15` | `"https://trading-ml-8umr.onrend...` | Controls runtime threshold or behavior for `BOX_B_URL`. | Scripts / CI | NO | YES (code default) |
 | `EDGE_WARM` | `render.yaml only` | `N/A` | Cloudflare Worker keep-warm policy ('off', 'always', or default scheduled window). | Edge (Worker) | NO | YES (code default) |
 | `FEED_BACKEND_ORIGIN` | `render.yaml only` | `N/A` | Origin URL used by Cloudflare Edge Worker to route /api/feed/* requests directly to Box C. | Edge (Worker) | NO | YES (code default) |
-| `FEED_SERVICE_URL` | `api/feed_client.py:18` | `""` | HTTP URL of Box C Shoonya market data feed service (e.g. https://trading-feed.onrender.com). | Box A (API) | YES (static) | NO (in blueprint) |
+| `FEED_SERVICE_URL` | `api/feed_client.py:18` | `""` | HTTP URL of Box C Shoonya market data feed service (e.g. https://trading-feed-pp80.onrender.com). | Box A (API) | YES (static) | NO (in blueprint) |
 | `FEED_TIMEOUT_SEC` | `api/feed_client.py:20` | `"3.0"` | Controls runtime threshold or behavior for `FEED_TIMEOUT_SEC`. | Box C (Feed) | NO | YES (code default) |
 | `ML_BACKEND_ORIGIN` | `render.yaml only` | `N/A` | Origin URL used by Cloudflare Edge Worker to route /api/ml/* requests directly to Box B. | Edge (Worker) | NO | YES (code default) |
 | `ML_SIDECAR_TIMEOUT_SEC` | `api/ml_client.py:22` | `"6.0"` | Tight timeout to protect caller threads from event loop starvation | Box A (API) | NO | YES (code default) |
