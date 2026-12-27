@@ -244,7 +244,7 @@ class TrackPaperAlertRequest(BaseModel):
     symbol: str
     market: str = "CRYPTO"
     direction: str = "LONG"
-    timeframe: str = "15m"
+    timeframe: str = "1h"
     entry: float
     sl: float
     tp1: float
@@ -812,6 +812,54 @@ async def check_paper_alert_route(alert_id: str, response: Response):
         "status": "ok",
         "alert": updated,
         "new_events": new_events,
+        "card_text": format_signal_card_text(updated),
+        "paper_only": True,
+    }
+
+
+class ClosePaperAlertRequest(BaseModel):
+    exit_price: Optional[float] = None
+    reason: str = "MANUAL_EXIT"
+
+
+@router.post("/api/paper-alerts/{alert_id}/close")
+async def close_paper_alert_route(alert_id: str, req: ClosePaperAlertRequest, response: Response):
+    """Cancel a PENDING alert or close an ACTIVE/TP1_HIT paper alert manually (paper-only)."""
+    from agents.execution.signal_lifecycle import format_signal_card_text, manual_close_paper_alert
+
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    updated, code = await asyncio.to_thread(
+        manual_close_paper_alert,
+        alert_id,
+        exit_price=req.exit_price,
+        reason=req.reason,
+    )
+    if code == "NOT_FOUND" or updated is None:
+        raise HTTPException(status_code=404, detail="Paper alert not found.")
+    if code != "OK":
+        raise HTTPException(status_code=400, detail=f"Cannot close alert ({code}).")
+    return {
+        "status": updated["status"],
+        "alert": updated,
+        "card_text": format_signal_card_text(updated),
+        "paper_only": True,
+    }
+
+
+@router.post("/api/paper-alerts/{alert_id}/breakeven")
+async def breakeven_paper_alert_route(alert_id: str, response: Response):
+    """Tighten SL on an ACTIVE/TP1_HIT paper alert to fee-adjusted breakeven (never loosens)."""
+    from agents.execution.signal_lifecycle import format_signal_card_text, move_alert_sl_to_breakeven
+
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    updated, code = await asyncio.to_thread(move_alert_sl_to_breakeven, alert_id)
+    if code == "NOT_FOUND" or updated is None:
+        raise HTTPException(status_code=404, detail="Paper alert not found.")
+    if code not in ("OK", "ALREADY_AT_OR_BETTER_THAN_BE"):
+        raise HTTPException(status_code=400, detail=f"Cannot move SL to BE ({code}).")
+    return {
+        "status": code,
+        "alert": updated,
         "card_text": format_signal_card_text(updated),
         "paper_only": True,
     }

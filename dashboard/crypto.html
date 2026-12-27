@@ -1918,22 +1918,94 @@ body {
   border-bottom: 1px solid var(--border-subtle);
 }
 .cx-timeline { max-height: 175px; overflow-y: auto; font-size: 0.72rem; color: var(--text-2); }
-.cx-custom-details { margin-top: 8px; font-size: 0.71rem; }
-.cx-custom-details summary { cursor: pointer; color: var(--accent-brand); font-weight: 500; }
-.cx-custom-form {
+.cx-custom-details { margin-top: 8px; font-size: 0.71rem; border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.cx-custom-details summary { cursor: pointer; color: var(--accent-brand); font-weight: 600; user-select: none; }
+.cx-ca-helpers { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 6px 0 4px; }
+.cx-ca-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   gap: 6px;
   margin-top: 6px;
+  align-items: end;
 }
-.cx-custom-form input, .cx-custom-form select {
+.cx-ca-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cx-ca-field label {
+  font-size: 0.59rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cx-ca-field input, .cx-ca-field select {
+  width: 100%;
+  box-sizing: border-box;
   background: var(--surface-input);
   color: var(--text-1);
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
   padding: 5px 7px;
   font-family: var(--font-num);
-  font-size: 0.71rem;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+}
+.cx-ca-field input.is-invalid { border-color: var(--bear); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35); }
+.cx-ca-preview {
+  margin-top: 6px;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.66rem;
+  color: var(--text-2);
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.cx-ca-err {
+  display: none;
+  margin-top: 5px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  background: var(--bear-soft);
+  color: var(--bear-text);
+  font-size: 0.67rem;
+  font-weight: 600;
+}
+.cx-ca-err.is-on { display: block; }
+.cx-ca-warn { color: var(--warn-text); font-weight: 600; }
+.cx-pa-filters { display: inline-flex; gap: 3px; }
+.cx-pa-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+  padding: 7px 9px;
+  margin-bottom: 6px;
+}
+.cx-pa-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; flex-wrap: wrap; }
+.cx-pa-sym { cursor: pointer; color: var(--text-1); font-weight: 700; font-size: 0.74rem; }
+.cx-pa-sym:hover { color: var(--accent-brand); text-decoration: underline; }
+.cx-pa-nums {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 4px 8px;
+  margin-top: 5px;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.66rem;
+  color: var(--text-2);
+}
+.cx-pa-nums b { color: var(--text-1); font-weight: 600; }
+.cx-pa-tl { margin-top: 4px; font-size: 0.63rem; color: var(--text-2); }
+.cx-pa-tl summary { cursor: pointer; color: var(--accent-brand); }
+.cx-pa-tl-list { margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border-subtle); display: flex; flex-direction: column; gap: 2px; }
+@media (max-width: 640px) {
+  .cx-ca-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Orderflow Split Grid & Tape */
@@ -3085,7 +3157,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 10px 14px;
+  box-sizing: border-box;
 }
 .tv-workspace.tv-dock-collapsed .tv-dock-body { display: none; }
 .tv-dock-pane { display: none; }
@@ -3103,7 +3176,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   box-shadow: none !important;
   margin: 0 0 10px 0 !important;
 }
-.tv-dock-pane .cx-timeline { max-height: 132px !important; }
+.tv-dock-pane .cx-timeline { max-height: 220px !important; }
 
 /* Tablet / Mobile Responsive Stack (< 1024px) */
 @media (max-width: 1200px) {
@@ -3166,7 +3239,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
     mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
     padding-right: 26px;
   }
-  .tv-dock-body { max-height: 460px; }
+  .tv-dock-body { max-height: none; overflow-y: visible; }
   .tv-workspace.tv-dock-collapsed .tv-dock-body { display: none; }
 }
 @media (max-width: 640px) {
@@ -3654,24 +3727,84 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
             <div class="cx-subpanel-hd">
               <strong class="cx-subpanel-title">Paper signal lifecycle (TP1 / TP2 / trailing SL)</strong>
               <div class="cx-btn-row">
+                <span class="cx-pa-filters" role="group" aria-label="Filter paper trades">
+                  <button type="button" class="mtf-btn active" data-pa-flt="ALL" onclick="setPaperAlertFilter('ALL')">All</button>
+                  <button type="button" class="mtf-btn" data-pa-flt="OPEN" onclick="setPaperAlertFilter('OPEN')">Open</button>
+                  <button type="button" class="mtf-btn" data-pa-flt="CLOSED" onclick="setPaperAlertFilter('CLOSED')">Closed</button>
+                </span>
                 <button type="button" class="mtf-btn" onclick="loadPaperAlerts(true)">Check</button>
                 <button type="button" class="mtf-btn" onclick="clearClosedAlertsUi()">Clear closed</button>
               </div>
             </div>
-            <div id="paperAlertStats" class="mtf-num cx-alert-stats">Active: 0 · TP1: 0 · TP2: 0 · SL: 0 · BE: 0 · Net: 0 pts</div>
-            <div id="paperAlertTimeline" class="cx-timeline">No tracked paper setups yet. Select Track setup on a valid signal card.</div>
-            <details class="cx-custom-details">
-              <summary>Track custom paper alert</summary>
-              <form onsubmit="submitCustomPaperAlert(event)" class="cx-custom-form">
-                <input id="caSym" placeholder="BTCUSDT" required />
-                <select id="caDir">
-                  <option value="LONG">LONG</option><option value="SHORT">SHORT</option>
-                </select>
-                <input id="caEntry" type="number" step="any" placeholder="Entry" required />
-                <input id="caSl" type="number" step="any" placeholder="SL" required />
-                <input id="caTp1" type="number" step="any" placeholder="TP1" required />
-                <input id="caTp2" type="number" step="any" placeholder="TP2 (opt)" />
-                <button type="submit" class="mtf-btn active">Add</button>
+            <div id="paperAlertStats" class="mtf-num cx-alert-stats">Active: 0 · Open Risk: 0 · TP2: 0 · SL: 0 · BE: 0 · Net R: — · WR: — · PF: —</div>
+            <div id="paperAlertTimeline" class="cx-timeline">No tracked paper setups yet — click "Track Paper Setup" on a valid signal card or use the form below.</div>
+            <details class="cx-custom-details" id="caDetails">
+              <summary>Track custom paper trade (labeled calculator)</summary>
+              <div class="cx-ca-helpers">
+                <button type="button" class="mtf-btn" onclick="fillCustomFromChart()" title="Copy active chart symbol, live price, and timeframe">Fill from Chart</button>
+                <button type="button" class="mtf-btn" onclick="loadSetupIntoCustomForm()" title="Copy Entry, SL, TP1, TP2, and side from active chart setup or REF box">Load Setup / REF</button>
+                <span id="caSymHint" style="font-size:.63rem;color:var(--text-2);">Paper only · min R:R 1.5x</span>
+              </div>
+              <form onsubmit="submitCustomPaperAlert(event)" novalidate>
+                <datalist id="caSymList"></datalist>
+                <div class="cx-ca-grid">
+                  <div class="cx-ca-field">
+                    <label for="caSym">Symbol</label>
+                    <input id="caSym" list="caSymList" placeholder="BTCUSDT" oninput="updateCustomFormPreview()" autocomplete="off" />
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caDir">Side</label>
+                    <select id="caDir" onchange="updateCustomFormPreview()">
+                      <option value="LONG">LONG</option><option value="SHORT">SHORT</option>
+                    </select>
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caTf">Timeframe</label>
+                    <select id="caTf" onchange="updateCustomFormPreview()">
+                      <option value="1h" selected>1h</option>
+                      <option value="4h">4h</option>
+                      <option value="1d">1d</option>
+                      <option value="15m">15m (warn)</option>
+                    </select>
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caEntry">Entry</label>
+                    <input id="caEntry" type="number" step="any" placeholder="e.g. 50000" oninput="updateCustomFormPreview()" />
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caSl">Stop Loss (SL)</label>
+                    <input id="caSl" type="number" step="any" placeholder="Required &gt; 0" oninput="updateCustomFormPreview()" />
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caTp1">Target 1 (TP1)</label>
+                    <input id="caTp1" type="number" step="any" placeholder="Min 1.5R" oninput="updateCustomFormPreview()" />
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caTp2">Target 2 (opt)</label>
+                    <input id="caTp2" type="number" step="any" placeholder="Auto 3R" oninput="updateCustomFormPreview()" />
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caScale">TP1 Scale-out</label>
+                    <select id="caScale" onchange="updateCustomFormPreview()">
+                      <option value="0" selected>0% Full Runner</option>
+                      <option value="50">50% Partial TP1</option>
+                    </select>
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caSlMode">SL Trail Mode</label>
+                    <select id="caSlMode">
+                      <option value="ATR" selected>ATR</option>
+                      <option value="STRUCTURE">Structure</option>
+                      <option value="EMA20">EMA20</option>
+                    </select>
+                  </div>
+                  <div class="cx-ca-field">
+                    <label for="caAddBtn">&nbsp;</label>
+                    <button id="caAddBtn" type="submit" class="mtf-btn active" style="height:29px;width:100%;font-weight:700;">Add Paper Trade</button>
+                  </div>
+                </div>
+                <div id="caLivePreview" class="cx-ca-preview">Enter Symbol, Entry, Stop Loss, and TP1 to preview Risk, R:R, and fee drag.</div>
+                <div id="caFormErr" class="cx-ca-err" role="alert"></div>
               </form>
             </details>
           </div>
@@ -9521,7 +9654,7 @@ async function trackCurrentSignalCard() {
           tp3: _lastTradeBox.tp3 || null,
           atr: _lastTradeBox.atr || 0,
           cost_be_offset: _lastTradeBox.costBeOffset || 0,
-          scaled_out_pct: 50,
+          scaled_out_pct: Number(document.getElementById('caScale')?.value ?? 0) || 0,
           sl_mode: _slTpPrefs.trailMode,
           sl_basis: _lastTradeBox.slBasis || '',
           strategy_variant: _lastTradeBox.source === 'OB_SETUP' ? 'OB_SETUP' : 'NO_CHOPPY_TL',
@@ -9535,6 +9668,7 @@ async function trackCurrentSignalCard() {
     _lastTrackedAlertId = data.alert && data.alert.id;
     const trackedSt = data.alert && data.alert.status ? String(data.alert.status) : 'PENDING';
     if (typeof showToast === 'function') showToast(`Tracking ${selectedCoinSymbol} ${_lastTradeBox.direction} as ${trackedSt} (paper)`, 'success');
+    if (typeof setTvDockTab === 'function') setTvDockTab('lifecycle');
     await loadPaperAlerts(false);
   } catch (err) {
     if (typeof showToast === 'function') showToast(`Track failed: ${err.message}`, 'error');
@@ -9598,53 +9732,390 @@ async function clearClosedAlertsUi() {
   }
 }
 
+let _paperAlertFilter = 'ALL';
+let _lastPaperAlertsCache = [];
+let _lastPaperStatsCache = {};
+
+function _getLivePriceForSym(sym) {
+  const s = String(sym || '').toUpperCase();
+  const t = (typeof tickerCache === 'object' && tickerCache && tickerCache[s]) ? tickerCache[s] : null;
+  const tp = t ? Number(t.lastPrice ?? t.price ?? t.close ?? t.c ?? 0) : 0;
+  if (Number.isFinite(tp) && tp > 0) return tp;
+  if (s === selectedCoinSymbol && detailChartLastKd && Array.isArray(detailChartLastKd.closes) && detailChartLastKd.closes.length) {
+    const last = Number(detailChartLastKd.closes[detailChartLastKd.closes.length - 1]);
+    if (Number.isFinite(last) && last > 0) return last;
+  }
+  return null;
+}
+
+function _populateCaSymList() {
+  const dl = document.getElementById('caSymList');
+  if (!dl) return;
+  const syms = new Set();
+  if (typeof HERO_COINS !== 'undefined' && Array.isArray(HERO_COINS)) HERO_COINS.forEach((c) => { if (c && c.sym) syms.add(String(c.sym).toUpperCase()); });
+  if (typeof tickerCache === 'object' && tickerCache) Object.keys(tickerCache).forEach((k) => syms.add(String(k).toUpperCase()));
+  if (!syms.size) return;
+  dl.innerHTML = [...syms].sort().map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
+}
+
+function _isKnownCryptoSymbol(sym) {
+  if (!sym) return false;
+  const s = String(sym).toUpperCase();
+  if (typeof tickerCache === 'object' && tickerCache && tickerCache[s]) return true;
+  if (typeof HERO_COINS !== 'undefined' && Array.isArray(HERO_COINS) && HERO_COINS.some((c) => String(c.sym || '').toUpperCase() === s)) return true;
+  return false;
+}
+
+function setPaperAlertFilter(mode) {
+  _paperAlertFilter = ['ALL', 'OPEN', 'CLOSED'].includes(mode) ? mode : 'ALL';
+  document.querySelectorAll('[data-pa-flt]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-pa-flt') === _paperAlertFilter));
+  _renderPaperAlertsList(_lastPaperAlertsCache, _lastPaperStatsCache);
+}
+
+function _validateCustomFormInputs() {
+  const sym = (document.getElementById('caSym')?.value || '').trim().toUpperCase();
+  const dir = (document.getElementById('caDir')?.value || 'LONG').toUpperCase();
+  const tf = (document.getElementById('caTf')?.value || '1h').toLowerCase();
+  const rawVal = (id) => String(document.getElementById(id)?.value ?? '').trim();
+  const parsePos = (id) => { const s = rawVal(id); if (!s) return null; const n = Number(s); return Number.isFinite(n) ? n : NaN; };
+  const entry = parsePos('caEntry');
+  const sl = parsePos('caSl');
+  const tp1 = parsePos('caTp1');
+  const tp2 = parsePos('caTp2');
+  const scalePct = Number(document.getElementById('caScale')?.value ?? 0) || 0;
+  const slMode = (document.getElementById('caSlMode')?.value || 'ATR').toUpperCase();
+  const errors = [];
+  const badIds = new Set();
+  const knownSym = _isKnownCryptoSymbol(sym);
+
+  if (!sym) { errors.push('Symbol required (e.g. BTCUSDT).'); badIds.add('caSym'); }
+  if (entry === null || !Number.isFinite(entry) || entry <= 0) { errors.push('Entry must be > 0.'); badIds.add('caEntry'); }
+  if (sl === null || !Number.isFinite(sl) || sl <= 0) {
+    errors.push(`Stop Loss (SL) must be > 0 (got ${rawVal('caSl') || 'empty'}).`);
+    badIds.add('caSl');
+  }
+  if (tp1 === null || !Number.isFinite(tp1) || tp1 <= 0) { errors.push('TP1 must be > 0.'); badIds.add('caTp1'); }
+  if (tp2 !== null && (!Number.isFinite(tp2) || tp2 <= 0)) { errors.push('TP2 must be > 0 or blank.'); badIds.add('caTp2'); }
+
+  let rr1 = null, rr2 = null, riskPct = null, estCostR = null;
+  if (!errors.length) {
+    const risk = Math.abs(entry - sl);
+    if (risk <= 0) {
+      errors.push('Stop Loss cannot equal Entry.');
+      badIds.add('caSl');
+    } else if (dir === 'LONG' && !(sl < entry && entry < tp1)) {
+      errors.push(`LONG needs SL (${sl}) < Entry (${entry}) < TP1 (${tp1}).`);
+      badIds.add('caSl'); badIds.add('caTp1');
+    } else if (dir === 'SHORT' && !(tp1 < entry && entry < sl)) {
+      errors.push(`SHORT needs TP1 (${tp1}) < Entry (${entry}) < SL (${sl}).`);
+      badIds.add('caSl'); badIds.add('caTp1');
+    } else if (tp2 !== null && ((dir === 'LONG' && tp2 <= tp1) || (dir === 'SHORT' && tp2 >= tp1))) {
+      errors.push(dir === 'LONG' ? 'LONG needs TP2 > TP1.' : 'SHORT needs TP2 < TP1.');
+      badIds.add('caTp2');
+    } else {
+      rr1 = Math.abs(tp1 - entry) / risk;
+      rr2 = tp2 !== null ? (Math.abs(tp2 - entry) / risk) : 3.0;
+      riskPct = (risk / entry) * 100;
+      estCostR = (0.0020 * entry) / risk; // 20 bps conservative crypto round-trip estimate
+      if (rr1 < 1.5) {
+        errors.push(`TP1 R:R ${rr1.toFixed(2)}x is below 1.50x minimum.`);
+        badIds.add('caTp1');
+      }
+    }
+  }
+  return { sym, knownSym, dir, tf, entry, sl, tp1, tp2, scalePct, slMode, rr1, rr2, riskPct, estCostR, errors, badIds };
+}
+
+function updateCustomFormPreview() {
+  _populateCaSymList();
+  const v = _validateCustomFormInputs();
+  ['caSym', 'caEntry', 'caSl', 'caTp1', 'caTp2'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const hasVal = String(el.value || '').trim().length > 0;
+    el.classList.toggle('is-invalid', hasVal && v.badIds.has(id));
+  });
+  const symHint = document.getElementById('caSymHint');
+  if (symHint) {
+    if (v.sym && !v.knownSym && (Object.keys(tickerCache || {}).length > 5)) {
+      symHint.innerHTML = `<span class="cx-ca-warn">⚠ "${escapeHtml(v.sym)}" not in live USDT list — check spelling (e.g. BTCUSDT)</span>`;
+    } else if (v.tf === '15m') {
+      symHint.innerHTML = `<span class="cx-ca-warn">⚠ 15m is noisy / disabled for auto signals (manual tracking only)</span>`;
+    } else {
+      symHint.textContent = 'Paper only · min R:R 1.5x';
+    }
+  }
+  const prev = document.getElementById('caLivePreview');
+  if (prev) {
+    if (v.rr1 !== null) {
+      const bo = window.TradeAIBreakout;
+      const fmtP = (x) => (bo && bo.fmtPrice ? bo.fmtPrice(x) : Number(x).toFixed(2));
+      const costWarn = v.estCostR > 0.2 ? ' <span class="cx-ca-warn">(&gt;0.20R fee drag!)</span>' : '';
+      prev.innerHTML = `<span><b>${escapeHtml(v.sym)} ${escapeHtml(v.dir)}</b> · ${escapeHtml(v.tf.toUpperCase())}</span>` +
+        `<span>Risk: <b>${fmtP(Math.abs(v.entry - v.sl))}</b> (${v.riskPct.toFixed(2)}%)</span>` +
+        `<span>TP1: <b>1:${v.rr1.toFixed(2)}</b></span>` +
+        `<span>TP2: <b>1:${v.rr2.toFixed(2)}</b></span>` +
+        `<span>Est Cost_R: <b>${v.estCostR.toFixed(2)}R</b>${costWarn}</span>` +
+        `<span>Scale TP1: <b>${v.scalePct}%</b></span>`;
+    } else {
+      prev.textContent = v.errors.length ? v.errors[0] : 'Enter Symbol, Entry, Stop Loss, and TP1 to preview Risk, R:R, and fee drag.';
+    }
+  }
+  const errEl = document.getElementById('caFormErr');
+  if (errEl && !v.errors.length) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+}
+
+function fillCustomFromChart() {
+  _populateCaSymList();
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  const live = _getLivePriceForSym(sym);
+  const symEl = document.getElementById('caSym');
+  const tfEl = document.getElementById('caTf');
+  const entEl = document.getElementById('caEntry');
+  if (symEl) symEl.value = sym;
+  if (tfEl && ['1h', '4h', '1d', '15m'].includes(signalTimeframe)) tfEl.value = signalTimeframe;
+  if (entEl && live) entEl.value = String(Number(live.toPrecision(7)));
+  const errEl = document.getElementById('caFormErr');
+  if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+  updateCustomFormPreview();
+}
+
+function loadSetupIntoCustomForm() {
+  const b = _lastTradeBox;
+  if (!b || !Number.isFinite(Number(b.entry))) {
+    if (typeof showToast === 'function') showToast('No active chart setup or REF box found — use Fill from Chart.', 'info');
+    fillCustomFromChart();
+    return;
+  }
+  const symEl = document.getElementById('caSym');
+  const dirEl = document.getElementById('caDir');
+  const tfEl = document.getElementById('caTf');
+  const entEl = document.getElementById('caEntry');
+  const slEl = document.getElementById('caSl');
+  const tp1El = document.getElementById('caTp1');
+  const tp2El = document.getElementById('caTp2');
+  const tfUse = String(b.sourceTf || signalTimeframe || '1h').toLowerCase();
+  if (symEl) symEl.value = selectedCoinSymbol || 'BTCUSDT';
+  if (dirEl && (b.direction === 'LONG' || b.direction === 'SHORT')) dirEl.value = b.direction;
+  if (tfEl && ['1h', '4h', '1d', '15m'].includes(tfUse)) tfEl.value = tfUse;
+  if (entEl) entEl.value = String(Number(Number(b.entry).toPrecision(7)));
+  if (slEl && Number(b.sl) > 0) slEl.value = String(Number(Number(b.sl).toPrecision(7)));
+  if (tp1El && Number(b.tp1) > 0) tp1El.value = String(Number(Number(b.tp1).toPrecision(7)));
+  if (tp2El) tp2El.value = Number(b.tp2) > 0 ? String(Number(Number(b.tp2).toPrecision(7))) : '';
+  const det = document.getElementById('caDetails');
+  if (det) det.open = true;
+  const errEl = document.getElementById('caFormErr');
+  if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+  updateCustomFormPreview();
+  if (typeof showToast === 'function') {
+    showToast(b.isReference ? 'Loaded REF levels — verify R:R and warning before adding.' : 'Loaded chart setup levels.', 'info');
+  }
+}
+
+async function closePaperAlertUi(alertId, sym, isPending = false) {
+  try {
+    const exitPx = isPending ? null : _getLivePriceForSym(sym);
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/close`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exit_price: exitPx, reason: isPending ? 'USER_CANCEL' : 'MANUAL_EXIT' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (typeof showToast === 'function') showToast(`${sym}: ${data.status} (paper)`, 'info');
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Close failed: ${err.message}`, 'error');
+  }
+}
+
+async function breakevenPaperAlertUi(alertId) {
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/breakeven`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (typeof showToast === 'function') {
+      showToast(data.status === 'OK' ? 'SL tightened to fee-adjusted breakeven (paper).' : 'SL is already at or better than breakeven.', 'info');
+    }
+    await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`BE failed: ${err.message}`, 'error');
+  }
+}
+
 async function submitCustomPaperAlert(ev) {
   ev.preventDefault();
-  const num = (id) => { const v = document.getElementById(id)?.value; return v ? Number(v) : null; };
+  const v = _validateCustomFormInputs();
+  const errEl = document.getElementById('caFormErr');
+  if (v.errors.length) {
+    if (errEl) { errEl.textContent = v.errors.join(' · '); errEl.classList.add('is-on'); }
+    v.badIds.forEach((id) => document.getElementById(id)?.classList.add('is-invalid'));
+    const firstBad = [...v.badIds][0];
+    if (firstBad) document.getElementById(firstBad)?.focus();
+    return;
+  }
+  if (!v.knownSym && Object.keys(tickerCache || {}).length > 5) {
+    if (errEl) { errEl.textContent = `Unknown symbol "${v.sym}" — pick a valid Binance USDT pair (e.g. BTCUSDT).`; errEl.classList.add('is-on'); }
+    document.getElementById('caSym')?.classList.add('is-invalid');
+    document.getElementById('caSym')?.focus();
+    return;
+  }
   try {
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        symbol: (document.getElementById('caSym').value || '').trim().toUpperCase(),
+        symbol: v.sym,
         market: 'CRYPTO',
-        direction: document.getElementById('caDir').value,
-        timeframe: signalTimeframe,
-        entry: num('caEntry'),
-        sl: num('caSl'),
-        tp1: num('caTp1'),
-        tp2: num('caTp2'),
+        direction: v.dir,
+        timeframe: v.tf,
+        entry: v.entry,
+        sl: v.sl,
+        tp1: v.tp1,
+        tp2: v.tp2,
+        scaled_out_pct: v.scalePct,
+        sl_mode: v.slMode,
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-    ev.target.reset();
-    if (typeof showToast === 'function') showToast(`Custom alert added: ${data.alert.symbol}`, 'success');
+    if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+    ['caEntry', 'caSl', 'caTp1', 'caTp2'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+    updateCustomFormPreview();
+    if (typeof showToast === 'function') showToast(`Paper trade added: ${data.alert.symbol} ${data.alert.direction} (${data.alert.timeframe.toUpperCase()})`, 'success');
     await loadPaperAlerts(false);
   } catch (err) {
-    if (typeof showToast === 'function') showToast(`Invalid setup: ${err.message}`, 'error');
+    if (errEl) { errEl.textContent = `Rejected: ${err.message}`; errEl.classList.add('is-on'); }
   }
+}
+
+function _renderPaperAlertsList(alerts, stObj) {
+  const box = document.getElementById('paperAlertTimeline');
+  const statsEl = document.getElementById('paperAlertStats');
+  const bo = window.TradeAIBreakout;
+  const fmtP = (x) => (x != null && Number.isFinite(Number(x)) ? (bo && bo.fmtPrice ? bo.fmtPrice(Number(x)) : Number(x).toFixed(2)) : '—');
+  if (statsEl) {
+    const netR = stObj.net_r_booked;
+    const rCol = netR == null ? 'var(--text-2)' : (netR > 0 ? 'var(--bull-text,#4ade80)' : (netR < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)'));
+    const netRTxt = netR == null ? '—' : `${netR >= 0 ? '+' : ''}${Number(netR).toFixed(2)}R`;
+    const wrTxt = stObj.win_rate_pct == null ? '—' : `${Number(stObj.win_rate_pct).toFixed(1)}%`;
+    const avgRTxt = stObj.avg_r == null ? '—' : `${Number(stObj.avg_r) >= 0 ? '+' : ''}${Number(stObj.avg_r).toFixed(2)}R`;
+    const pfTxt = stObj.profit_factor == null ? '—' : Number(stObj.profit_factor).toFixed(2);
+    const feeTxt = stObj.avg_fee_drag_r != null ? ` · Fee/1R: ${Number(stObj.avg_fee_drag_r).toFixed(2)}R` : '';
+    const closedCount = stObj.closed_r_trades || 0;
+    const stratRows = Object.entries(stObj.by_strategy || {});
+    const stratTxt = stratRows.length
+      ? ' · ' + stratRows.map(([k, v]) => `${escapeHtml(k)} N=${v.trades}${v.sample_ok ? '' : ' (<30)'}`).join(' | ')
+      : '';
+    statsEl.innerHTML =
+      `Open: <b>${stObj.active || 0}</b> (Live: <b>${stObj.open_risk_count || 0}</b> · Pend: <b>${stObj.pending || 0}</b>) · ` +
+      `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b> · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
+      `Net R (N=${closedCount}): <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · PF: <b>${pfTxt}</b>${feeTxt}${stratTxt}`;
+  }
+  if (!box) return;
+  const openSet = new Set(['PENDING', 'ACTIVE', 'TP1_HIT']);
+  const filtered = alerts.filter((a) => {
+    const isOpen = openSet.has(String(a.status || ''));
+    if (_paperAlertFilter === 'OPEN') return isOpen;
+    if (_paperAlertFilter === 'CLOSED') return !isOpen;
+    return true;
+  });
+  if (!filtered.length) {
+    box.innerHTML = alerts.length
+      ? `No ${_paperAlertFilter.toLowerCase()} paper setups right now.`
+      : 'No tracked paper setups yet — click "Track Paper Setup" on a valid signal card or use the labeled form below.';
+    return;
+  }
+  box.innerHTML = filtered.map((a) => {
+    const st = String(a.status || 'PENDING');
+    const isOpen = openSet.has(st);
+    const isPending = st === 'PENDING';
+    const isActiveRisk = (st === 'ACTIVE' || st === 'TP1_HIT');
+    const pillCls = (st === 'TP1_HIT' || st === 'TP2_HIT') ? 'ok' : (st === 'SL_HIT' ? 'no' : 'warn');
+    const d = String(a.direction || 'LONG').toUpperCase();
+    const entry = Number(a.entry || 0);
+    const origSl = Number(a.original_sl || a.current_sl || 0);
+    const risk = Math.abs(entry - origSl);
+    const livePx = _getLivePriceForSym(a.symbol);
+    let pnlHtml = '<span>Result: <b>—</b></span>';
+    if (isActiveRisk && livePx && entry > 0 && risk > 0) {
+      const uPts = d === 'LONG' ? (livePx - entry) : (entry - livePx);
+      const uR = uPts / risk;
+      const uPct = (uPts / entry) * 100;
+      const col = uPts > 0 ? 'var(--bull-text,#4ade80)' : (uPts < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)');
+      pnlHtml = `<span>Live uPnL: <b style="color:${col}">${uR >= 0 ? '+' : ''}${uR.toFixed(2)}R (${uPct >= 0 ? '+' : ''}${uPct.toFixed(2)}%)</b></span>`;
+    } else if (a.points_booked != null && entry > 0) {
+      const pts = Number(a.points_booked);
+      const pct = (pts / entry) * 100;
+      const rTxt = a.r_multiple != null ? `${Number(a.r_multiple) >= 0 ? '+' : ''}${Number(a.r_multiple).toFixed(2)}R ` : '';
+      const col = pts > 0 ? 'var(--bull-text,#4ade80)' : (pts < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)');
+      pnlHtml = `<span>Booked: <b style="color:${col}">${rTxt}(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</b></span>`;
+    }
+    const evs = Array.isArray(a.events) ? a.events : [];
+    const tfU = String(a.timeframe || '1h').toUpperCase();
+    const lastEv = evs.length ? evs[evs.length - 1] : null;
+    const ts = lastEv && lastEv.timestamp ? new Date(lastEv.timestamp).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
+    const tlHtml = evs.length
+      ? `<details class="cx-pa-tl"><summary>${evs.length} event(s) · ${escapeHtml(lastEv ? lastEv.message : '')}</summary><div class="cx-pa-tl-list">${evs.map((e) => {
+          const ets = e.timestamp ? new Date(e.timestamp).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
+          return `<div><b>${escapeHtml(ets)}</b> ${escapeHtml(e.type || '')}: ${escapeHtml(e.message || '')}</div>`;
+        }).join('')}</div></details>`
+      : '';
+    const beTag = a.breakeven_active ? ' (BE)' : '';
+    const warn15 = a.timeframe_warning === '15M_HIGH_NOISE' ? ' <span class="cx-ca-warn">· 15m</span>' : '';
+    const symSafe = escapeHtml(a.symbol);
+    const tfSafe = escapeHtml(String(a.timeframe || '1h').toLowerCase());
+    const idSafe = escapeHtml(a.id);
+    return `<div class="cx-pa-card">` +
+      `<div class="cx-pa-head">` +
+        `<div style="min-width:0;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">` +
+          `<span class="mtf-pill ${pillCls}" style="font-size:.58rem;">${escapeHtml(st)}</span>` +
+          `<span class="cx-pa-sym" onclick="_jumpToAlertSymbolTf('${symSafe}','${tfSafe}')" title="Open chart for ${symSafe} ${escapeHtml(tfU)}">${symSafe} ${escapeHtml(d)} · ${escapeHtml(tfU)}</span>${warn15}` +
+          `<span style="font-size:.59rem;color:var(--text-3);">${escapeHtml(a.strategy_variant || 'MANUAL')} · ${escapeHtml(a.sl_mode || 'ATR')} · ${escapeHtml(ts)}</span>` +
+        `</div>` +
+        `<div style="display:flex;gap:3px;flex-shrink:0;flex-wrap:wrap;">` +
+          (isOpen ? `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="Check latest closed bar" onclick="checkPaperAlertUi('${idSafe}')">↻</button>` : '') +
+          (isActiveRisk && !a.breakeven_active ? `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="Move SL to fee-adjusted breakeven" onclick="breakevenPaperAlertUi('${idSafe}')">BE</button>` : '') +
+          (isOpen ? `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="${isPending ? 'Cancel pending setup' : 'Close paper trade at live price'}" onclick="closePaperAlertUi('${idSafe}','${symSafe}',${isPending})">${isPending ? 'Cancel' : 'Close'}</button>` : '') +
+          `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="Send Telegram" onclick="sendAlertTelegramUi('${idSafe}')">✈</button>` +
+          `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="Delete row" onclick="deletePaperAlertUi('${idSafe}')">×</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="cx-pa-nums">` +
+        `<span>Entry: <b>${fmtP(a.entry)}</b></span>` +
+        `<span>SL: <b>${fmtP(a.current_sl)}${beTag}</b></span>` +
+        `<span>TP1: <b>${fmtP(a.tp1)}</b></span>` +
+        `<span>TP2: <b>${fmtP(a.tp2)}</b></span>` +
+        `<span>R:R: <b>1:${a.rr_tp1 ?? '—'}</b></span>` +
+        `<span>Rem: <b>${a.remaining_pct ?? 100}%</b></span>` +
+        pnlHtml +
+      `</div>` +
+      tlHtml +
+    `</div>`;
+  }).join('');
 }
 
 async function loadPaperAlerts(checkActive = false) {
   const box = document.getElementById('paperAlertTimeline');
-  const statsEl = document.getElementById('paperAlertStats');
   if (!box) return;
+  _populateCaSymList();
   try {
-    const res = await fetch(`${API}/api/paper-alerts?limit=20`, { cache: 'no-store' });
+    const res = await fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return;
     let alerts = Array.isArray(data.alerts) ? data.alerts : [];
     let stObj = data.stats || {};
     if (checkActive && alerts.length) {
-      const actives = alerts.filter(a => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(a.status)).slice(0, 5);
-      await Promise.all(actives.map(a => fetch(`${API}/api/paper-alerts/${encodeURIComponent(a.id)}/check`, { method: 'POST' }).catch(() => null)));
-      const r2 = await fetch(`${API}/api/paper-alerts?limit=20`, { cache: 'no-store' });
+      const actives = alerts.filter((a) => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(a.status)).slice(0, 5);
+      await Promise.all(actives.map((a) => fetch(`${API}/api/paper-alerts/${encodeURIComponent(a.id)}/check`, { method: 'POST' }).catch(() => null)));
+      const r2 = await fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' });
       const d2 = await r2.json().catch(() => ({}));
       if (r2.ok && Array.isArray(d2.alerts)) { alerts = d2.alerts; stObj = d2.stats || stObj; }
     }
+    _lastPaperAlertsCache = alerts;
+    _lastPaperStatsCache = stObj;
     _activeAlertCount = Number(stObj.active || 0);
-    _activeAlertsList = alerts.filter(a => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(String(a.status || '')));
+    _activeAlertsList = alerts.filter((a) => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(String(a.status || '')));
     Object.keys(_activeTrailingSlBySymbol).forEach((k) => delete _activeTrailingSlBySymbol[k]);
     for (const a of alerts) {
       const key = `${a.symbol}:${String(a.timeframe || '').toLowerCase()}`;
@@ -9652,40 +10123,13 @@ async function loadPaperAlerts(checkActive = false) {
         _activeTrailingSlBySymbol[key] = Number(a.current_sl);
       }
     }
-    if (statsEl) {
-      const net = Number(stObj.net_points_booked || 0);
-      const netCol = net > 0 ? 'var(--bull,#10b981)' : (net < 0 ? 'var(--bear,#f43f5e)' : 'var(--text-2,#94a3b8)');
-      const stratRows = Object.entries(stObj.by_strategy || {});
-      const stratTxt = stratRows.length
-        ? ' · ' + stratRows.map(([k, v]) => `${escapeHtml(k)} N=${v.trades}${v.sample_ok ? '' : ' (<30)'}`).join(' | ')
-        : '';
-      const feeTxt = stObj.avg_fee_drag_r != null ? ` · Fee/1R: ${Number(stObj.avg_fee_drag_r).toFixed(2)}R` : '';
-      statsEl.innerHTML = `Active: <b>${stObj.active || 0}</b> · Pending: <b>${stObj.pending || 0}</b> · TP1: <b>${stObj.tp1_open || 0}</b> · TP2: <b style="color:var(--bull,#10b981)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear,#f43f5e)">${stObj.sl_hit || 0}</b> · BE: <b>${stObj.be_exit || 0}</b> · Net: <b style="color:${netCol}">${net >= 0 ? '+' : ''}${net.toFixed(2)} pts</b>${feeTxt}${stratTxt}`;
-    }
-    if (!alerts.length) {
-      box.innerHTML = 'No tracked paper setups yet — click "Track Paper Setup" on a valid signal card.';
-      return;
-    }
     if (!_lastTrackedAlertId && alerts[0]) _lastTrackedAlertId = alerts[0].id;
-    box.innerHTML = alerts.map((a) => {
-      const st = String(a.status || '');
-      const pillCls = (st === 'TP1_HIT' || st === 'TP2_HIT') ? 'ok' : (st === 'SL_HIT' ? 'no' : 'warn');
-      const lastEv = (a.events && a.events.length) ? a.events[a.events.length - 1] : null;
-      const ts = lastEv && lastEv.timestamp ? new Date(lastEv.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
-      return `<div style="border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.14));padding:.4rem 0;display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
-        <div style="min-width:0;">
-          <span class="mtf-pill ${pillCls}" style="font-size:.6rem;">${escapeHtml(st)}</span>
-          <strong style="margin-left:.3rem;color:var(--text-1,#f1f5f9);">${escapeHtml(a.symbol)} ${escapeHtml(a.direction)}</strong>
-          <span style="margin-left:.3rem;font-size:.65rem;">${escapeHtml(ts)}</span>
-          <div style="margin-top:.18rem;font-size:.69rem;">${escapeHtml(lastEv ? lastEv.message : '')}</div>
-        </div>
-        <div style="display:flex;gap:.25rem;flex-shrink:0;">
-          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Check bar" onclick="checkPaperAlertUi('${escapeHtml(a.id)}')">↻</button>
-          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Send Telegram" onclick="sendAlertTelegramUi('${escapeHtml(a.id)}')">✈</button>
-          <button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.62rem;" title="Remove" onclick="deletePaperAlertUi('${escapeHtml(a.id)}')">×</button>
-        </div>
-      </div>`;
-    }).join('');
+    const det = document.getElementById('caDetails');
+    if (det && !alerts.length && !det.dataset.autoOpened) {
+      det.open = true;
+      det.dataset.autoOpened = '1';
+    }
+    _renderPaperAlertsList(alerts, stObj);
   } catch (_) {}
 }
 

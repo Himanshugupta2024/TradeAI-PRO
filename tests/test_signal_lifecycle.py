@@ -268,3 +268,58 @@ def test_all_six_markets_lifecycle_feedback_and_fill_rr(monkeypatch):
     assert chk_body["verdict"] == "NO_TRADE"
     assert chk_body["risk_summary"]["fill_rr_below_min"] is True
     assert chk_body["risk_summary"]["simulated_entry_fill"]["rr_at_fill"] < 1.5
+
+
+def test_net_r_stats_manual_close_be_and_15m_warning():
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # Default timeframe is 1h; explicit 15m flags timeframe_warning
+    a_def = track_paper_signal({"symbol": "BTCUSDT", "direction": "LONG", "entry": 50000, "sl": 49000, "tp1": 52000, "tp2": 53000, "trigger_immediately": True})
+    assert a_def["timeframe"] == "1h"
+    assert a_def["timeframe_warning"] is None
+
+    a_15 = track_paper_signal({"symbol": "XRPUSDT", "direction": "LONG", "timeframe": "15m", "entry": 1.0, "sl": 0.9, "tp1": 1.2, "tp2": 1.3})
+    assert a_15["timeframe_warning"] == "15M_HIGH_NOISE"
+
+    # Cross-coin R accounting: BTC +2R (TP2 +3000 / 1000 = +3R) vs XRP cancelled (0 trades) vs SOL -1R
+    a_btc, _ = evaluate_alert_candle(a_def, high=53100, low=50100, close=53050)
+    with sl_mod._LOCK:
+        rows = sl_mod._load_alerts()
+        rows = [a_btc if r["id"] == a_btc["id"] else r for r in rows]
+        sl_mod._save_alerts(rows)
+
+    a_sol = track_paper_signal({"symbol": "SOLUSDT", "direction": "SHORT", "entry": 100, "sl": 110, "tp1": 80, "tp2": 70, "trigger_immediately": True})
+    client = TestClient(app)
+
+    # Cancel PENDING XRP setup
+    r_cancel = client.post(f"/api/paper-alerts/{a_15['id']}/close", json={"reason": "USER_CANCEL"})
+    assert r_cancel.status_code == 200
+    assert r_cancel.json()["alert"]["status"] == "CANCELLED"
+
+    # Move SOL SHORT SL to fee-adjusted BE (must tighten <= entry, never loosen)
+    r_be = client.post(f"/api/paper-alerts/{a_sol['id']}/breakeven")
+    assert r_be.status_code == 200
+    assert r_be.json()["status"] == "OK"
+    assert r_be.json()["alert"]["current_sl"] <= 100.0
+    assert r_be.json()["alert"]["breakeven_active"] is True
+    r_be2 = client.post(f"/api/paper-alerts/{a_sol['id']}/breakeven")
+    assert r_be2.status_code == 200
+    assert r_be2.json()["status"] == "ALREADY_AT_OR_BETTER_THAN_BE"
+
+    # Manual close SOL SHORT @ 95 (+5 pts / 10 risk = +0.5R)
+    r_close = client.post(f"/api/paper-alerts/{a_sol['id']}/close", json={"exit_price": 95.0, "reason": "MANUAL_EXIT"})
+    assert r_close.status_code == 200
+    assert r_close.json()["alert"]["status"] == "MANUAL_EXIT"
+    assert r_close.json()["alert"]["points_booked"] == 5.0
+
+    # Reject closing already finalized trade
+    assert client.post(f"/api/paper-alerts/{a_sol['id']}/close", json={"exit_price": 90.0}).status_code == 400
+
+    # Net R = +3.0R + 0.5R = +3.5R across 2 R-closed trades (100% WR, avg +1.75R)
+    st = client.get("/api/paper-alerts").json()["stats"]
+    assert st["closed_r_trades"] == 2
+    assert st["net_r_booked"] == 3.5
+    assert st["avg_r"] == 1.75
+    assert st["win_rate_pct"] == 100.0
+    assert st["manual_exit"] == 1
+    assert st["cancelled"] == 1

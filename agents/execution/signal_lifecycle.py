@@ -198,7 +198,8 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Symbol is required.")
     raw_market = str(payload.get("market") or "CRYPTO").strip().upper()
     direction = str(payload.get("direction") or "LONG").strip().upper()
-    timeframe = str(payload.get("timeframe") or "15m").strip().lower()
+    timeframe = str(payload.get("timeframe") or "1h").strip().lower()
+    timeframe_warning = "15M_HIGH_NOISE" if timeframe == "15m" else None
     strategy_variant = str(payload.get("strategy_variant") or "MANUAL").strip().upper()[:24]
     market = normalize_market_bucket(raw_market, symbol=symbol, strategy_variant=strategy_variant)
     regime_at_entry = str(payload.get("regime_at_entry") or "UNKNOWN").strip().upper()[:24]
@@ -270,6 +271,7 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "market": market,
         "direction": direction,
         "timeframe": timeframe,
+        "timeframe_warning": timeframe_warning,
         "setup_tf": str(payload.get("setup_tf") or timeframe).strip().lower(),
         "entry": entry,
         "entry_fill_price": fill_px,
@@ -348,7 +350,7 @@ def evaluate_alert_candle(
     Returns `(updated_alert, newly_added_events)`.
     """
     st = str(alert.get("status") or "PENDING")
-    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
         return alert, []
 
     ts = ts_iso or _now_iso()
@@ -482,43 +484,68 @@ def evaluate_alert_candle(
 def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     with _LOCK:
         alerts = _load_alerts()
-    sliced = alerts[: max(1, min(50, int(limit or 25)))]
+    closed_final = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"}
     active_cnt = sum(1 for a in alerts if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT"))
+    open_risk_cnt = sum(1 for a in alerts if a.get("status") in ("ACTIVE", "TP1_HIT"))
     pending_cnt = sum(1 for a in alerts if a.get("status") == "PENDING")
     tp1_cnt = sum(1 for a in alerts if a.get("status") == "TP1_HIT")
     tp2_cnt = sum(1 for a in alerts if a.get("status") == "TP2_HIT")
     sl_cnt = sum(1 for a in alerts if a.get("status") == "SL_HIT")
     be_cnt = sum(1 for a in alerts if a.get("status") == "BE_TRAIL_EXIT")
+    manual_cnt = sum(1 for a in alerts if a.get("status") == "MANUAL_EXIT")
+    cancel_cnt = sum(1 for a in alerts if a.get("status") == "CANCELLED")
     exp_cnt = sum(1 for a in alerts if a.get("status") == "EXPIRED")
-    closed_cnt = tp2_cnt + sl_cnt + be_cnt + exp_cnt
+    closed_cnt = tp2_cnt + sl_cnt + be_cnt + manual_cnt + cancel_cnt + exp_cnt
     net_pts = Decimal("0")
+    net_r = Decimal("0")
+    r_samples = 0
+    wins_all = 0
+    losses_all = 0
+    gross_win_r_all = Decimal("0")
+    gross_loss_r_all = Decimal("0")
     total_fee_drag_r = 0.0
     fee_drag_samples = 0
     by_strategy: Dict[str, Dict[str, Any]] = {}
-    for a in alerts:
-        final = a.get("status") in ("TP1_HIT", "TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED")
-        if a.get("points_booked") is not None and final:
-            net_pts += to_decimal(a["points_booked"])
+    enriched: List[Dict[str, Any]] = []
+    for raw_a in alerts:
+        a = dict(raw_a)
         risk_a = abs(float(a.get("entry") or 0) - float(a.get("original_sl") or 0))
         be_off_a = float(a.get("cost_be_offset") or 0.0)
         if risk_a > 0 and be_off_a > 0:
             total_fee_drag_r += be_off_a / risk_a
             fee_drag_samples += 1
-        if a.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT") and a.get("points_booked") is not None:
+        r_mult_val: Optional[float] = None
+        if a.get("points_booked") is not None and a.get("status") in ({"TP1_HIT"} | closed_final):
+            net_pts += to_decimal(a["points_booked"])
+            if risk_a > 0:
+                r_dec = (to_decimal(a["points_booked"]) / to_decimal(risk_a)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                r_mult_val = float(r_dec)
+        a["r_multiple"] = r_mult_val
+        enriched.append(a)
+        if a.get("status") in closed_final and a.get("points_booked") is not None and risk_a > 0:
+            r_d = to_decimal(a["points_booked"]) / to_decimal(risk_a)
+            net_r += r_d
+            r_samples += 1
+            pts = float(a.get("points_booked") or 0)
+            if pts > 0:
+                wins_all += 1
+                gross_win_r_all += r_d
+            elif pts < 0:
+                losses_all += 1
+                gross_loss_r_all += abs(r_d)
             key = str(a.get("strategy_variant") or "MANUAL").upper()
             bucket = by_strategy.setdefault(key, {"trades": 0, "wins": 0, "losses": 0, "sum_r": 0.0, "gross_win_r": 0.0, "gross_loss_r": 0.0})
-            risk = abs(float(a.get("entry") or 0) - float(a.get("original_sl") or 0))
-            pts = float(a.get("points_booked") or 0)
-            r_mult = (pts / risk) if risk > 0 else 0.0
+            r_f = float(r_d)
             bucket["trades"] += 1
-            bucket["sum_r"] += r_mult
+            bucket["sum_r"] += r_f
             if pts > 0:
                 bucket["wins"] += 1
-                bucket["gross_win_r"] += r_mult
+                bucket["gross_win_r"] += r_f
             elif pts < 0:
                 bucket["losses"] += 1
-                bucket["gross_loss_r"] += abs(r_mult)
+                bucket["gross_loss_r"] += abs(r_f)
 
+    sliced = enriched[: max(1, min(50, int(limit or 25)))]
     scorecard: Dict[str, Dict[str, Any]] = {}
     for key, b in by_strategy.items():
         n_tr = b["trades"]
@@ -532,19 +559,28 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "profit_factor": round(pf, 2) if pf is not None else None,
             "sample_ok": n_tr >= 30,
         }
+    pf_all = float((gross_win_r_all / gross_loss_r_all).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if gross_loss_r_all > 0 else None
     return {
         "status": "ok",
         "total": len(alerts),
         "active_count": active_cnt,
         "stats": {
             "active": active_cnt,
+            "open_risk_count": open_risk_cnt,
             "pending": pending_cnt,
             "tp1_open": tp1_cnt,
             "tp2_hit": tp2_cnt,
             "sl_hit": sl_cnt,
             "be_exit": be_cnt,
+            "manual_exit": manual_cnt,
+            "cancelled": cancel_cnt,
             "expired": exp_cnt,
             "closed": closed_cnt,
+            "closed_r_trades": r_samples,
+            "net_r_booked": float(net_r.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None,
+            "avg_r": float((net_r / to_decimal(r_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None,
+            "win_rate_pct": round((wins_all / r_samples) * 100.0, 1) if r_samples else None,
+            "profit_factor": pf_all,
             "net_points_booked": float(net_pts.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
             "avg_fee_drag_r": round(total_fee_drag_r / fee_drag_samples, 3) if fee_drag_samples else None,
             "by_strategy": scorecard,
@@ -566,8 +602,8 @@ def delete_paper_alert(alert_id: str) -> bool:
 
 
 def clear_closed_paper_alerts() -> int:
-    """Remove finalized alerts (TP2_HIT, SL_HIT, BE_TRAIL_EXIT, EXPIRED) while keeping active ones."""
-    closed = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"}
+    """Remove finalized alerts while keeping active ones."""
+    closed = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
     with _LOCK:
         alerts = _load_alerts()
         kept = [a for a in alerts if a.get("status") not in closed]
@@ -575,6 +611,123 @@ def clear_closed_paper_alerts() -> int:
         if removed:
             _save_alerts(kept)
     return removed
+
+
+def manual_close_paper_alert(
+    alert_id: str,
+    *,
+    exit_price: Optional[float] = None,
+    reason: str = "MANUAL_EXIT",
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Cancel a PENDING alert or close an ACTIVE/TP1_HIT paper alert at exit_price (paper-only)."""
+    with _LOCK:
+        alerts = _load_alerts()
+        idx = next((i for i, a in enumerate(alerts) if a.get("id") == alert_id), None)
+        if idx is None:
+            return None, "NOT_FOUND"
+        alert = dict(alerts[idx])
+        alert["events"] = list(alert.get("events") or [])
+
+    st = str(alert.get("status") or "PENDING")
+    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
+        return alert, "ALREADY_CLOSED"
+
+    ts = _now_iso()
+    sym = str(alert.get("symbol") or "")
+    d = str(alert.get("direction") or "LONG").upper()
+    if st == "PENDING":
+        alert["status"] = "CANCELLED"
+        alert["remaining_pct"] = 0
+        alert["points_booked"] = 0.0
+        alert["updated_at"] = ts
+        alert["events"].append({
+            "type": "CANCELLED",
+            "price": float(alert["entry"]),
+            "message": f"{sym} {d} pending setup cancelled before entry (paper).",
+            "timestamp": ts,
+        })
+        alert["feedback_status"] = "SKIPPED_CANCELLED"
+    else:
+        px = float(exit_price) if (exit_price is not None and float(exit_price) > 0) else None
+        if px is None:
+            bar = fetch_latest_market_bar(sym, alert.get("timeframe", "1h"), alert.get("market", "CRYPTO"))
+            if bar is not None:
+                px = float(bar[2])
+        if px is None or px <= 0:
+            return alert, "EXIT_PRICE_REQUIRED"
+        entry = float(alert["entry"])
+        scale_pct = max(0, min(90, int(alert.get("scaled_out_pct") or 0)))
+        delta = (to_decimal(px) - to_decimal(entry)) if d == "LONG" else (to_decimal(entry) - to_decimal(px))
+        runner_pts = float(delta.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
+        if scale_pct > 0 and alert.get("realized_tp1_pts") is not None:
+            w1 = to_decimal(scale_pct) / Decimal("100")
+            pts = float((w1 * to_decimal(alert["realized_tp1_pts"]) + (Decimal("1") - w1) * to_decimal(runner_pts)).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
+        else:
+            pts = runner_pts
+        alert["status"] = "MANUAL_EXIT"
+        alert["remaining_pct"] = 0
+        alert["points_booked"] = pts
+        alert["updated_at"] = ts
+        clean_reason = str(reason or "MANUAL_EXIT").strip().upper()[:32]
+        alert["events"].append({
+            "type": "MANUAL_EXIT",
+            "price": px,
+            "message": f"{sym} {d} closed manually @ {_fmt_px(px)} ({pts:+} pts, {clean_reason}, paper).",
+            "timestamp": ts,
+        })
+        _maybe_log_closed_alert_to_feedback(alert)
+
+    with _LOCK:
+        alerts = _load_alerts()
+        for i, a in enumerate(alerts):
+            if a.get("id") == alert_id:
+                alerts[i] = alert
+                break
+        _save_alerts(alerts)
+    return alert, "OK"
+
+
+def move_alert_sl_to_breakeven(alert_id: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Tighten SL on an ACTIVE/TP1_HIT alert to fee-adjusted breakeven (never loosens)."""
+    with _LOCK:
+        alerts = _load_alerts()
+        idx = next((i for i, a in enumerate(alerts) if a.get("id") == alert_id), None)
+        if idx is None:
+            return None, "NOT_FOUND"
+        alert = dict(alerts[idx])
+        alert["events"] = list(alert.get("events") or [])
+
+    st = str(alert.get("status") or "PENDING")
+    if st not in ("ACTIVE", "TP1_HIT"):
+        return alert, "NOT_ACTIVE"
+
+    d = str(alert.get("direction") or "LONG").upper()
+    entry = float(alert["entry"])
+    cur_sl = float(alert["current_sl"])
+    be_off = max(0.0, float(alert.get("cost_be_offset") or 0.0))
+    target_be = (entry + be_off) if d == "LONG" else max(0.000001, entry - be_off)
+    new_sl = max(cur_sl, target_be) if d == "LONG" else min(cur_sl, target_be)
+    if (d == "LONG" and new_sl <= cur_sl) or (d == "SHORT" and new_sl >= cur_sl):
+        return alert, "ALREADY_AT_OR_BETTER_THAN_BE"
+
+    ts = _now_iso()
+    alert["current_sl"] = round(float(new_sl), 8)
+    alert["breakeven_active"] = True
+    alert["updated_at"] = ts
+    alert["events"].append({
+        "type": "SL_MOVED_BE",
+        "price": alert["current_sl"],
+        "message": f"{alert.get('symbol', '')} SL moved manually to fee-adjusted BE {_fmt_px(alert['current_sl'])} (paper).",
+        "timestamp": ts,
+    })
+    with _LOCK:
+        alerts = _load_alerts()
+        for i, a in enumerate(alerts):
+            if a.get("id") == alert_id:
+                alerts[i] = alert
+                break
+        _save_alerts(alerts)
+    return alert, "OK"
 
 
 def get_paper_alert(alert_id: str) -> Optional[Dict[str, Any]]:
@@ -678,7 +831,7 @@ def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
     if alert.get("feedback_logged_id") is not None:
         return
     status = str(alert.get("status") or "")
-    if status not in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+    if status not in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"):
         return
     pts = alert.get("points_booked")
     entry = float(alert.get("entry") or 0.0)
@@ -743,7 +896,7 @@ def check_paper_alert(
             return None, []
         alert = dict(alerts[target_idx])
         alert["events"] = list(alert.get("events") or [])
-    if alert.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+    if alert.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
         return alert, []
 
     bar = (
