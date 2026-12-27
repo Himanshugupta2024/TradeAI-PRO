@@ -8658,10 +8658,26 @@ function renderTvSignalCard(sym, tf, box, tl) {
   const warnList = ((boxQ && boxQ.warnings) || []).filter(Boolean);
   const tp2Row = box.tp2 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP2</span><strong class="mtf-num">${bo.fmtPrice(box.tp2)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr2 || '—'}${eta2 ? ' · ' + escapeHtml(eta2.shortLabel) : ''}</small></strong></div>` : '';
   const tp3Row = box.tp3 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);opacity:.88;">TP3</span><strong class="mtf-num">${bo.fmtPrice(box.tp3)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr3 || '—'} runner</small></strong></div>` : '';
+  const om = box.outcomeModel || null;
+  const omValid = Boolean(om && om.calibration_status === 'VALIDATED' && om.p_tp1_before_sl != null);
+  const omBadgeTxt = omValid ? 'CALIBRATED' : 'ML GATED';
+  const omBadgeCol = omValid ? 'var(--bull-text,#4ade80)' : 'var(--warn-text,#fbbf24)';
+  const omTp1Txt = omValid ? `${(Number(om.p_tp1_before_sl) * 100).toFixed(1)}%` : '—';
+  const omTp2Txt = omValid && om.p_tp2_before_sl != null ? `${(Number(om.p_tp2_before_sl) * 100).toFixed(1)}%` : '—';
+  const omSlTxt = omValid && om.p_sl_first != null ? `${(Number(om.p_sl_first) * 100).toFixed(1)}%` : '—';
+  const omExpRTxt = omValid && om.expected_net_r != null ? `${Number(om.expected_net_r) >= 0 ? '+' : ''}${Number(om.expected_net_r).toFixed(2)}R` : '—';
+  const diagTxt = boxDec === 'WAIT_FOR_PULLBACK'
+    ? 'EXTENDED_ENTRY'
+    : (box.costR != null && Number(box.costR) > 0.2
+      ? 'COST_DRAG'
+      : (slAtr != null && slAtr < 1.2
+        ? 'STOP_TOO_TIGHT'
+        : (((boxQ && boxQ.regime) || '') === 'CHOPPY' ? 'CHOP_REGIME' : 'OK')));
+  const diagCol = diagTxt === 'OK' ? 'var(--bull-text,#4ade80)' : 'var(--warn-text,#fbbf24)';
   const taxNoteRow = sz && sz.bePostTaxPct != null
     ? `<div style="font-size:.6rem;color:var(--text-2,#94a3b8);margin-top:2px;">BE win%: ${sz.bePreTaxPct}% pre / <strong>${sz.bePostTaxPct}%</strong> post-VDA 31.2% tax</div>`
     : '';
-  _lastCardText = `${badge.text} · ${box.direction} · ${sym} (PAPER · ${boxTf} · ${provBadge} · ${sigShort})\n\nEntry: ${bo.fmtPrice(box.entry)}\nTP1: ${bo.fmtPrice(box.tp1)} (${rr1Txt}${eta1 ? ' · ' + eta1.label : ''}) [50%→BE]\n${box.tp2 != null ? `TP2: ${bo.fmtPrice(box.tp2)} (1:${box.rr2 || '—'})\n` : ''}${box.tp3 != null ? `TP3: ${bo.fmtPrice(box.tp3)} (1:${box.rr3 || '—'} runner)\n` : ''}SL: ${bo.fmtPrice(box.sl)} (${slPct != null ? slPct + '%' : '—'} / ${slAtr != null ? slAtr + ' ATR' : '—'})\nReason: ${box.slBasis || box.structuralRef || '—'}\nRegime: ${(boxQ && boxQ.regime) || 'UNKNOWN'} | Align: ${alignTxt}\n${blockList.length ? 'Blocked: ' + blockList.join(' | ') + '\n' : ''}TradeAI PRO · Paper evaluation only`;
+  _lastCardText = `${badge.text} · ${box.direction} · ${sym} (PAPER · ${boxTf} · ${provBadge} · ${sigShort})\n\nEntry: ${bo.fmtPrice(box.entry)}\nTP1: ${bo.fmtPrice(box.tp1)} (${rr1Txt}${eta1 ? ' · ' + eta1.label : ''}) [50%→BE]\n${box.tp2 != null ? `TP2: ${bo.fmtPrice(box.tp2)} (1:${box.rr2 || '—'})\n` : ''}${box.tp3 != null ? `TP3: ${bo.fmtPrice(box.tp3)} (1:${box.rr3 || '—'} runner)\n` : ''}SL: ${bo.fmtPrice(box.sl)} (${slPct != null ? slPct + '%' : '—'} / ${slAtr != null ? slAtr + ' ATR' : '—'})\nReason: ${box.slBasis || box.structuralRef || '—'}\nOutcome Model: ${omBadgeTxt} | P(TP1): ${omTp1Txt} | ExpR: ${omExpRTxt}\nDiagnosis: ${diagTxt} | Regime: ${(boxQ && boxQ.regime) || 'UNKNOWN'} | Align: ${alignTxt}\n${blockList.length ? 'Blocked: ' + blockList.join(' | ') + '\n' : ''}TradeAI PRO · Paper evaluation only`;
   el.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:.35rem;margin-bottom:.28rem;">
       <strong style="font-size:.8rem;letter-spacing:.01em;">${escapeHtml(sym)} · ${escapeHtml(box.direction)}</strong>
@@ -8680,6 +8696,19 @@ function renderTvSignalCard(sym, tf, box, tl) {
           <div style="grid-column:1/-1;">Quality / News: <strong style="color:var(--text-1);">${escapeHtml(qualScoreTxt)}</strong> · ${escapeHtml(newsTxt)} · Gate: <strong style="color:${eventTxt === 'CLEAR' ? 'var(--bull-text,#4ade80)' : (eventTxt.includes('BLACKOUT') || eventTxt.includes('HIGH') || eventTxt === 'NO_NEW_TRADE' ? 'var(--bear-text,#f87171)' : 'var(--text-2)')};">${escapeHtml(eventTxt)}</strong></div>
         </div>
         ${_renderQualityChips(boxQ)}
+      </div>
+      <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">
+          <span>Outcome Model (TP-before-SL)</span>
+          <span style="color:${omBadgeCol};">${escapeHtml(omBadgeTxt)}</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:1px 8px;color:var(--text-2);" class="mtf-num">
+          <div>P(TP1): <strong style="color:var(--text-1);">${escapeHtml(omTp1Txt)}</strong></div>
+          <div>P(TP2): <strong style="color:var(--text-1);">${escapeHtml(omTp2Txt)}</strong></div>
+          <div>P(SL 1st): <strong style="color:var(--text-1);">${escapeHtml(omSlTxt)}</strong></div>
+          <div>Exp Net R: <strong style="color:var(--text-1);">${escapeHtml(omExpRTxt)}</strong></div>
+          <div style="grid-column:1/-1;font-family:var(--font-sans);">Diagnosis: <strong style="color:${diagCol};">${escapeHtml(diagTxt)}</strong>${omValid ? '' : ' · Model probabilities withheld until OOS skill > 0'}</div>
+        </div>
       </div>
       <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
         <div style="font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">Stop Loss Analysis</div>

@@ -390,3 +390,151 @@ def meta_labels_from_triple_barrier(
     labels[actionable & (tb["tb_label"] == 1)] = 1.0
     labels[actionable & (tb["tb_label"] == -1)] = 0.0
     return labels
+
+
+MULTI_BARRIER_COLUMNS = [
+    "y_tp1_before_sl",
+    "y_tp2_before_sl",
+    "y_tp3_before_sl",
+    "y_sl_first",
+    "realized_net_r",
+    "tb_exit_bar",
+    "tb_exit_reason",
+    "horizon_bars",
+    "embargo_bars",
+]
+
+
+def multi_barrier_outcome_labels(
+    df: pd.DataFrame,
+    side: str = "auto",
+    sl_atr_mult: float = 1.35,
+    tp_rr_list: tuple[float, float, float] = (1.5, 2.0, 3.0),
+    max_bars: int = 40,
+    round_trip_cost_pct: float = 0.0,
+    atr_col: str | None = None,
+) -> pd.DataFrame:
+    """
+    Compute separate calibrated-model training targets answering:
+      "Did this setup reach TP1 / TP2 / TP3 BEFORE hitting SL within `max_bars`?"
+
+    Safety & anti-leakage guarantees:
+      - Conservative same-bar arbitration: SL always wins on tie.
+      - Net-of-cost barriers: round-trip cost widens TP / tightens effective SL.
+      - Reports exact `horizon_bars` and `embargo_bars = max_bars` for CV gaps.
+      - Timeouts remain NaN on binary TP-vs-SL columns, while `realized_net_r`
+        records the exact vertical-barrier net return in R units.
+    """
+    atr_name = atr_col or f"ATR_{settings.ATR_PERIOD}"
+    empty = pd.DataFrame(index=df.index, columns=MULTI_BARRIER_COLUMNS, dtype="object")
+    if df is None or df.empty:
+        return empty
+    for req in ("close", "high", "low", atr_name):
+        if req not in df.columns:
+            logger.warning("multi_barrier_outcome_labels: %s missing — returning empty frame", req)
+            return empty
+
+    n = len(df)
+    closes = pd.to_numeric(df["close"], errors="coerce").to_numpy(dtype=float)
+    highs = pd.to_numeric(df["high"], errors="coerce").to_numpy(dtype=float)
+    lows = pd.to_numeric(df["low"], errors="coerce").to_numpy(dtype=float)
+    atrs = pd.to_numeric(df[atr_name], errors="coerce").to_numpy(dtype=float)
+
+    if str(side).upper() == "AUTO":
+        if "signal" not in df.columns:
+            logger.warning("multi_barrier_outcome_labels: side='auto' requires 'signal' column")
+            return empty
+        sides = df["signal"].astype(str).str.upper().to_numpy()
+    else:
+        sides = np.array([str(side).upper()] * n, dtype=object)
+
+    rr1, rr2, rr3 = (float(tp_rr_list[0]), float(tp_rr_list[1]), float(tp_rr_list[2]))
+    max_b = max(int(max_bars), 1)
+    cost_frac = max(0.0, float(round_trip_cost_pct))
+
+    y_tp1: list[float] = []
+    y_tp2: list[float] = []
+    y_tp3: list[float] = []
+    y_sl1: list[float] = []
+    net_rs: list[float] = []
+    exit_bars: list[float] = []
+    exit_reasons: list[str] = []
+
+    for i in range(n):
+        raw_side = str(sides[i]).upper()
+        is_long = raw_side in ("LONG", "BUY")
+        is_short = raw_side in ("SHORT", "SELL")
+        entry = closes[i]
+        atr = atrs[i]
+        if (not (is_long or is_short)) or (not np.isfinite(entry)) or entry <= 0 or (not np.isfinite(atr)) or atr <= 0 or i + 1 >= n:
+            y_tp1.append(np.nan); y_tp2.append(np.nan); y_tp3.append(np.nan); y_sl1.append(np.nan)
+            net_rs.append(np.nan); exit_bars.append(np.nan); exit_reasons.append("")
+            continue
+
+        risk = max(atr * float(sl_atr_mult), entry * 0.0025)
+        cost_pts = entry * cost_frac
+        if is_long:
+            sl_px = entry - risk
+            tps = [entry + risk * rr for rr in (rr1, rr2, rr3)]
+        else:
+            sl_px = entry + risk
+            tps = [max(1e-8, entry - risk * rr) for rr in (rr1, rr2, rr3)]
+
+        first_sl_bar: Optional[int] = None
+        tp_bars: list[Optional[int]] = [None, None, None]
+        end = min(n, i + 1 + max_b)
+
+        for j in range(i + 1, end):
+            b_hi, b_lo = highs[j], lows[j]
+            hit_sl = (b_lo <= sl_px) if is_long else (b_hi >= sl_px)
+            if hit_sl and first_sl_bar is None:
+                first_sl_bar = j - i
+                break  # Conservative SL-first: stop ends the trade before any further target
+            for t_idx in range(3):
+                if tp_bars[t_idx] is None:
+                    hit_tp = (b_hi >= tps[t_idx]) if is_long else (b_lo <= tps[t_idx])
+                    if hit_tp:
+                        tp_bars[t_idx] = j - i
+
+        def _bin_outcome(t_bar: Optional[int]) -> float:
+            if t_bar is not None:
+                return 1.0
+            if first_sl_bar is not None:
+                return 0.0
+            return np.nan
+
+        y_tp1.append(_bin_outcome(tp_bars[0]))
+        y_tp2.append(_bin_outcome(tp_bars[1]))
+        y_tp3.append(_bin_outcome(tp_bars[2]))
+        if first_sl_bar is not None:
+            y_sl1.append(1.0)
+            net_rs.append(round((-risk - cost_pts) / risk, 4))
+            exit_bars.append(float(first_sl_bar))
+            exit_reasons.append("SL_HIT")
+        elif tp_bars[0] is not None:
+            y_sl1.append(0.0)
+            net_rs.append(round((risk * rr1 - cost_pts) / risk, 4))
+            exit_bars.append(float(tp_bars[0]))
+            exit_reasons.append("TP1_HIT")
+        else:
+            y_sl1.append(np.nan)
+            last_j = min(n - 1, i + max_b)
+            gross_pts = (closes[last_j] - entry) if is_long else (entry - closes[last_j])
+            net_rs.append(round((gross_pts - cost_pts) / risk, 4))
+            exit_bars.append(float(last_j - i))
+            exit_reasons.append("TIME_EXIT")
+
+    return pd.DataFrame(
+        {
+            "y_tp1_before_sl": y_tp1,
+            "y_tp2_before_sl": y_tp2,
+            "y_tp3_before_sl": y_tp3,
+            "y_sl_first": y_sl1,
+            "realized_net_r": net_rs,
+            "tb_exit_bar": exit_bars,
+            "tb_exit_reason": exit_reasons,
+            "horizon_bars": [max_b] * n,
+            "embargo_bars": [max_b] * n,
+        },
+        index=df.index,
+    )

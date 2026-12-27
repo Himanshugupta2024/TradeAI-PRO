@@ -32,6 +32,7 @@ def evaluate_model_promotion_gate(
     max_log_loss: float = MAX_LOG_LOSS,
     max_ece: float = MAX_ECE,
     require_net_expectancy: bool = False,
+    min_brier_skill_score: float = 0.0,
 ) -> Dict[str, Any]:
     """Evaluate model metadata against hard OOS calibration & sample gates."""
     if not isinstance(meta, dict) or not meta:
@@ -63,6 +64,9 @@ def evaluate_model_promotion_gate(
         reasons.append(f"LogLoss {log_loss} >= {max_log_loss} (baseline random = 0.6931)")
     if ece is None or float(ece) >= max_ece:
         reasons.append(f"ECE {ece} >= {max_ece}")
+    bss = meta.get("brier_skill_score")
+    if bss is not None and float(bss) <= min_brier_skill_score:
+        reasons.append(f"Brier Skill Score {bss} <= {min_brier_skill_score} (must beat constant base rate)")
     if require_net_expectancy and (net_exp is None or float(net_exp) <= 0.0):
         reasons.append(f"OOS net expectancy {net_exp} <= 0")
 

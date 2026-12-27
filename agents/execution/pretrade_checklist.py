@@ -234,6 +234,21 @@ def evaluate_pretrade_checklist(payload: Dict[str, Any]) -> Dict[str, Any]:
         exec_issues.append(f"Max open positions reached ({open_positions}/{MAX_OPEN_POSITIONS}).")
     if consec_losses >= MAX_CONSECUTIVE_LOSSES:
         exec_issues.append(f"Daily halt active ({consec_losses} consecutive losses >= {MAX_CONSECUTIVE_LOSSES}).")
+    if payload.get("open_positions") or payload.get("drawdown_pct") is not None:
+        from agents.execution.portfolio_risk import evaluate_portfolio_risk
+
+        p_risk = evaluate_portfolio_risk(
+            symbol=symbol,
+            market=market,
+            direction=direction,
+            candidate_risk_pct=float(max_risk_pct),
+            capital_inr=float(capital_inr),
+            open_positions=payload.get("open_positions") or (),
+            correlation_matrix=payload.get("correlation_matrix"),
+            drawdown_pct=float(payload.get("drawdown_pct") or 0.0),
+        )
+        exec_issues.extend(p_risk["blockers"])
+        exec_warns.extend(p_risk["warnings"])
     if quote_fresh is False:
         exec_issues.append("Quote is stale or timestamp missing.")
     elif quote_fresh is None:

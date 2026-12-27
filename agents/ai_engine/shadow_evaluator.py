@@ -50,7 +50,19 @@ _SHADOW_DDL = (
         anomaly_tier TEXT,
         is_vetoed INTEGER DEFAULT 0,
         actual_outcome INTEGER DEFAULT NULL,
-        resolved_at TEXT DEFAULT NULL
+        resolved_at TEXT DEFAULT NULL,
+        p_tp1 REAL DEFAULT NULL,
+        p_tp2 REAL DEFAULT NULL,
+        p_tp3 REAL DEFAULT NULL,
+        p_sl_first REAL DEFAULT NULL,
+        expected_net_r REAL DEFAULT NULL,
+        realized_net_r REAL DEFAULT NULL,
+        mae_r REAL DEFAULT NULL,
+        mfe_r REAL DEFAULT NULL,
+        failure_tag TEXT DEFAULT NULL,
+        regime_unified TEXT DEFAULT NULL,
+        portfolio_heat_pct REAL DEFAULT NULL,
+        p_source TEXT DEFAULT NULL
     );
     """,
     "CREATE INDEX IF NOT EXISTS idx_shadow_symbol ON shadow_signals(symbol);",
@@ -96,6 +108,25 @@ class ShadowEvaluator:
     def _init_conn(self, conn: sqlite3.Connection) -> None:
         for stmt in _SHADOW_DDL:
             conn.execute(stmt)
+        # Idempotent column migration for pre-existing shadow_signals tables
+        existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(shadow_signals)").fetchall()}
+        extra_cols = [
+            ("p_tp1", "REAL DEFAULT NULL"),
+            ("p_tp2", "REAL DEFAULT NULL"),
+            ("p_tp3", "REAL DEFAULT NULL"),
+            ("p_sl_first", "REAL DEFAULT NULL"),
+            ("expected_net_r", "REAL DEFAULT NULL"),
+            ("realized_net_r", "REAL DEFAULT NULL"),
+            ("mae_r", "REAL DEFAULT NULL"),
+            ("mfe_r", "REAL DEFAULT NULL"),
+            ("failure_tag", "TEXT DEFAULT NULL"),
+            ("regime_unified", "TEXT DEFAULT NULL"),
+            ("portfolio_heat_pct", "REAL DEFAULT NULL"),
+            ("p_source", "TEXT DEFAULT NULL"),
+        ]
+        for col_name, col_def in extra_cols:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE shadow_signals ADD COLUMN {col_name} {col_def}")
         conn.commit()
 
     def _run_file_op(self, op_fn: Any) -> Any:
@@ -113,14 +144,16 @@ class ShadowEvaluator:
         v2_result: dict[str, Any],
         timestamp: str | None = None,
     ) -> int:
-        """Log a parallel signal from both V1 and V2."""
+        """Log a parallel signal from both V1 and V2 including outcome-model & portfolio fields."""
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         query = """
             INSERT INTO shadow_signals (
                 timestamp, symbol, v1_direction, v1_confidence,
                 v2_direction, v2_calibrated_win_prob, v2_raw_score,
-                trend_regime, volatility_regime, anomaly_tier, is_vetoed
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                trend_regime, volatility_regime, anomaly_tier, is_vetoed,
+                p_tp1, p_tp2, p_tp3, p_sl_first, expected_net_r,
+                regime_unified, portfolio_heat_pct, p_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         params = (
             ts,
@@ -134,6 +167,14 @@ class ShadowEvaluator:
             v2_result.get("volatility_regime", "NORMAL"),
             v2_result.get("anomaly_tier", "CLEAN"),
             1 if v2_result.get("is_vetoed", False) else 0,
+            v2_result.get("p_tp1_before_sl"),
+            v2_result.get("p_tp2_before_sl"),
+            v2_result.get("p_tp3_before_sl"),
+            v2_result.get("p_sl_first"),
+            v2_result.get("expected_net_r"),
+            v2_result.get("regime_unified"),
+            v2_result.get("portfolio_heat_pct"),
+            v2_result.get("p_source"),
         )
         try:
             if self._conn is not None:
@@ -154,26 +195,41 @@ class ShadowEvaluator:
             log.debug("[ShadowEvaluator] Record signal failed: %s", exc)
             return 0
 
-    def resolve_outcome(self, signal_id: int, outcome: int) -> None:
+    def resolve_outcome(
+        self,
+        signal_id: int,
+        outcome: int,
+        *,
+        realized_net_r: float | None = None,
+        mae_r: float | None = None,
+        mfe_r: float | None = None,
+        failure_tag: str | None = None,
+    ) -> None:
         """
-        Record actual trade outcome (1 = WIN, 0 = LOSS, -1 = TIMEOUT).
+        Record actual trade outcome (1 = TP1 before SL, 0 = SL first, -1 = TIMEOUT)
+        plus optional MAE/MFE, net realized R, and failure taxonomy tag.
         """
         now = datetime.now(timezone.utc).isoformat()
         query = """
             UPDATE shadow_signals
-            SET actual_outcome = ?, resolved_at = ?
+            SET actual_outcome = ?, resolved_at = ?,
+                realized_net_r = COALESCE(?, realized_net_r),
+                mae_r = COALESCE(?, mae_r),
+                mfe_r = COALESCE(?, mfe_r),
+                failure_tag = COALESCE(?, failure_tag)
             WHERE id = ?
         """
+        params = (outcome, now, realized_net_r, mae_r, mfe_r, failure_tag, signal_id)
         try:
             if self._conn is not None:
                 with self._conn_lock:
-                    self._conn.execute(query, (outcome, now, signal_id))
+                    self._conn.execute(query, params)
                     self._conn.commit()
                 return
 
             def _update() -> None:
                 with sqlite_session(self.db_path, immediate=True, row_factory=None) as conn:
-                    conn.execute(query, (outcome, now, signal_id))
+                    conn.execute(query, params)
 
             self._run_file_op(_update)
         except Exception as exc:
@@ -212,35 +268,70 @@ class ShadowEvaluator:
             }
 
         cursor.execute("""
-            SELECT v2_calibrated_win_prob, actual_outcome, is_vetoed
+            SELECT v2_calibrated_win_prob, actual_outcome, is_vetoed,
+                   p_tp1, realized_net_r, failure_tag
             FROM shadow_signals
             WHERE actual_outcome IN (0, 1)
+            ORDER BY id ASC
         """)
         rows = cursor.fetchall()
 
         if not rows:
             return {"total_logged": total_logged, "total_resolved": total_resolved}
 
-        probs = np.array([r[0] / 100.0 for r in rows])
-        outcomes = np.array([r[1] for r in rows])
-        vetoes = np.array([r[2] for r in rows])
+        probs = np.array([
+            float(r[3]) if r[3] is not None else (float(r[0]) / 100.0)
+            for r in rows
+        ], dtype=float)
+        outcomes = np.array([r[1] for r in rows], dtype=float)
+        vetoes = np.array([r[2] for r in rows], dtype=int)
 
-        # Brier score of V2 calibrated probabilities
+        # 1. TP1-before-SL rate & 2. Accepted-signal precision
+        tp1_rate = float(np.mean(outcomes))
+        accepted_mask = vetoes == 0
+        precision = float(np.mean(outcomes[accepted_mask])) if np.any(accepted_mask) else None
+
+        # 3. Brier score & Brier Skill Score vs constant base rate
         brier_score = float(np.mean((probs - outcomes) ** 2))
+        base_brier = float(tp1_rate * (1.0 - tp1_rate))
+        brier_skill_score = (1.0 - brier_score / base_brier) if base_brier > 1e-6 else 0.0
 
-        # Quality of veto: what fraction of vetoed trades actually failed (0)
+        # 4-6. Net expectancy (R), Profit Factor, Max Drawdown (R) on accepted signals with realized_net_r
+        acc_rs = [float(r[4]) for r in rows if r[2] == 0 and r[4] is not None]
+        net_expectancy_r = float(np.mean(acc_rs)) if acc_rs else None
+        profit_factor = None
+        max_drawdown_r = None
+        if acc_rs:
+            wins = sum(x for x in acc_rs if x > 0)
+            losses = abs(sum(x for x in acc_rs if x < 0))
+            profit_factor = round(wins / losses, 2) if losses > 0 else 99.9
+            eq = np.cumsum(acc_rs)
+            peaks = np.maximum.accumulate(np.insert(eq, 0, 0.0))[1:]
+            max_drawdown_r = round(float(np.max(peaks - eq)), 4)
+
+        fail_counts: dict[str, int] = {}
+        for r in rows:
+            if r[5]:
+                tag = str(r[5])
+                fail_counts[tag] = fail_counts.get(tag, 0) + 1
+
         veto_mask = vetoes == 1
-        if np.any(veto_mask):
-            veto_success_rate = float(np.mean(outcomes[veto_mask] == 0)) * 100.0
-        else:
-            veto_success_rate = 100.0
+        veto_success_rate = float(np.mean(outcomes[veto_mask] == 0)) * 100.0 if np.any(veto_mask) else None
 
         return {
             "total_logged": total_logged,
             "total_resolved": total_resolved,
+            "tp1_before_sl_rate": round(tp1_rate, 4),
+            "precision": round(precision, 4) if precision is not None else None,
             "v2_brier_score": round(brier_score, 4),
-            "veto_quality_pct": round(veto_success_rate, 1),
-            "status": "ready_for_review" if total_resolved >= 50 else "evaluating",
+            "base_rate_brier": round(base_brier, 4),
+            "brier_skill_score": round(brier_skill_score, 4),
+            "net_expectancy_r": round(net_expectancy_r, 4) if net_expectancy_r is not None else None,
+            "profit_factor": profit_factor,
+            "max_drawdown_r": max_drawdown_r,
+            "veto_quality_pct": round(veto_success_rate, 1) if veto_success_rate is not None else None,
+            "failure_taxonomy": fail_counts,
+            "status": "ready_for_review" if total_resolved >= 100 else "evaluating",
         }
 
 

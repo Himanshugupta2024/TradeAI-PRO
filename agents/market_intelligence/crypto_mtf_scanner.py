@@ -183,6 +183,72 @@ def compute_ltf_volume_confirmation(df_15m: pd.DataFrame, *, lookback: int = 20,
     return ratio >= mult, ratio
 
 
+def evaluate_mtf_conflict_contract(
+    htf: Dict[str, Any],
+    h1_summary: Optional[Dict[str, Any]],
+    ltf_struct: str,
+    direction: str,
+) -> Dict[str, Any]:
+    """
+    Explicit 4-tier conflict contract (1D/4H primary trend -> 1H structure -> 15M/LTF trigger).
+    Never blends conflicting timeframes silently into a fake directional consensus.
+    """
+    b_1d = str((htf.get("1d") or {}).get("bias") or "UNKNOWN").upper()
+    b_4h = str((htf.get("4h") or {}).get("bias") or "UNKNOWN").upper()
+    b_1h = str((h1_summary or {}).get("bias") or "UNKNOWN").upper()
+    s_15 = str(ltf_struct or "UNKNOWN").upper()
+    dir_u = str(direction or "").upper()
+    reasons: List[str] = []
+
+    if b_1d == "UNKNOWN" and b_4h == "UNKNOWN":
+        return {
+            "mtf_status": "DATA_UNAVAILABLE",
+            "hard_conflict": False,
+            "conflict_reasons": ["1D and 4H HTF klines unavailable"],
+            "tiers": {"1d": b_1d, "4h": b_4h, "1h": b_1h, "15m_struct": s_15},
+        }
+
+    # Hard conflict: 1D directly opposes 4H, or HTF directly opposes trade direction
+    hard_conflict = False
+    if (b_1d == "BULLISH" and b_4h == "BEARISH") or (b_1d == "BEARISH" and b_4h == "BULLISH"):
+        hard_conflict = True
+        reasons.append(f"1D {b_1d} directly opposes 4H {b_4h}")
+    if dir_u == "LONG" and (b_1d == "BEARISH" or b_4h == "BEARISH"):
+        hard_conflict = True
+        reasons.append(f"LONG opposes HTF ({b_1d}/{b_4h})")
+    elif dir_u == "SHORT" and (b_1d == "BULLISH" or b_4h == "BULLISH"):
+        hard_conflict = True
+        reasons.append(f"SHORT opposes HTF ({b_1d}/{b_4h})")
+
+    partial = False
+    if dir_u == "LONG" and b_1h == "BEARISH":
+        partial = True
+        reasons.append("1H structure is BEARISH against LONG")
+    elif dir_u == "SHORT" and b_1h == "BULLISH":
+        partial = True
+        reasons.append("1H structure is BULLISH against SHORT")
+    if dir_u == "LONG" and s_15 == "BEARISH":
+        partial = True
+        reasons.append("15m SMC structure is BEARISH against LONG")
+    elif dir_u == "SHORT" and s_15 == "BULLISH":
+        partial = True
+        reasons.append("15m SMC structure is BULLISH against SHORT")
+
+    if hard_conflict:
+        status = "HARD_CONFLICT"
+    elif partial or b_1d == "SIDEWAYS" or b_4h == "SIDEWAYS":
+        status = "PARTIAL_CONFLICT"
+    else:
+        status = "ALIGNED"
+
+    return {
+        "mtf_status": status,
+        "hard_conflict": hard_conflict,
+        "conflict_reasons": reasons,
+        "tiers": {"1d": b_1d, "4h": b_4h, "1h": b_1h, "15m_struct": s_15},
+    }
+
+
 def evaluate_crypto_mtf_symbol(
     symbol: str,
     *,
@@ -210,11 +276,14 @@ def evaluate_crypto_mtf_symbol(
 
     kl_1d = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1d&limit=100")
     kl_4h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=4h&limit=100")
+    kl_1h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1h&limit=100")
     kl_15m = _spot_get(f"/api/v3/klines?symbol={sym}&interval=15m&limit=100")
 
     df_1d = _klines_to_completed_df(kl_1d, drop_last_forming=True)
     df_4h = _klines_to_completed_df(kl_4h, drop_last_forming=True)
+    df_1h = _klines_to_completed_df(kl_1h, drop_last_forming=True)
     df_15m = _klines_to_completed_df(kl_15m, drop_last_forming=True)
+    h1_summary = _tf_trend_summary(df_1h, "1h")
 
     cleaned_15m, dq_env = evaluate_ohlcv_quality_envelope(
         df_15m,
@@ -412,7 +481,23 @@ def evaluate_crypto_mtf_symbol(
     c_rs["simulated_entry_fill"] = sim_fill
     c_rs["all_in_unit_cost_usd"] = all_in_cost
 
-    # Tighten MTF decision: never approve low-volume sideways chop or disabled 15m signals
+    # Tighten MTF decision: never approve low-volume sideways chop, HARD_CONFLICT, or disabled 15m signals
+    from agents.feature_engine.regime_engine import evaluate_unified_regime_from_df
+    regime_unified = evaluate_unified_regime_from_df(df_4h if not df_4h.empty else df_1d)
+    mtf_conflict = evaluate_mtf_conflict_contract(htf, h1_summary, ob.get("market_structure") or "UNKNOWN", direction)
+
+    orderflow_snap: Dict[str, Any] = {
+        "status": "unavailable",
+        "divergence": "UNAVAILABLE",
+        "availability_mask": {"spot": False, "perp": False, "cvd": False, "liquidation_zones": False},
+    }
+    if spot_fetcher is None:
+        try:
+            from agents.data_ingestion.crypto_orderflow import fetch_crypto_orderflow_snapshot
+            orderflow_snap = fetch_crypto_orderflow_snapshot(sym, force_refresh=False)
+        except Exception as exc:
+            logger.debug("[CryptoMTF] Orderflow skipped for %s: %s", sym, exc)
+
     final_decision = checklist["decision"]
     from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
     if bool(_get_rule_switches().get("disable_15m_signals", True)):
@@ -420,6 +505,20 @@ def evaluate_crypto_mtf_symbol(
         checklist["decision"] = "NO_TRADE"
         checklist.setdefault("blocking_reasons", []).append(
             "TIMEFRAME_15M_DISABLED: 15m signals are turned off (rule_switches.disable_15m_signals=true)."
+        )
+        checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
+    elif mtf_conflict["hard_conflict"]:
+        final_decision = "NO_TRADE"
+        checklist["decision"] = "NO_TRADE"
+        checklist.setdefault("blocking_reasons", []).append(
+            f"MTF_HARD_CONFLICT: {'; '.join(mtf_conflict['conflict_reasons'])}"
+        )
+        checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
+    elif regime_unified["no_trade_required"] and regime_unified["regime"] in ("CHOPPY", "EVENT_DRIVEN"):
+        final_decision = "NO_TRADE"
+        checklist["decision"] = "NO_TRADE"
+        checklist.setdefault("blocking_reasons", []).append(
+            f"REGIME_NO_TRADE: 4H/1D regime is {regime_unified['regime']}."
         )
         checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
     elif final_decision == "APPROVED_PAPER" and htf["htf_trend"] == "SIDEWAYS" and not vol_confirmed:
@@ -442,6 +541,10 @@ def evaluate_crypto_mtf_symbol(
         "ltp": ltp,
         "decision": final_decision,
         "htf": htf,
+        "h1": h1_summary,
+        "mtf_conflict": mtf_conflict,
+        "regime_unified": regime_unified,
+        "orderflow": orderflow_snap,
         "ltf_15m": {
             "market_structure": ob.get("market_structure"),
             "last_structure_event": last_ev or None,
