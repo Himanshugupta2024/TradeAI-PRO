@@ -392,9 +392,11 @@ def evaluate_crypto_mtf_symbol(
     c_rs["cost_status"] = "ESTIMATED_FEE_PROFILE"
     if fx_usd_inr and entry_inr and sl_inr and abs(entry_inr - sl_inr) > 0:
         max_risk_inr = float(c_rs.get("max_risk_inr") or (cap_inr * 0.01))
-        c_rs["suggested_qty_fractional"] = round(max_risk_inr / abs(entry_inr - sl_inr), 6)
+        c_rs["theoretical_qty_fractional"] = round(max_risk_inr / abs(entry_inr - sl_inr), 6)
+        c_rs["suggested_qty_fractional"] = c_rs["theoretical_qty_fractional"]
         c_rs["suggested_qty_note"] = "Fractional Crypto units sized in INR via FXRateService"
     else:
+        c_rs["theoretical_qty_fractional"] = None
         c_rs["suggested_qty_fractional"] = None
         c_rs["suggested_qty_note"] = "FX USD/INR unavailable — unit sizing skipped (no fake rate)"
     c_rs["contract_spec"] = {
@@ -424,6 +426,11 @@ def evaluate_crypto_mtf_symbol(
             f"MTF Discipline Gate: HTF is SIDEWAYS and 15m volume is unconfirmed ({vol_ratio}x < 1.25x)."
         )
         checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
+
+    # Never expose actionable nonzero quantity on NO_TRADE verdicts
+    if final_decision != "APPROVED_PAPER" and c_rs.get("suggested_qty_fractional") is not None:
+        c_rs["suggested_qty_fractional"] = 0.0
+        c_rs["suggested_qty_note"] = "Withheld (NO_TRADE — see theoretical_qty_fractional for audit)"
 
     return {
         "symbol": sym,

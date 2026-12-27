@@ -784,6 +784,11 @@ def _simulate_variant(
                     "estimated_roundtrip_bps": cost_pct * 100.0,
                     "enforce_net_rr_gate": True,
                     "fx_rate_to_inr": 85.0,
+                    "timeframe": timeframe,
+                    "rules_override": {
+                        "force_hybrid_stop_mode": False,
+                        "disable_15m_signals": False,
+                    },
                 },
                 max_sl_atr=mkt_cap_atr if apply_max_sl_cap else None,
             )

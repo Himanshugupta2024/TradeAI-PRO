@@ -375,15 +375,16 @@ def _detect_session_order_blocks(
         elif direction == "BEARISH" and invalidation <= z_level:
             invalidation = _round_px(ob_high + max(float(atr_val) * 0.15, abs(ob_high) * 0.001))
 
-        # Evaluate mitigation strictly on subsequent completed bars (> i)
+        # Evaluate mitigation strictly on subsequent completed bars (> i) using
+        # wick-based breach so OB invalidation matches real stop-loss execution.
         mitigated = False
         end_idx = n - 1
         for k in range(i + 1, n):
-            if direction == "BULLISH" and closes[k] < invalidation:
+            if direction == "BULLISH" and lows[k] <= invalidation:
                 mitigated = True
                 end_idx = k
                 break
-            if direction == "BEARISH" and closes[k] > invalidation:
+            if direction == "BEARISH" and highs[k] >= invalidation:
                 mitigated = True
                 end_idx = k
                 break

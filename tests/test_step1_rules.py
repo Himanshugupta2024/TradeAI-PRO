@@ -87,6 +87,9 @@ def test_15m_signals_disabled_by_switch():
     )
     assert blocked["verdict"] == "NO_TRADE"
     assert blocked["block_reason"] == "TIMEFRAME_15M_DISABLED"
+    assert blocked["sizing"]["qty"] == 0.0
+    assert blocked["sizing"]["theoretical_qty"] > 0
+    assert blocked["sizing"]["qty_withheld_reason"] == "TIMEFRAME_15M_DISABLED"
 
     allowed = build_dynamic_sl_tp_plan(
         market="CRYPTO",

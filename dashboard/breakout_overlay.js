@@ -619,6 +619,11 @@
       const riskAtFill = box.direction === 'LONG' ? (fillPx - Number(box.sl)) : (Number(box.sl) - fillPx);
       const rewardAtFill = box.direction === 'LONG' ? (Number(box.tp1) - fillPx) : (fillPx - Number(box.tp1));
       const rrAtFill = riskAtFill > 0 ? Number((rewardAtFill / riskAtFill).toFixed(2)) : 0;
+      const netRiskUnit = riskUnit + rtCostPerUnit;
+      const netRewardUnit = Math.max(0, Math.abs(Number(box.tp1) - entryNum) - rtCostPerUnit);
+      const netRr1 = (box.netRr1 != null && Number.isFinite(Number(box.netRr1)))
+        ? Number(box.netRr1)
+        : (netRiskUnit > 0 ? Number((netRewardUnit / netRiskUnit).toFixed(2)) : 0);
       const out = {
         ...box,
         symbol: box.symbol || sym,
@@ -628,6 +633,7 @@
         atrBuffer: box.atrBuffer != null ? box.atrBuffer : atrBuf,
         costBeOffset,
         costR,
+        netRr1,
         feeDragR: box.feeDragR != null ? box.feeDragR : feeDragR,
         rrAtFill,
         roundtripBps: prof.roundtripBps,
@@ -749,7 +755,7 @@
           rr3: dp.rr3 != null ? Number(dp.rr3) : null,
           netRr1: dp.net_rr_tp1 != null ? Number(dp.net_rr_tp1) : null,
           atr: Number(dp.atr14 || atr),
-          source: 'OB_SETUP', sourceTf: '15m', symbol: sym,
+          source: 'OB_SETUP', sourceTf: obTf || tfStr || '15m', symbol: sym,
           slBasis: dp.sl_basis || 'OB + ATR',
           slPct: dp.sl_pct_distance != null ? Number(dp.sl_pct_distance) : (entry > 0 ? Number(((risk / entry) * 100).toFixed(2)) : null),
           slAtr: dp.sl_atr_distance != null ? Number(dp.sl_atr_distance) : null,
@@ -758,7 +764,7 @@
           invalidationReason: dp.invalidation_reason || '',
           calculatedAt: dp.calculated_at || calculatedAt,
           lastCandleTs: dp.last_candle_ts || lastCandleTs,
-          signalId: dp.signal_id || obSetup.signal_id || computeSignalId({ symbol: sym, tf: '15m', direction: dir, entry, sl, tp1, candleTs: dp.last_candle_ts || lastCandleTs }),
+          signalId: dp.signal_id || obSetup.signal_id || computeSignalId({ symbol: sym, tf: obTf || tfStr || '15m', direction: dir, entry, sl, tp1, candleTs: dp.last_candle_ts || lastCandleTs }),
           valid: false,
           status: ['INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(dpDec || dpVerdict) ? (dpDec || dpVerdict) : 'NO_TRADE',
           signalDecision: dpDec || dpVerdict || 'NO_TRADE',
@@ -776,7 +782,7 @@
           rr3: tp3 != null ? Number(dp.rr3 || (Math.abs(tp3 - entry) / risk).toFixed(2)) : null,
           netRr1: dp.net_rr_tp1 != null ? Number(dp.net_rr_tp1) : null,
           atr: Number(dp.atr14 || atr),
-          source: 'OB_SETUP', sourceTf: '15m',
+          source: 'OB_SETUP', sourceTf: obTf || tfStr || '15m',
           slBasis: dp.sl_basis || 'OB + ATR',
           slPct: dp.sl_pct_distance != null ? Number(dp.sl_pct_distance) : null,
           slAtr: dp.sl_atr_distance != null ? Number(dp.sl_atr_distance) : null,
@@ -836,7 +842,7 @@
           rr1: Number((reward1 / risk).toFixed(2)),
           rr2: Number((Math.abs(tp2 - entry) / risk).toFixed(2)),
           rr3: Number((Math.abs(tp3 - entry) / risk).toFixed(2)),
-          atr, source: 'OB_SETUP', sourceTf: '15m',
+          atr, source: 'OB_SETUP', sourceTf: obTf || tfStr || '15m',
           slBasis, structuralRef: `OB ${dir === 'LONG' ? 'low' : 'high'} ${obSetup.ob_low != null ? fmtPrice(dir === 'LONG' ? obSetup.ob_low : obSetup.ob_high) : fmtPrice(obSetup.invalidation)}`,
           signalId: obSetup.signal_id || null,
           signalDecision: obSetup.signal_decision ? String(obSetup.signal_decision).toUpperCase() : null,

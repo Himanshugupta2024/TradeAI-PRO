@@ -591,7 +591,7 @@ def build_dynamic_sl_tp_plan(
     mkt = normalize_market(market)
     profile = MARKET_PROFILES[mkt]
     dir_u = normalize_direction(direction) or str(direction or "").strip().upper()
-    tf_clean = str(timeframe or "15m").strip().lower()
+    tf_clean = str(timeframe or "1h").strip().lower()
 
     mode_u = str(mode or "HYBRID").strip().upper()
     if mode_u not in ("HYBRID", "STRUCTURE_ATR", "ATR_ONLY", "STRUCTURE_ONLY"):
@@ -1114,6 +1114,10 @@ def build_dynamic_sl_tp_plan(
     else:
         explanation = f"{dir_u} {symbol} validated on {mkt} ({mode_u}): SL {sl} ({sl_basis}), TP1 {tp1} ({rr1:.2f}R gross / {net_rr1:.2f}R net), quality {quality['score']}/100 ({quality['label']})."
 
+    theoretical_qty = qty
+    executable_qty = qty if verdict == "APPROVED_PAPER" else 0.0
+    qty_withheld_reason = None if verdict == "APPROVED_PAPER" else (block_reason or signal_decision)
+
     return {
         "verdict": verdict,
         "block_reason": block_reason,
@@ -1179,7 +1183,9 @@ def build_dynamic_sl_tp_plan(
             "effective_risk_pct": eff_risk_pct,
             "risk_binding": risk_cfg["binding"],
             "risk_amount_inr": float(risk_amt_inr),
-            "qty": qty,
+            "qty": executable_qty,
+            "theoretical_qty": theoretical_qty,
+            "qty_withheld_reason": qty_withheld_reason,
             "qty_unit": qty_unit,
             "fx_rate_used": fx_used,
             "fx_source": fx_source,

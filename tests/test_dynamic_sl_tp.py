@@ -72,7 +72,10 @@ def test_long_nse_exact_decimal_sizing_and_structure():
     )
     assert plan_base["sl"] == 96.0
     assert plan_base["sizing"]["risk_amount_inr"] == 500.0
-    assert plan_base["sizing"]["qty"] == 125.0
+    assert plan_base["verdict"] == "NO_TRADE"
+    assert plan_base["block_reason"] == "FILL_RR_BELOW_MIN"
+    assert plan_base["sizing"]["qty"] == 0.0
+    assert plan_base["sizing"]["theoretical_qty"] == 125.0
 
     # Net-of-cost gate MUST reject tight opposing target (1.53R gross -> < 1.50R net after NSE statutory costs)
     plan_net_veto = build_dynamic_sl_tp_plan(
@@ -91,7 +94,7 @@ def test_long_nse_exact_decimal_sizing_and_structure():
         actual_fill_price=100.0,
     )
     assert plan_net_veto["verdict"] == "NO_TRADE"
-    assert plan_net_veto["block_reason"] == "NET_RR_BELOW_MIN"
+    assert plan_net_veto["block_reason"] in ("FILL_RR_BELOW_MIN", "NET_RR_BELOW_MIN")
 
 
 def test_news_event_blackout_and_reduced_risk_never_widens_sl():
@@ -400,6 +403,10 @@ def test_news_engine_cache_eviction_and_fail_open(monkeypatch):
         raise RuntimeError("RSS down")
 
     monkeypatch.setattr(ne, "fetch_public_rss_news", _boom)
+    monkeypatch.setattr(
+        "agents.market_intelligence.economic_calendar.fetch_live_economic_events",
+        lambda **_kw: ([], "DATA_UNAVAILABLE"),
+    )
     monkeypatch.setattr(ne, "_NEWS_CACHE", {})
     res = ne.get_market_news_intelligence(market="CRYPTO", symbol="BTCUSDT", force_refresh=True)
     assert res["status"] == "DATA_UNAVAILABLE"

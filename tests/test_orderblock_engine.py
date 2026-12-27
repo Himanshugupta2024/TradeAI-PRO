@@ -151,3 +151,23 @@ def test_orderblock_choch_fvg_and_volume_profile():
     assert any(ev["type"] == "CHoCH" and ev["direction"] == "BEARISH" for ev in res_rev["structure_events"])
     assert res_rev["volume_profile"]["poc"] > 0
 
+
+def test_orderblock_wick_breach_mitigates_zone():
+    """A wick sweeping through OB invalidation must mitigate the zone even if close recovers."""
+    df = _make_bullish_ob_bars()
+    start = df["timestamp"].iloc[-1] + timedelta(minutes=5)
+    wick_sweep = pd.DataFrame([
+        {
+            "timestamp": start,
+            "open": 102.8,
+            "high": 102.9,
+            "low": 99.0,  # sweeps below OB invalidation (~99.50)
+            "close": 101.5,  # recovers above OB low
+            "volume": 35000.0,
+        }
+    ])
+    res = analyze_orderblock_setup("RELIANCE", pd.concat([df, wick_sweep], ignore_index=True), drop_incomplete=False)
+    assert res["session_zones"][0]["mitigated"] is True
+    assert res["status"] == "NO_SETUP"
+    assert res["active_setup"] is None
+

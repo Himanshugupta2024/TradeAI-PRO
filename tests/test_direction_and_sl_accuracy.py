@@ -183,8 +183,11 @@ def test_tiny_ob_noise_floor_recalculates_qty_to_preserve_risk():
     assert floored["noise_floor_applied"] is True
     assert "NOISE_FLOOR" in floored["applied_adjustment"]
     assert floored["risk_per_unit"] > raw_struct["risk_per_unit"]
-    assert floored["sizing"]["qty"] < raw_struct["sizing"]["qty"]
-    assert floored["sizing"]["qty"] * floored["risk_per_unit"] <= floored["sizing"]["risk_amount_inr"] + 1e-6
+    assert floored["verdict"] == "NO_TRADE"
+    assert floored["sizing"]["qty"] == 0.0
+    assert raw_struct["sizing"]["qty"] == 0.0
+    assert floored["sizing"]["theoretical_qty"] < raw_struct["sizing"]["theoretical_qty"]
+    assert floored["sizing"]["theoretical_qty"] * floored["risk_per_unit"] <= floored["sizing"]["risk_amount_inr"] + 1e-6
 
 
 def test_breakout_regime_detected_without_lookahead():
@@ -293,4 +296,6 @@ def test_checklist_dynamic_sl_tp_api_accepts_new_fields_no_store():
     assert body["signal_decision"] == "WAIT_FOR_PULLBACK"
     assert body["last_candle_ts"] == "2026-12-27T01:00:00+00:00"
     assert body["signal_id"]
+    assert body["sizing"]["qty"] == 0.0  # WAIT_FOR_PULLBACK is not APPROVED_PAPER
+    assert body["sizing"]["theoretical_qty"] > 0
     assert body["paper_only"] is True

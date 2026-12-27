@@ -8439,7 +8439,9 @@ function renderTvSignalCard(sym, tf, box, tl) {
   const slPct = box.slPct != null ? box.slPct : (Number(box.entry) > 0 && riskUnit > 0 ? Number(((riskUnit / Number(box.entry)) * 100).toFixed(2)) : null);
   const slAtr = box.slAtr != null ? box.slAtr : (Number(box.atr) > 0 && riskUnit > 0 ? Number((riskUnit / Number(box.atr)).toFixed(2)) : null);
   const atrBufTxt = box.atrBuffer != null ? bo.fmtPrice(box.atrBuffer) : '—';
-  const qtyTxt = sz && sz.fxMissing ? 'FX pending' : (sz && sz.qty != null ? String(sz.qty) : '—');
+  const qtyTxt = isInactive
+    ? `0 (${boxDec === 'TIMEFRAME_15M_DISABLED' ? '15m off' : 'NO_TRADE'})`
+    : (sz && sz.fxMissing ? 'FX pending' : (sz && sz.qty != null ? String(sz.qty) : '—'));
   const riskAmtTxt = sz ? `₹${sz.riskAmountInr.toLocaleString('en-IN')} (${sz.riskPct}%)` : '—';
   const is15mOff = boxDec === 'TIMEFRAME_15M_DISABLED' || String(box.blockReason || '').includes('TIMEFRAME_15M_DISABLED');
   const rr1Txt = is15mOff
