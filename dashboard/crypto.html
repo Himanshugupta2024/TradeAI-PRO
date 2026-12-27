@@ -2546,6 +2546,9 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   color: var(--bull-text);
 }
 .cx-entry-banner.is-short .cx-entry-banner-dir { color: var(--bear-text); }
+.cx-entry-banner.is-ref { border-color: rgba(245, 158, 11, 0.45); border-left-color: var(--warn); }
+.cx-entry-banner.is-ref .cx-entry-banner-dir { color: var(--warn-text); }
+.cx-entry-banner.is-ref .cx-entry-banner-tag { color: var(--warn-text); border-color: rgba(245, 158, 11, 0.36); background: var(--warn-soft); }
 .cx-entry-banner-tag {
   font-family: var(--font-num);
   font-size: 0.58rem;
@@ -2698,6 +2701,21 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 .cx-alert-row.is-long { border-left: 3px solid var(--bull); }
 .cx-alert-row.is-short { border-left: 3px solid var(--bear); }
 .cx-alert-row.is-watch { border-left: 3px solid var(--accent-brand); }
+.cx-alert-row.is-ref { border-left: 3px solid var(--warn); background: var(--warn-soft); }
+.cx-ref-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px dashed rgba(245, 158, 11, 0.38);
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 0.61rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cx-ref-opt input { margin: 0; accent-color: var(--warn); cursor: pointer; }
 .cx-alert-meta {
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
@@ -3495,6 +3513,10 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                     <button type="button" class="mtf-btn" id="cxScanNowBtn" style="padding:1px 5px;font-size:.6rem;" title="Scan BTC/ETH/SOL/BNB/XRP 4H &amp; 1D now" onclick="runBgCryptoEntryScan(true)">Scan 4H/1D</button>
                   </span>
                 </div>
+                <label class="cx-ref-opt" title="Optional info-only alert when live price crosses or touches a blocked REF ENT level (NOT a validated entry; no sound chime)">
+                  <input type="checkbox" id="cxRefTouchChk" onchange="toggleRefTouchAlert(this.checked)">
+                  <span>Notify REF touch (info only · NOT validated)</span>
+                </label>
                 <div class="cx-alert-sec">
                   <div class="cx-alert-sec-lbl">
                     <span>Price Watch (<span id="cxWatchSymLbl">BTCUSDT</span>)</span>
@@ -7459,6 +7481,7 @@ function initBinanceMiniTickerStream() {
         // Check active paper alerts & custom price watches across live ticks
         _checkActiveAlertsOnTick(sym, price, price, price);
         if (typeof _checkWatchAlertsOnTick === 'function') _checkWatchAlertsOnTick(sym, price);
+        if (typeof _checkRefTouchOnTick === 'function') _checkRefTouchOnTick(sym, price);
       } catch (_) {}
     };
     ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -8225,6 +8248,7 @@ const _ENTRY_NOTIF_KEY = 'tradeai_entry_notifs_v1';
 const _ALERT_HIST_KEY = 'tradeai_alert_history_v1';
 const _WATCH_ALERTS_KEY = 'tradeai_watch_alerts_v1';
 const _ALERT_SOUND_KEY = 'tradeai_alert_sound_v1';
+const _REF_TOUCH_KEY = 'tradeai_ref_touch_alert_v1';
 const _BG_SCAN_SYMS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 const _BG_SCAN_TFS = ['1d', '4h'];
 const _entryNotifSeen = new Set((() => {
@@ -8248,6 +8272,11 @@ let _watchAlerts = (() => {
 let _alertSoundEnabled = (() => {
   try { return localStorage.getItem(_ALERT_SOUND_KEY) === '1'; } catch (_) { return false; }
 })();
+let _refTouchEnabled = (() => {
+  try { return localStorage.getItem(_REF_TOUCH_KEY) === '1'; } catch (_) { return false; }
+})();
+const _activeRefBySym = {};
+const _lastTickPriceBySym = {};
 let _unreadAlertCount = 0;
 let _bgScanBusy = false;
 let _nearestWatchCandidate = null;
@@ -8303,6 +8332,14 @@ function toggleAlertSound() {
   if (_alertSoundEnabled) _playEntryChime(false);
 }
 
+function toggleRefTouchAlert(on) {
+  _refTouchEnabled = Boolean(on);
+  try { localStorage.setItem(_REF_TOUCH_KEY, _refTouchEnabled ? '1' : '0'); } catch (_) {}
+  if (typeof showToast === 'function') {
+    showToast(_refTouchEnabled ? 'REF touch info alerts enabled (NOT validated entries, no chime).' : 'REF touch info alerts disabled.', 'info');
+  }
+}
+
 function toggleAlertMenu(ev) {
   if (ev) ev.stopPropagation();
   document.getElementById('cxIndMenu')?.classList.remove('is-open');
@@ -8339,6 +8376,8 @@ function _jumpToAlertSymbolTf(sym, tf) {
 
 function renderAlertCenter() {
   _syncSoundBtn();
+  const refChk = document.getElementById('cxRefTouchChk');
+  if (refChk) refChk.checked = _refTouchEnabled;
   const symLbl = document.getElementById('cxWatchSymLbl');
   if (symLbl) symLbl.textContent = selectedCoinSymbol || 'BTCUSDT';
   const qBtn = document.getElementById('cxQuickWatchResBtn');
@@ -8370,7 +8409,7 @@ function renderAlertCenter() {
   if (hList) {
     hList.innerHTML = _alertHistory.length
       ? _alertHistory.map((item) => {
-          const cls = item.kind === 'WATCH' ? 'is-watch' : (item.direction === 'SHORT' ? 'is-short' : 'is-long');
+          const cls = item.kind === 'REF' ? 'is-ref' : (item.kind === 'WATCH' ? 'is-watch' : (item.direction === 'SHORT' ? 'is-short' : 'is-long'));
           const tStr = item.ts ? new Date(item.ts).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
           return `<div class="cx-alert-row ${cls}" onclick="_jumpToAlertSymbolTf('${escapeHtml(item.symbol)}','${escapeHtml(item.tf || '1d')}')">` +
             `<div style="min-width:0;"><strong>${escapeHtml(item.title)}</strong><div class="cx-alert-meta">${escapeHtml(item.detail)}</div></div>` +
@@ -8429,9 +8468,11 @@ function clearAlertHistory() {
 
 function _emitEntryNotification({ id, kind = 'ENTRY', sym, tf, direction, srcLabel, entryTxt, slTxt, tp1Txt, rrTxt, titleOverride, detailOverride }) {
   const isShort = direction === 'SHORT';
-  const dirArrow = kind === 'WATCH' ? '⏰' : (isShort ? '▼' : '▲');
+  const isRef = kind === 'REF';
+  const dirArrow = isRef ? 'ℹ' : (kind === 'WATCH' ? '⏰' : (isShort ? '▼' : '▲'));
   const title = titleOverride || `${dirArrow} ${direction} ${sym} · ${String(tf || '').toUpperCase()} (${srcLabel})`;
   const detail = detailOverride || `Entry ${entryTxt} · SL ${slTxt} · TP1 ${tp1Txt} · ${rrTxt}`;
+  const tagTxt = isRef ? 'REF ONLY · NOT VALIDATED' : (kind === 'WATCH' ? 'WATCH HIT' : 'PAPER ONLY');
   _alertHistory.unshift({ id, kind, symbol: sym, tf: String(tf || '1d').toLowerCase(), direction, title, detail, ts: Date.now() });
   _alertHistory = _alertHistory.slice(0, 30);
   _saveAlertStorage();
@@ -8443,12 +8484,13 @@ function _emitEntryNotification({ id, kind = 'ENTRY', sym, tf, direction, srcLab
   }
   const banner = document.getElementById('cxEntryBanner');
   if (banner) {
-    banner.classList.toggle('is-short', isShort);
+    banner.classList.toggle('is-short', isShort && !isRef);
+    banner.classList.toggle('is-ref', isRef);
     banner.innerHTML =
       `<div class="cx-entry-banner-body" onclick="_jumpToAlertSymbolTf('${escapeHtml(sym)}','${escapeHtml(String(tf || '1d').toLowerCase())}')" title="Open chart for this alert">` +
         `<div class="cx-entry-banner-top">` +
           `<span class="cx-entry-banner-dir">${escapeHtml(title)}</span>` +
-          `<span class="cx-entry-banner-tag">${kind === 'WATCH' ? 'WATCH HIT' : 'PAPER ONLY'}</span>` +
+          `<span class="cx-entry-banner-tag">${tagTxt}</span>` +
         `</div>` +
         `<div class="cx-entry-banner-nums">${escapeHtml(detail)}</div>` +
       `</div>` +
@@ -8458,11 +8500,12 @@ function _emitEntryNotification({ id, kind = 'ENTRY', sym, tf, direction, srcLab
     _entryBannerTimer = setTimeout(dismissChartEntryBanner, 14000);
   }
   const toastMsg = `${title} — ${detail}`;
-  if (typeof showToast === 'function') showToast(toastMsg, 'alert');
-  _playEntryChime(isShort);
+  if (typeof showToast === 'function') showToast(toastMsg, isRef ? 'info' : 'alert');
+  if (!isRef) _playEntryChime(isShort);
   if (notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
-      new Notification(kind === 'WATCH' ? 'TradeAI PRO — Watch Triggered' : 'TradeAI PRO — Paper Entry', { body: toastMsg, icon: '/favicon.ico' });
+      const nTitle = isRef ? 'TradeAI PRO — REF Touch (Not Validated)' : (kind === 'WATCH' ? 'TradeAI PRO — Watch Triggered' : 'TradeAI PRO — Paper Entry');
+      new Notification(nTitle, { body: toastMsg, icon: '/favicon.ico' });
     } catch (_) {}
   }
 }
@@ -8492,9 +8535,47 @@ function _checkWatchAlertsOnTick(sym, price) {
   if (changed) _saveAlertStorage();
 }
 
+function _checkRefTouchOnTick(sym, price) {
+  if (!Number.isFinite(price) || price <= 0) return;
+  const prev = _lastTickPriceBySym[sym];
+  _lastTickPriceBySym[sym] = price;
+  if (!_refTouchEnabled || _replayActive) return;
+  const ref = _activeRefBySym[sym];
+  if (!ref || !Number.isFinite(ref.entry) || ref.entry <= 0) return;
+  if (_entryNotifSeen.has(ref.id)) return;
+  const crossed = Number.isFinite(prev) && ((prev < ref.entry && price >= ref.entry) || (prev > ref.entry && price <= ref.entry));
+  const touched = Math.abs(price - ref.entry) / ref.entry <= 0.0010;
+  if (!crossed && !touched) return;
+  _entryNotifSeen.add(ref.id);
+  try { localStorage.setItem(_ENTRY_NOTIF_KEY, JSON.stringify([..._entryNotifSeen].slice(-50))); } catch (_) {}
+  const bo = window.TradeAIBreakout;
+  const fmtP = (v) => (bo && typeof bo.fmtPrice === 'function' ? bo.fmtPrice(v) : String(v ?? '—'));
+  _emitEntryNotification({
+    id: ref.id,
+    kind: 'REF',
+    sym,
+    tf: ref.tf,
+    direction: ref.dir,
+    srcLabel: 'REF',
+    titleOverride: `ℹ REF TOUCH: ${sym} ${ref.tf} (${ref.dir})`,
+    detailOverride: `Live ${fmtP(price)} touched REF ENT ${fmtP(ref.entry)} · Blocked: ${ref.why} — NOT a validated entry.`,
+  });
+}
+
 function updateChartStatusPill(sym, tf, box) {
   const pill = document.getElementById('cxChartStatusPill');
   if (!pill) return;
+  if (box && box.isReference === true && Number.isFinite(Number(box.entry)) && Number(box.entry) > 0) {
+    const tfU = String(box.sourceTf || tf || '').toUpperCase();
+    const entryNum = Number(box.entry);
+    _activeRefBySym[sym] = {
+      sym, tf: tfU, dir: box.direction || 'LONG', entry: entryNum,
+      why: String(box.blockReason || box.signalDecision || 'REF_ONLY'),
+      id: `ref_${String(box.signalId || `${sym}_${tfU}_${box.direction || 'LONG'}_${entryNum}`)}`,
+    };
+  } else {
+    delete _activeRefBySym[sym];
+  }
   // Track nearest blocking RES/SUP level for 1-click watch
   _nearestWatchCandidate = null;
   const bo = window.TradeAIBreakout;
