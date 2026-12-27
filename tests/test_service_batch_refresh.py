@@ -53,11 +53,22 @@ async def test_service_batch_refresh_uses_router_data():
 
     with patch("data.router.get_default_router", return_value=mock_router), \
          patch("api.service.TOP_NSE_SYMBOLS", test_symbols), \
-         patch("config.settings.CRYPTO_SYMBOLS", []), \
+         patch("api.service.get_dynamic_priority_symbols", return_value=test_symbols), \
+         patch("api.service._htf_daily_cache", {"ts": 0.0, "dfs": {}}), \
+         patch("api.service._daily_data_cache", {"SEED": df_1d}), \
+         patch("api.service._swing_cache", {"setups": [{"symbol": "SEED"}]}), \
+         patch("agents.execution.market_control.is_crypto_forex_enabled", return_value=False), \
          patch("api.service._refresh_crypto_futures_context", new_callable=AsyncMock), \
          patch("api.service._build_swing_symbol_universe", return_value=[]), \
          patch("api.service._recompute_swing_cache", new_callable=AsyncMock), \
-         patch("api.service._fire_telegram_signal", return_value=None):
+         patch("api.service._fire_telegram_signal", return_value=None), \
+         patch("api.service._compute_overview_intelligence", return_value={}), \
+         patch("agents.execution.autonomous_daemon.get_autonomous_daemon", return_value=MagicMock()), \
+         patch("agents.market_intelligence.market_data.fetch_fii_dii_flow", return_value={}), \
+         patch("agents.data_ingestion.derivatives_oi.get_derivatives_intelligence", new_callable=AsyncMock, return_value={}), \
+         patch("yfinance.download", return_value=pd.DataFrame()), \
+         patch("data.providers.gdelt.GDELTProvider._query_google_rss_sync", return_value=None), \
+         patch("data.providers.gdelt.GDELTProvider._query_gdelt_sync", return_value=None):
 
         await svc._refresh_market_data()
 

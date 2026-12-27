@@ -32,7 +32,19 @@ def test_get_next_day_picks_latest_alias_api():
     assert "picks" in data
 
 
-def test_generate_next_day_picks_api():
+def test_generate_next_day_picks_api(monkeypatch):
+    import agents.market_intelligence.next_day_picks as ndp
+
+    fake_report = {
+        "report_id": "ndp-20261204-v1",
+        "source_session_date": "2026-12-04",
+        "target_session_date": "2026-12-07",
+        "picks_count": 1,
+        "picks": [{"symbol": "RELIANCE"}],
+        "status": "READY",
+    }
+    monkeypatch.setattr(ndp, "generate_next_day_picks", lambda **kw: fake_report)
+
     res = client.post("/api/research/next-day-picks/generate", json={"force": True, "max_picks": 3})
     assert res.status_code == 200
     data = res.json()
@@ -49,12 +61,35 @@ def test_next_day_picks_history_api():
     assert isinstance(data["history"], list)
 
 
-def test_get_next_day_pick_by_id_api():
-    # First get latest to know a valid report_id (ensure one exists if cold WARMING_UP)
+@pytest.fixture(autouse=True)
+def _no_bg_live_refresh(monkeypatch):
+    """Prevent GET /next-day-picks from spawning live Yahoo/TradingView background threads in tests."""
+    import agents.market_intelligence.next_day_picks as ndp
+
+    monkeypatch.setattr(ndp, "_trigger_background_refresh", lambda ref_dt=None: True)
+
+
+def test_get_next_day_pick_by_id_api(monkeypatch):
+    import agents.market_intelligence.next_day_picks as ndp
+
+    fake_report = {
+        "report_id": "ndp-test-by-id-v1",
+        "source_session_date": "2026-12-04",
+        "target_session_date": "2026-12-07",
+        "picks_count": 0,
+        "picks": [],
+        "status": "NO_QUALIFIED_SETUPS",
+    }
+    monkeypatch.setattr(ndp, "get_next_day_picks_history", lambda *a, **kw: [fake_report])
+    monkeypatch.setattr(
+        ndp,
+        "get_next_day_pick_by_id",
+        lambda rid: fake_report if rid == fake_report["report_id"] else None,
+    )
+    monkeypatch.setattr(ndp, "get_latest_next_day_picks", lambda *a, **kw: fake_report)
+
     res_latest = client.get("/api/research/next-day-picks")
     latest_data = res_latest.json()
-    if latest_data.get("status") == "WARMING_UP":
-        latest_data = client.post("/api/research/next-day-picks/generate", json={"force": True, "max_picks": 3}).json()
     report_id = latest_data["report_id"]
 
     res = client.get(f"/api/research/next-day-picks/{report_id}")

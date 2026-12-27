@@ -20,7 +20,8 @@ def test_pp80_urls_and_env_defaults_in_configs():
     assert api_envs["FEED_SERVICE_URL"]["value"] == "https://trading-feed-pp80.onrender.com"
     assert api_envs["DEFAULT_CRYPTO_FOREX_ENABLED"]["value"] == "true"
     assert int(api_envs["PAPER_MAX_OPEN_EQUITY"]["value"]) == 5
-    assert int(api_envs["PAPER_MAX_OPEN_GLOBAL"]["value"]) == 4
+    # Commit 837852e raised Render PAPER_MAX_OPEN_GLOBAL from 4 to 5 (aligned with max 5 open rule).
+    assert int(api_envs["PAPER_MAX_OPEN_GLOBAL"]["value"]) == 5
 
     wrangler_raw = (ROOT / "wrangler.jsonc").read_text(encoding="utf-8")
     assert "https://trading-feed-pp80.onrender.com" in wrangler_raw

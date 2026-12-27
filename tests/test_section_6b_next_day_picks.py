@@ -132,10 +132,37 @@ def test_no_qualified_setups_reported_truthfully():
 
 # ── Test 3: Full Pipeline Execution, Zero-Work & Caching ──────────────────────
 
-def test_generate_next_day_picks_pipeline_and_caching():
+def _mock_ndp_daily_df(src_date: date, n: int = 35) -> pd.DataFrame:
+    dates = [src_date - timedelta(days=n - 1 - i) for i in range(n)]
+    closes = [1000.0 + (i * 3.0) + (-22.0 if i % 5 == 3 else 0.0) for i in range(n)]
+    return pd.DataFrame({
+        "timestamp": dates,
+        "open": [c - 3.0 for c in closes],
+        "high": [c + 5.0 for c in closes],
+        "low": [c - 5.0 for c in closes],
+        "close": closes,
+        "volume": [1_000_000.0 for _ in range(n - 1)] + [1_500_000.0],
+    })
+
+
+def test_generate_next_day_picks_pipeline_and_caching(monkeypatch):
     """Verify pipeline produces max 5 picks, stores atomically, and serves cached response."""
+    import agents.market_intelligence.next_day_picks as ndp
+
     ref_dt = datetime(2026, 11, 6, 17, 0, 0, tzinfo=_IST)
-    
+    src_date = date(2026, 11, 6)
+    store = {}
+    monkeypatch.setattr(ndp, "get_runtime_state", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr(ndp, "set_runtime_state", lambda k, v: store.__setitem__(k, v))
+    monkeypatch.setattr(ndp, "_resolve_research_universe", lambda limit=50: ["RELIANCE", "TCS", "INFY"])
+    monkeypatch.setattr(ndp, "_detect_benchmark_trend", lambda *a, **kw: ("BULLISH", "Mock bullish NIFTY 50 regime."))
+    monkeypatch.setattr(ndp, "_get_daily_candles_for_symbol", lambda sym, *a, **kw: _mock_ndp_daily_df(src_date))
+    monkeypatch.setattr(ndp, "_discover_catalysts_for_symbol", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "api.fno_client.fetch_fno_analytics_sync",
+        lambda **kw: {"envelope_source": "ATR_FALLBACK", "ce_wall": None, "pe_wall": None},
+    )
+
     # 1. Fresh Generation
     report = generate_next_day_picks(ref_dt=ref_dt, force_refresh=True, max_picks=5)
     assert report["status"] in ("READY", "NO_QUALIFIED_SETUPS")
@@ -162,7 +189,7 @@ def test_generate_next_day_picks_pipeline_and_caching():
 
 # ── Test 4: Post-Session Outcome Resolution ───────────────────────────────────
 
-def test_outcome_resolution_all_permutations():
+def test_outcome_resolution_all_permutations(monkeypatch):
     """
     Test outcome evaluation logic:
       - RESOLVED_WIN: Triggers and hits Target 1
@@ -171,7 +198,22 @@ def test_outcome_resolution_all_permutations():
       - INVALIDATED: Gap open below Stop Loss
       - AMBIGUOUS: Touches both Target 1 and Stop Loss in same session
     """
+    import agents.market_intelligence.next_day_picks as ndp
+
     ref_dt = datetime(2026, 11, 6, 17, 0, 0, tzinfo=_IST)
+    src_date = date(2026, 11, 6)
+    store = {}
+    monkeypatch.setattr(ndp, "get_runtime_state", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr(ndp, "set_runtime_state", lambda k, v: store.__setitem__(k, v))
+    monkeypatch.setattr(ndp, "_resolve_research_universe", lambda limit=50: ["RELIANCE", "TCS", "INFY"])
+    monkeypatch.setattr(ndp, "_detect_benchmark_trend", lambda *a, **kw: ("BULLISH", "Mock bullish NIFTY 50 regime."))
+    monkeypatch.setattr(ndp, "_get_daily_candles_for_symbol", lambda sym, *a, **kw: _mock_ndp_daily_df(src_date))
+    monkeypatch.setattr(ndp, "_discover_catalysts_for_symbol", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "api.fno_client.fetch_fno_analytics_sync",
+        lambda **kw: {"envelope_source": "ATR_FALLBACK", "ce_wall": None, "pe_wall": None},
+    )
+
     report = generate_next_day_picks(ref_dt=ref_dt, force_refresh=True, max_picks=5)
     report_id = report["report_id"]
 

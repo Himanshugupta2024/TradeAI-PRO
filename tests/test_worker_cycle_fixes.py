@@ -181,7 +181,8 @@ def test_autonomous_cycle_passes_regime_htf_preserves_skip_and_bounds_concurrenc
 
 # ── 2. agents/execution/autonomous_daemon.py ──────────────────────────────────
 
-def test_daemon_blocks_zero_qs_score_and_flags_missing_unparseable_timestamps(tmp_path):
+def test_daemon_blocks_zero_qs_score_and_flags_missing_unparseable_timestamps(tmp_path, monkeypatch):
+    import agents.execution.dynamic_sl_tp as dynamic_sl_tp
     from agents.execution.autonomous_daemon import AutonomousExecutionDaemon
     from agents.execution.paper_trading import PaperTradingEngine
 
@@ -192,6 +193,35 @@ def test_daemon_blocks_zero_qs_score_and_flags_missing_unparseable_timestamps(tm
     blocked = []
     daemon._record_gate_block = lambda sym, d, e, sl, tp, reason, reg: blocked.append((sym, reason))
 
+    # 1a. Default rule switch (disable_quality_score_gating=True from 38087a4) bypasses GATE_LOW_QS_SCORE
+    assert bool(dynamic_sl_tp.get_rule_switches().get("disable_quality_score_gating", True)) is True
+    engine_default = PaperTradingEngine(
+        initial_capital=100_000.0,
+        log_file=str(tmp_path / "trades_default.json"),
+        state_key="test_zero_qs_default",
+    )
+    engine_default.trades = []
+    engine_default.open_trades = []
+
+    executed_default = daemon.evaluate_signals(
+        signals=[{
+            "symbol": "INFY",
+            "signal": "LONG",
+            "entry": 1500.0,
+            "stop_loss": 1400.0,
+            "target": 1700.0,
+            "quant_score": 0.0,
+            "confidence": 85.0,
+            "regime": "TRENDING",
+        }],
+        current_prices={"INFY": {"close": 1500.0}},
+        engine=engine_default,
+    )
+    assert len(executed_default) == 1
+    assert ("INFY", "GATE_LOW_QS_SCORE") not in blocked
+
+    # 1b. With disable_quality_score_gating=False explicitly, qs_score == 0.0 is blocked by GATE_LOW_QS_SCORE
+    blocked.clear()
     engine = PaperTradingEngine(
         initial_capital=100_000.0,
         log_file=str(tmp_path / "trades.json"),
@@ -200,7 +230,11 @@ def test_daemon_blocks_zero_qs_score_and_flags_missing_unparseable_timestamps(tm
     engine.trades = []
     engine.open_trades = []
 
-    # 1. qs_score == 0.0 must be rejected by GATE_LOW_QS_SCORE
+    monkeypatch.setattr(
+        dynamic_sl_tp,
+        "get_rule_switches",
+        lambda overrides=None: {**({"disable_quality_score_gating": False}), **(overrides or {})},
+    )
     executed = daemon.evaluate_signals(
         signals=[{
             "symbol": "INFY",
@@ -503,6 +537,13 @@ def test_autonomous_daemon_applies_learning_policy_adjustments(tmp_path, monkeyp
     fake_mod = types.ModuleType("agents.analytics.feedback_loop")
     fake_mod.get_learning_policy_adjustments = _fake_policy
     monkeypatch.setitem(sys.modules, "agents.analytics.feedback_loop", fake_mod)
+    # Exercise the +10 QS penalty path while default disable_quality_score_gating=True (38087a4) stays intact.
+    import agents.execution.dynamic_sl_tp as dynamic_sl_tp
+    monkeypatch.setattr(
+        dynamic_sl_tp,
+        "get_rule_switches",
+        lambda overrides=None: {**({"disable_quality_score_gating": False}), **(overrides or {})},
+    )
 
     now_iso = datetime.now(timezone.utc).isoformat()
     res = daemon.evaluate_signals(

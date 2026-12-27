@@ -208,7 +208,8 @@ async def test_predict_stock_price_mocked(monkeypatch):
     assert res["feed_source"] in {"TRADINGVIEW_LIVE", "NSE_BHAVCOPY_EOD", "YAHOO_NSE_DELAYED"}
     assert res["direction"] in {"UP", "DOWN", "SIDEWAYS"}
     assert "source" in res
-    assert res["source"] in {"LOCAL_HEURISTIC", "ML_SIDECAR", "ML_ENSEMBLE"}
+    # Commit 38087a4 added fail-closed ML promotion gate emitting STATISTICAL_ML_GATED.
+    assert res["source"] in {"LOCAL_HEURISTIC", "ML_SIDECAR", "ML_ENSEMBLE", "STATISTICAL_ML_GATED"}
     # Verify as_of is stamped from the candle bar, NOT request clock time!
     assert res["as_of_iso"] != res["prediction_timestamp"]
     assert "2025" in res["as_of_iso"]

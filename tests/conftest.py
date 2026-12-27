@@ -36,6 +36,10 @@ if os.getenv("PYTEST_ALLOW_REAL_DB") != "1":
     _TEMP_DB_DIR = tempfile.mkdtemp(prefix="trading-pytest-db-")
     _TEMP_DB_PATH = os.path.join(_TEMP_DB_DIR, "test_trading.db")
     os.environ["DATABASE_URL"] = "sqlite:///" + _TEMP_DB_PATH.replace("\\", "/")
+    # Keep file logging inside the throwaway test dir instead of repo logs/.
+    _TEMP_LOG_DIR = os.path.join(_TEMP_DB_DIR, "logs")
+    os.makedirs(_TEMP_LOG_DIR, exist_ok=True)
+    os.environ.setdefault("LOG_DIR", _TEMP_LOG_DIR)
     # ENVIRONMENT=test keeps the SQLite-in-production guard in db.connection
     # quiet and tells api.security that an admin key is not mandatory.
     os.environ["ENVIRONMENT"] = "test"

@@ -414,9 +414,30 @@ async def test_screener_opportunities_endpoint():
 
 
 @pytest.mark.asyncio
-async def test_breakouts_endpoint_coverage():
+async def test_breakouts_endpoint_coverage(monkeypatch):
     """Verify /api/breakouts returns structured diagnostic status and coverage metrics."""
+    from api import service as svc_mod
+    from api.routers import swing as swing_router
     from api.routes import get_breakouts
+
+    dates = pd.date_range("2026-10-01", periods=30, freq="B")
+    close = [1500.0 + i * 2.0 for i in range(30)]
+    close[-1] = 1600.0
+    sample_df = pd.DataFrame({
+        "timestamp": dates,
+        "open": [c - 2.0 for c in close],
+        "high": [c + 5.0 for c in close],
+        "low": [c - 5.0 for c in close],
+        "close": close,
+        "volume": [1_500_000.0] * 30,
+    })
+
+    monkeypatch.setattr(svc_mod, "_daily_data_cache", {})
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: None)
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: None)
+    monkeypatch.setattr(svc_mod, "get_dynamic_priority_symbols", lambda syms: list(syms)[:2])
+    monkeypatch.setattr(swing_router, "fetch_ohlcv", lambda sym, p, i: sample_df.copy())
+
     res = await get_breakouts(min_strength=30)
     assert "all" in res
     assert "total_breakouts" in res

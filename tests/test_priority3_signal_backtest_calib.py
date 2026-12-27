@@ -128,6 +128,19 @@ def test_ensemble_activates_meta_and_calibrator_without_lstm(monkeypatch):
     monkeypatch.setenv("LIGHTWEIGHT_API_MODE", "false")
     monkeypatch.setenv("ENABLE_PYTORCH_MODELS", "false")
     monkeypatch.delenv("ML_SIDECAR_URL", raising=False)
+    # Explicitly stub an approved ML promotion gate so this unit test exercises
+    # the stacking/calibration wiring without weakening the production fail-closed gate.
+    monkeypatch.setattr(
+        ens_mod,
+        "_get_cached_ml_gate",
+        lambda ttl_sec=60.0: {
+            "approved": True,
+            "ml_weight": 1.0,
+            "badge": "Test Approved Gate",
+            "reasons": [],
+            "metrics": {},
+        },
+    )
 
     class _DummyPred:
         is_fitted = True
@@ -138,11 +151,17 @@ def test_ensemble_activates_meta_and_calibrator_without_lstm(monkeypatch):
     class _DummyMeta:
         is_fitted = True
 
+        def is_degenerate(self):
+            return False
+
         def predict_meta(self, _x):
             return {"meta_active": True, "meta_prob_up": 76.0, "model_disagreement": 0.1}
 
     class _DummyCal:
         is_fitted = True
+
+        def is_degenerate(self):
+            return False
 
         def calibrate(self, _x):
             return np.array([0.71])
@@ -174,11 +193,17 @@ def test_ensemble_activates_meta_and_calibrator_without_lstm(monkeypatch):
     class _DummyBearMeta:
         is_fitted = True
 
+        def is_degenerate(self):
+            return False
+
         def predict_meta(self, _x):
             return {"meta_active": True, "meta_prob_up": 22.0, "model_disagreement": 0.1}
 
     class _DummyBearCal:
         is_fitted = True
+
+        def is_degenerate(self):
+            return False
 
         def calibrate(self, _x):
             return np.array([0.24])
@@ -189,6 +214,78 @@ def test_ensemble_activates_meta_and_calibrator_without_lstm(monkeypatch):
     assert res_dn["direction"] == "DOWN"
     assert res_dn["calibration_active"] is True
     assert res_dn["calibrated_trade_win_probability"] == 76.0
+
+
+def test_ensemble_fails_closed_when_ml_gate_blocks(monkeypatch):
+    """Fail-closed contract: when the ML promotion gate blocks, meta & calibrator stay inactive."""
+    import agents.ai_engine.calibrator as cal_mod
+    import agents.ai_engine.ensemble as ens_mod
+    import agents.ai_engine.lightgbm_model as lgb_mod
+    import agents.ai_engine.logistic_baseline as log_mod
+    import agents.ai_engine.meta_learner as meta_mod
+    import agents.ai_engine.xgboost_model as xgb_mod
+
+    monkeypatch.setenv("LIGHTWEIGHT_API_MODE", "false")
+    monkeypatch.setenv("ENABLE_PYTORCH_MODELS", "false")
+    monkeypatch.delenv("ML_SIDECAR_URL", raising=False)
+    monkeypatch.setattr(
+        ens_mod,
+        "_get_cached_ml_gate",
+        lambda ttl_sec=60.0: {
+            "approved": False,
+            "ml_weight": 0.0,
+            "badge": "ML Gated (unapproved)",
+            "reasons": ["degenerate meta"],
+            "metrics": {},
+        },
+    )
+
+    class _DummyPred:
+        is_fitted = True
+
+        def predict_row(self, _df):
+            return {"direction": "UP", "confidence": 68.0, "prob_up": 74.0, "prob_down": 26.0}
+
+    class _DummyMeta:
+        is_fitted = True
+
+        def is_degenerate(self):
+            return False
+
+        def predict_meta(self, _x):
+            return {"meta_active": True, "meta_prob_up": 76.0, "model_disagreement": 0.1}
+
+    class _DummyCal:
+        is_fitted = True
+
+        def is_degenerate(self):
+            return False
+
+        def calibrate(self, _x):
+            return np.array([0.71])
+
+    monkeypatch.setattr(xgb_mod, "get_xgb_predictor", lambda: _DummyPred())
+    monkeypatch.setattr(lgb_mod, "get_lgbm_predictor", lambda: _DummyPred())
+    monkeypatch.setattr(log_mod, "get_logistic_predictor", lambda: _DummyPred())
+    monkeypatch.setattr(meta_mod, "get_meta_learner", lambda: _DummyMeta())
+    monkeypatch.setattr(cal_mod, "get_calibrator", lambda: _DummyCal())
+
+    n = 60
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-11-01 09:15", periods=n, freq="5min"),
+            "open": np.linspace(100, 105, n),
+            "high": np.linspace(101, 106, n),
+            "low": np.linspace(99, 104, n),
+            "close": np.linspace(100.5, 105.5, n),
+            "volume": np.full(n, 5000.0),
+        }
+    )
+
+    res = ens_mod.predict_advanced(df, symbol="CALIB_GATED", offline=True, force_refresh=True)
+    assert res["meta_active"] is False
+    assert res["calibration_active"] is False
+    assert res["source"] == "STATISTICAL_ML_GATED"
 
 
 def test_train_stacking_and_calibrator_pipeline_runs_cleanly(monkeypatch, tmp_path):
