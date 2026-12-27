@@ -104,6 +104,10 @@ def test_market_news_and_events_api_routes(monkeypatch):
         "agents.market_intelligence.news_engine.fetch_public_rss_news",
         lambda **kw: ([], {"CoinDesk RSS": "UNAVAILABLE"}),
     )
+    monkeypatch.setattr(
+        "agents.market_intelligence.economic_calendar.fetch_live_economic_events",
+        lambda **kw: ([], "DATA_UNAVAILABLE"),
+    )
     r_news = client.get("/api/intelligence/news?market=CRYPTO&symbol=BTCUSDT&force=true")
     assert r_news.status_code == 200
     assert r_news.json()["status"] == "DATA_UNAVAILABLE"

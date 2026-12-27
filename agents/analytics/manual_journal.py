@@ -88,6 +88,7 @@ def _row_to_dict(row: JournalEntry) -> Dict[str, Any]:
         "mistake_tag": row.mistake_tag or "NONE",
         "notes": row.notes or "",
         "source": row.source,
+        "external_ref": row.external_ref,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -355,6 +356,126 @@ def import_closed_paper_trades(closed_trades: List[Dict[str, Any]], *, session_f
             db.add(row)
             existing_refs.add(ref)
             imported += 1
+        if imported > 0:
+            db.commit()
+            _sync_backup_snapshot(db)
+    return imported
+
+
+def _resolve_alert_quote_currency(symbol: str, market: str = "") -> str:
+    mkt_u = str(market or "").strip().upper()
+    sym_u = str(symbol or "").strip().upper()
+    if mkt_u in ("ORDERBLOCK", "FNO", "INDEX_MOVERS", "NSE", "NSE_EQUITY", "EQUITY"):
+        return "INR"
+    if mkt_u == "COMMODITY" and not sym_u.endswith("INR"):
+        return "USD"
+    from agents.execution.currency import resolve_instrument_identity
+
+    _, quote_curr, _ = resolve_instrument_identity(sym_u)
+    return quote_curr
+
+
+def import_closed_paper_alerts(
+    alerts: List[Dict[str, Any]],
+    *,
+    fx_service=None,
+    session_factory=SessionLocal,
+) -> int:
+    """
+    Idempotently import finalized SignalLifecycle paper alerts into `journal_entries`.
+
+    Uses `external_ref = "alert:<id>"` and `source = "ALERT_IMPORT"` (zero DB migration).
+    Converts native `points_booked` × reference `quantity` (default 1.0) into base INR
+    via `FXRateService` + `quantize_inr`, never fabricating fees or slippage (`GROSS_ONLY`).
+    """
+    from agents.execution.currency import FXRateService, quantize_inr, to_decimal
+
+    closed_ok = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT"}
+    fx = fx_service or FXRateService.get_instance()
+    imported = 0
+
+    with session_factory() as db:
+        existing_refs = {
+            r[0]
+            for r in db.query(JournalEntry.external_ref).filter(JournalEntry.external_ref.isnot(None)).all()
+        }
+        for a in alerts or []:
+            aid = str(a.get("id") or "").strip()
+            status = str(a.get("status") or "").strip().upper()
+            if not aid or status not in closed_ok:
+                continue
+            pts = a.get("points_booked")
+            if pts is None:
+                continue
+            ref = f"alert:{aid}"
+            if ref in existing_refs:
+                continue
+
+            sym = str(a.get("symbol") or "").strip().upper()
+            market = str(a.get("market") or "").strip().upper()
+            direction = str(a.get("direction") or "LONG").strip().upper()
+            entry = float(a.get("entry") or 0.0)
+            if not sym or entry <= 0:
+                continue
+            qty = float(a.get("quantity") or 1.0)
+            if qty <= 0:
+                qty = 1.0
+
+            pts_d = to_decimal(pts)
+            exit_px = float(
+                (to_decimal(entry) + pts_d)
+                if direction == "LONG"
+                else max(Decimal("0.000001"), to_decimal(entry) - pts_d)
+            )
+            quote_curr = _resolve_alert_quote_currency(sym, market)
+            native_pnl = pts_d * to_decimal(qty)
+            fx_note = "IDENTITY"
+            try:
+                fx_rec = fx.get_fx_rate(quote_curr, "INR", allow_stale=True)
+                pnl_inr_d = quantize_inr(native_pnl * fx_rec.rate)
+                fx_note = f"{quote_curr}->INR@{fx_rec.rate}({fx_rec.source})"
+            except Exception as exc:
+                pnl_inr_d = Decimal("0.00")
+                fx_note = f"FX_UNAVAILABLE:{type(exc).__name__}"
+
+            entry_ts = str(a.get("created_at") or "")[:10]
+            exit_ts = str(a.get("updated_at") or entry_ts)[:10]
+            if not entry_ts:
+                entry_ts = datetime.now(timezone.utc).date().isoformat()
+            if not exit_ts or exit_ts < entry_ts:
+                exit_ts = entry_ts
+
+            note_parts = [
+                f"ALERT_IMPORT | {market or 'GLOBAL'} | {status}",
+                f"{qty:g} unit ref · {float(native_pnl):+.5g} {quote_curr}",
+                fx_note,
+                "GROSS_ONLY",
+            ]
+            if a.get("sl_basis"):
+                note_parts.append(f"SL:{a['sl_basis']}")
+
+            row = JournalEntry(
+                symbol=sym.replace(".NS", "")[:40],
+                direction=direction if direction in ("LONG", "SHORT") else "LONG",
+                quantity=qty,
+                entry_price=round(entry, 6),
+                exit_price=round(exit_px, 6),
+                pnl_inr=float(pnl_inr_d),
+                fees_inr=None,
+                slippage_inr=None,
+                entry_date=entry_ts,
+                exit_date=exit_ts,
+                setup_tag=str(a.get("strategy_variant") or "PAPER_ALERT").strip().upper()[:64],
+                habit_tag="AUTOMATED",
+                mistake_tag="NONE",
+                notes=" | ".join(note_parts)[:2000],
+                source="ALERT_IMPORT",
+                external_ref=ref[:80],
+            )
+            db.add(row)
+            existing_refs.add(ref)
+            imported += 1
+
         if imported > 0:
             db.commit()
             _sync_backup_snapshot(db)

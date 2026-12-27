@@ -803,6 +803,22 @@ body.chart-fs-lock { overflow: hidden; }
   animation: slideIn 0.3s ease;
   box-shadow: 0 8px 32px rgba(0,0,0,0.4);
 }
+@media (max-width: 640px) {
+  .toast-container {
+    bottom: auto;
+    top: calc(env(safe-area-inset-top, 0px) + 56px);
+    left: 12px;
+    right: 12px;
+    align-items: stretch;
+    pointer-events: none;
+  }
+  .toast-container .toast {
+    max-width: none;
+    width: 100%;
+    box-sizing: border-box;
+    pointer-events: auto;
+  }
+}
 .toast.alert { border-color: rgba(245,158,11,0.5); }
 @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: none; opacity: 1; } }
 
@@ -1923,11 +1939,22 @@ body {
 .cx-ca-helpers { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 6px 0 4px; }
 .cx-ca-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px 8px;
   margin-top: 6px;
   align-items: end;
 }
+.cx-ca-submit { grid-column: span 2; }
+.cx-ca-note {
+  flex-basis: 100%;
+  font-family: var(--font-sans);
+  font-size: 0.60rem;
+  color: var(--text-3);
+  border-top: 1px dashed var(--border-subtle);
+  padding-top: 3px;
+  margin-top: 1px;
+}
+.cx-ca-bad { color: var(--bear-text); font-weight: 700; }
 .cx-ca-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cx-ca-field label {
   font-size: 0.59rem;
@@ -1952,7 +1979,7 @@ body {
   font-variant-numeric: tabular-nums;
   font-size: 0.72rem;
 }
-.cx-ca-field input.is-invalid { border-color: var(--bear); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35); }
+.cx-ca-field input.is-invalid, .cx-ca-field select.is-invalid { border-color: var(--bear); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35); }
 .cx-ca-preview {
   margin-top: 6px;
   font-family: var(--font-num);
@@ -1965,8 +1992,22 @@ body {
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px 10px;
 }
+.cx-ca-fix-btn {
+  padding: 1px 7px;
+  height: 20px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cx-ca-fix-btn:hover { color: var(--text-1); border-color: var(--warn); }
 .cx-ca-err {
   display: none;
   margin-top: 5px;
@@ -1978,7 +2019,7 @@ body {
   font-size: 0.67rem;
   font-weight: 600;
 }
-.cx-ca-err.is-on { display: block; }
+.cx-ca-err.is-on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .cx-ca-warn { color: var(--warn-text); font-weight: 600; }
 .cx-pa-filters { display: inline-flex; gap: 3px; }
 .cx-pa-card {
@@ -2005,6 +2046,9 @@ body {
 .cx-pa-tl { margin-top: 4px; font-size: 0.63rem; color: var(--text-2); }
 .cx-pa-tl summary { cursor: pointer; color: var(--accent-brand); }
 .cx-pa-tl-list { margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border-subtle); display: flex; flex-direction: column; gap: 2px; }
+@media (max-width: 960px) {
+  .cx-ca-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (max-width: 720px) {
   .cx-ca-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -2921,7 +2965,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 }
 .tv-watch-body {
   flex: 1 1 auto;
-  min-height: 150px;
+  min-height: 96px;
   overflow-y: auto;
   padding: 0;
 }
@@ -2936,12 +2980,12 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 }
 .tv-right-rail .coin-card {
   display: grid !important;
-  grid-template-columns: minmax(0, 1fr) auto 52px 18px !important;
+  grid-template-columns: minmax(0, 1fr) auto 46px 16px !important;
   grid-template-areas: "top price chg pin" !important;
   align-items: center !important;
-  gap: 4px !important;
+  gap: 3px !important;
   min-height: 30px !important;
-  padding: 3px 6px !important;
+  padding: 3px 5px !important;
   border: none !important;
   border-bottom: 1px solid var(--border-subtle) !important;
   border-radius: 0 !important;
@@ -2980,34 +3024,39 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   grid-area: top;
   display: flex !important;
   align-items: center !important;
-  gap: 5px !important;
+  justify-content: flex-start !important;
+  gap: 4px !important;
   margin: 0 !important;
   min-width: 0;
+  overflow: hidden;
 }
 .tv-right-rail .coin-name {
   display: flex !important;
   align-items: center !important;
   gap: 4px !important;
   min-width: 0;
+  overflow: hidden;
 }
 .tv-right-rail .coin-price {
   grid-area: price;
   font-family: var(--font-num) !important;
   font-variant-numeric: tabular-nums !important;
-  font-size: 0.72rem !important;
+  font-size: 0.69rem !important;
   font-weight: 600 !important;
   text-align: right;
   margin: 0 !important;
   color: var(--text-1);
+  white-space: nowrap;
 }
 .tv-right-rail .coin-change {
   grid-area: chg;
   font-family: var(--font-num) !important;
   font-variant-numeric: tabular-nums !important;
-  font-size: 0.67rem !important;
+  font-size: 0.65rem !important;
   font-weight: 600 !important;
   text-align: right;
   margin: 0 !important;
+  white-space: nowrap;
 }
 .tv-right-rail[data-wl-col-chg="0"] .coin-change { display: none !important; }
 .tv-right-rail[data-wl-col-chg="0"] .coin-card {
@@ -3022,33 +3071,38 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 .tv-right-rail .rsi-bar-wrap,
 .tv-right-rail .coin-metrics { display: none !important; }
 .tv-right-rail .signal-badge {
-  font-size: 0.55rem !important;
+  font-size: 0.52rem !important;
   font-weight: 700 !important;
-  padding: 1px 4px !important;
+  padding: 1px 3px !important;
   border-radius: 3px !important;
-  margin-left: 2px;
+  margin-left: 0;
   flex-shrink: 0;
   letter-spacing: 0.03em;
+  line-height: 1.2;
 }
 .tv-right-rail .coin-sym {
-  font-size: 0.74rem !important;
+  font-size: 0.71rem !important;
   font-weight: 700 !important;
   color: var(--text-1);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .tv-right-rail .mover-card { border: none !important; background: transparent !important; padding: 0 !important; box-shadow: none !important; }
 .tv-right-rail .mover-card-header { display: none !important; }
 
 /* Collapsible Signal Ticket */
 .tv-ticket-wrap {
-  flex-shrink: 0;
+  flex: 0 1 auto;
   border-top: 1px solid var(--border-subtle);
-  padding: 6px 10px 8px;
+  padding: 6px 10px 10px;
   background: var(--surface-2);
-  max-height: 54vh;
+  min-height: 112px;
+  max-height: 62vh;
   overflow-y: auto;
-  flex-shrink: 1;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
 }
-.tv-ticket-wrap.is-collapsed { padding-bottom: 6px; }
+.tv-ticket-wrap.is-collapsed { min-height: 0; padding-bottom: 6px; }
 .tv-ticket-wrap.is-collapsed #tvSignalCard { display: none; }
 .tv-ticket-label {
   font-size: 0.62rem;
@@ -3062,6 +3116,12 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   align-items: center;
   gap: 6px;
 }
+.tv-ticket-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tv-ticket-wrap.is-collapsed .tv-ticket-label { margin-bottom: 0; }
 .tv-ticket-toggle {
   border: 1px solid var(--border-subtle);
@@ -3072,6 +3132,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   padding: 1px 6px;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tv-ticket-toggle:hover { color: var(--text-1); border-color: var(--border-strong); }
 .tv-ticket-wrap .cx-subpanel {
@@ -3158,8 +3220,18 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 14px;
+  padding: 0 14px 12px;
+  scroll-padding-top: 40px;
   box-sizing: border-box;
+}
+.tv-dock-pane .cx-subpanel-hd {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface-1);
+  padding: 8px 0 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .tv-workspace.tv-dock-collapsed .tv-dock-body { display: none; }
 .tv-dock-pane { display: none; }
@@ -3341,7 +3413,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
     <a class="tv-mkt-btn" href="/#fno">F&amp;O</a>
     <a class="tv-mkt-btn is-active" href="/crypto" aria-current="page">Crypto</a>
     <a class="tv-mkt-btn" href="/#forex">Forex</a>
-    <a class="tv-mkt-btn tv-mkt-label-opt" href="/#commodity">MCX*</a>
+    <a class="tv-mkt-btn tv-mkt-label-opt" href="/#commodity">Global</a>
+    <a class="tv-mkt-btn" href="/#portfolio" title="Open Unified Paper Trading Desk">Paper Desk</a>
   </nav>
 
   <!-- Crypto Search Bar -->
@@ -3463,6 +3536,12 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
       </button>
       <button type="button" class="tv-tool-btn" id="drawBtnMeasure" data-draw-tool="measure" title="Ruler / Measure (% move, $, bars)" aria-label="Measure ruler tool" onclick="setDrawTool('measure')">
         <svg viewBox="0 0 24 24"><path d="M21.3 8.7l-6-6a1 1 0 0 0-1.4 0L2.7 13.9a1 1 0 0 0 0 1.4l6 6a1 1 0 0 0 1.4 0L21.3 10.1a1 1 0 0 0 0-1.4z"></path><line x1="7.5" y1="10.5" x2="10" y2="13"></line><line x1="10.5" y1="7.5" x2="12.5" y2="9.5"></line><line x1="13.5" y1="4.5" x2="15.5" y2="6.5"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" id="drawBtnLongPos" data-draw-tool="longpos" title="Long Position R:R Box (click entry, drag SL/TP)" aria-label="Long position risk reward tool" onclick="setDrawTool('longpos')">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="9" fill="rgba(8,153,129,0.22)" stroke="#10B981"></rect><rect x="4" y="13" width="16" height="7" fill="rgba(242,54,69,0.22)" stroke="#EF4444"></rect><line x1="4" y1="13" x2="20" y2="13" stroke="currentColor" stroke-width="1.8"></line></svg>
+      </button>
+      <button type="button" class="tv-tool-btn" id="drawBtnShortPos" data-draw-tool="shortpos" title="Short Position R:R Box (click entry, drag SL/TP)" aria-label="Short position risk reward tool" onclick="setDrawTool('shortpos')">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" fill="rgba(242,54,69,0.22)" stroke="#EF4444"></rect><rect x="4" y="11" width="16" height="9" fill="rgba(8,153,129,0.22)" stroke="#10B981"></rect><line x1="4" y1="11" x2="20" y2="11" stroke="currentColor" stroke-width="1.8"></line></svg>
       </button>
       <button type="button" class="tv-tool-btn" id="drawBtnUndo" title="Undo last drawing (Ctrl+Z)" aria-label="Undo last drawing" onclick="undoLastDrawing()">
         <svg viewBox="0 0 24 24"><path d="M3 7v6h6"></path><path d="M3 13a9 9 0 1 0 3-6.7L3 10"></path></svg>
@@ -3615,6 +3694,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                 </div>
               </div>
             </div>
+            <button type="button" class="mtf-btn" id="btnClean4hPreset" aria-pressed="false" title="Clean 4H focus mode: 4H + EMA + Vol + RSI(14), hides noisy overlays" onclick="toggleClean4hPreset()">Clean 4H</button>
             <button type="button" class="mtf-btn" id="btnReplayToggle" aria-pressed="false" title="Bar Replay Mode (practice on historical candles)" onclick="toggleBarReplay()">Replay</button>
             <button type="button" class="mtf-btn" id="btnChartExpand" aria-pressed="false" title="Expand chart-only view (hide header, rails &amp; dock)" onclick="toggleChartExpand()">⤢</button>
             <button type="button" class="mtf-btn" id="cxFsHeadBtn" title="Fullscreen chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶</button>
@@ -3624,6 +3704,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
           <canvas id="coinDetailCanvas" class="coin-detail-canvas" role="img" aria-label="OHLC candles and volume from Binance"></canvas>
           <div class="coin-detail-chart-hud" id="coinDetailChartHud" aria-hidden="true"></div>
           <div class="cx-draw-hint" id="cxDrawHint"></div>
+          <div class="cx-pos-bar" id="cxPosActionBar" role="toolbar" aria-label="Selected position box actions"></div>
           <div class="cx-entry-banner" id="cxEntryBanner" role="status" aria-live="polite"></div>
         </div>
         <div id="cxReplayBar" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 10px;background:var(--surface-2);border-top:1px solid var(--border-subtle);font-size:0.68rem;">
@@ -3653,6 +3734,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
         <button type="button" class="tv-watch-tab" data-watch="gainers" onclick="setTvWatchTab('gainers')">Gainers</button>
         <button type="button" class="tv-watch-tab" data-watch="losers" onclick="setTvWatchTab('losers')">Losers</button>
         <button type="button" class="tv-watch-tab" data-watch="book" onclick="setTvWatchTab('book')" title="Live Binance L2 Order Book (DOM)">Book</button>
+        <button type="button" class="tv-watch-tab" data-watch="order" id="tvTabOrder" onclick="setTvWatchTab('order')" title="Delta-style Paper Order Ticket (no live orders)">Order</button>
       </div>
       <div class="tv-watch-controls">
         <select id="tvWatchlistSelect" class="tv-wl-select" aria-label="Select watchlist" onchange="setActiveWatchlist(this.value)">
@@ -3692,6 +3774,9 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
             </div>
             <div id="domBookBody"><div class="cockpit-empty" style="padding:12px;">Open Book tab to stream Binance L2 depth (0 keys).</div></div>
           </div>
+        </div>
+        <div class="tv-watch-pane" id="tvWatchOrder">
+          <div id="cxOrderTicketHost"></div>
         </div>
       </div>
       <div class="tv-ticket-wrap" id="tvSignalGrid">
@@ -3742,9 +3827,10 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
             <details class="cx-custom-details" id="caDetails">
               <summary>Track custom paper trade (labeled calculator)</summary>
               <div class="cx-ca-helpers">
-                <button type="button" class="mtf-btn" onclick="fillCustomFromChart()" title="Copy active chart symbol, live price, and timeframe">Fill from Chart</button>
+                <button type="button" class="mtf-btn" onclick="fillCustomFromChart()" title="Copy active chart symbol, live price, timeframe, and auto SL/TP">Fill from Chart</button>
+                <button type="button" class="mtf-btn" onclick="autoFillCustomSlTp({ force: true, useBackend: true })" title="Auto-calculate SL, TP1, and TP2 from Hybrid Structure+ATR (completed bars)">Auto SL/TP</button>
                 <button type="button" class="mtf-btn" onclick="loadSetupIntoCustomForm()" title="Copy Entry, SL, TP1, TP2, and side from active chart setup or REF box">Load Setup / REF</button>
-                <span id="caSymHint" style="font-size:.63rem;color:var(--text-2);">Paper only · min R:R 1.5x</span>
+                <span id="caSymHint" style="font-size:.63rem;color:var(--text-2);">Auto SL/TP · paper only · min R:R 1.5x</span>
               </div>
               <form onsubmit="submitCustomPaperAlert(event)" novalidate>
                 <datalist id="caSymList"></datalist>
@@ -3755,13 +3841,13 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                   </div>
                   <div class="cx-ca-field">
                     <label for="caDir">Side</label>
-                    <select id="caDir" onchange="updateCustomFormPreview()">
+                    <select id="caDir" onchange="onCustomAutoParamChange()">
                       <option value="LONG">LONG</option><option value="SHORT">SHORT</option>
                     </select>
                   </div>
                   <div class="cx-ca-field">
                     <label for="caTf">Timeframe</label>
-                    <select id="caTf" onchange="updateCustomFormPreview()">
+                    <select id="caTf" onchange="onCustomAutoParamChange()">
                       <option value="1h" selected>1h</option>
                       <option value="4h">4h</option>
                       <option value="1d">1d</option>
@@ -3770,19 +3856,19 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                   </div>
                   <div class="cx-ca-field">
                     <label for="caEntry">Entry</label>
-                    <input id="caEntry" type="number" step="any" placeholder="e.g. 50000" oninput="updateCustomFormPreview()" />
+                    <input id="caEntry" type="number" step="any" placeholder="e.g. 50000" oninput="onCustomEntryInput()" />
                   </div>
                   <div class="cx-ca-field">
                     <label for="caSl">Stop Loss (SL)</label>
-                    <input id="caSl" type="number" step="any" placeholder="Required &gt; 0" oninput="updateCustomFormPreview()" />
+                    <input id="caSl" type="number" step="any" placeholder="Auto (ATR14)" oninput="markCustomManualSlTp();updateCustomFormPreview()" />
                   </div>
                   <div class="cx-ca-field">
                     <label for="caTp1">Target 1 (TP1)</label>
-                    <input id="caTp1" type="number" step="any" placeholder="Min 1.5R" oninput="updateCustomFormPreview()" />
+                    <input id="caTp1" type="number" step="any" placeholder="Auto (1.6R)" oninput="markCustomManualSlTp();updateCustomFormPreview()" />
                   </div>
                   <div class="cx-ca-field">
                     <label for="caTp2">Target 2 (opt)</label>
-                    <input id="caTp2" type="number" step="any" placeholder="Auto 3R" oninput="updateCustomFormPreview()" />
+                    <input id="caTp2" type="number" step="any" placeholder="Auto (2.5R)" oninput="markCustomManualSlTp();updateCustomFormPreview()" />
                   </div>
                   <div class="cx-ca-field">
                     <label for="caScale">TP1 Scale-out</label>
@@ -3800,6 +3886,18 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                     </select>
                   </div>
                   <div class="cx-ca-field">
+                    <label for="caLev">Leverage (Iso)</label>
+                    <select id="caLev" onchange="updateCustomFormPreview()" title="Crypto perp isolated margin simulator (approx MMR 0.5%)">
+                      <option value="1" selected>1× Spot</option>
+                      <option value="2">2× Iso</option>
+                      <option value="3">3× Iso</option>
+                      <option value="5">5× Iso</option>
+                      <option value="10">10× Iso</option>
+                      <option value="15">15× Iso</option>
+                      <option value="20">20× Iso</option>
+                    </select>
+                  </div>
+                  <div class="cx-ca-field cx-ca-submit">
                     <label for="caAddBtn">&nbsp;</label>
                     <button id="caAddBtn" type="submit" class="mtf-btn active" style="height:30px;width:100%;font-weight:700;white-space:nowrap;">Add Paper Trade</button>
                   </div>
@@ -4052,8 +4150,9 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 
 <script src="/static/config.js"></script>
 <script src="/static/command-palette.js?v=1" defer></script>
-<script src="/static/breakout_overlay.js?v=18"></script>
+<script src="/static/breakout_overlay.js?v=21"></script>
 <script src="/static/chart_engine.js?v=5"></script>
+<script src="/static/crypto_pro_tools.js?v=3"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
 const API = (window.__TRADEAI_CONFIG__ && window.__TRADEAI_CONFIG__.API_BASE_URL) || "";
@@ -4498,6 +4597,8 @@ function setDrawTool(tool) {
     fib: 'Click swing 1 then swing 2 for Fib · Esc cancels',
     text: 'Click chart to add Note · Esc cancels',
     measure: 'Click start bar then end bar to Measure · Esc cancels',
+    longpos: 'Click entry price to place Long Position R:R box (drag SL/TP handles) · Esc cancels',
+    shortpos: 'Click entry price to place Short Position R:R box (drag SL/TP handles) · Esc cancels',
   };
   if (hint) {
     if (labels[_drawTool]) { hint.textContent = labels[_drawTool]; hint.classList.add('is-on'); }
@@ -4576,9 +4677,181 @@ function clearSymbolDrawings() {
   const sym = selectedCoinSymbol || 'BTCUSDT';
   _saveSymbolDrawings(sym, []);
   _drawPending = null;
+  _selectedPosId = null;
+  _syncPosActionBar();
   if (typeof showToast === 'function') showToast(`Cleared drawings on ${sym}`, 'info');
   const cv = document.getElementById('coinDetailCanvas');
   if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+}
+let _selectedPosId = null;
+let _clean4hBackup = null;
+let _orderTicketCtrl = null;
+function _barStepMs(tArr, tfStr) {
+  if (window.TradeAIBreakout && typeof window.TradeAIBreakout.tfDurationMs === 'function') {
+    return window.TradeAIBreakout.tfDurationMs(tfStr);
+  }
+  if (Array.isArray(tArr) && tArr.length >= 2) return Math.max(60000, tArr[tArr.length - 1] - tArr[tArr.length - 2]);
+  return 3600000;
+}
+function _xForChartTime(ts, tArr, L, slotW, n, tfStr) {
+  const idx = tArr.findIndex((x) => x >= ts);
+  if (idx >= 0) return L + (idx + 0.5) * slotW;
+  const lastT = tArr.length ? tArr[tArr.length - 1] : 0;
+  const step = _barStepMs(tArr, tfStr);
+  const extraBars = lastT > 0 && ts > lastT ? Math.min(40, (ts - lastT) / Math.max(1, step)) : 0;
+  return L + (n - 1 + 0.5 + extraBars) * slotW;
+}
+function _syncPosActionBar() {
+  const bar = document.getElementById('cxPosActionBar');
+  if (!bar) return;
+  if (!bar._stopBound) {
+    bar._stopBound = true;
+    ['mousedown', 'touchstart', 'click', 'dblclick'].forEach((evt) => {
+      bar.addEventListener(evt, (e) => e.stopPropagation());
+    });
+  }
+  const cpt = window.CryptoProTools;
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  const list = _loadSymbolDrawings(sym);
+  const box = _selectedPosId ? list.find((d) => d && d.id === _selectedPosId) : null;
+  if (!cpt || !box) {
+    bar.classList.remove('is-on');
+    bar.innerHTML = '';
+    return;
+  }
+  const m = cpt.computePosMetrics(box);
+  const rrCol = (!m.valid || m.rr < 1.5) ? 'var(--warn-text)' : (m.direction === 'LONG' ? 'var(--bull-text)' : 'var(--bear-text)');
+  bar.innerHTML = `<span style="color:${rrCol};font-weight:700;">${escapeHtml(m.direction)} ${m.valid ? '1:' + m.rr.toFixed(2) : 'INVALID'}</span>`
+    + `<span>SL ${m.riskPct}% · TP ${m.rewardPct}%</span>`
+    + `<button type="button" class="is-track" data-pos-act="track">Track Paper</button>`
+    + `<button type="button" data-pos-act="load">Order Ticket</button>`
+    + `<button type="button" class="is-del" data-pos-act="del">Delete</button>`
+    + `<button type="button" data-pos-act="close" title="Deselect">✕</button>`;
+  bar.querySelector('[data-pos-act="track"]')?.addEventListener('click', () => { void _trackDrawnPosBox(box); });
+  bar.querySelector('[data-pos-act="load"]')?.addEventListener('click', () => {
+    _ensureOrderTicket();
+    if (_orderTicketCtrl) _orderTicketCtrl.loadFromBox(box);
+    setTvWatchTab('order');
+  });
+  bar.querySelector('[data-pos-act="del"]')?.addEventListener('click', () => {
+    const next = _loadSymbolDrawings(sym).filter((d) => d && d.id !== box.id);
+    _saveSymbolDrawings(sym, next);
+    _selectedPosId = null;
+    _syncPosActionBar();
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  });
+  bar.querySelector('[data-pos-act="close"]')?.addEventListener('click', () => {
+    _selectedPosId = null;
+    _syncPosActionBar();
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  });
+  bar.classList.add('is-on');
+}
+async function _trackDrawnPosBox(box) {
+  const cpt = window.CryptoProTools;
+  if (!cpt || !box) return;
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  const tf = signalTimeframe || '4h';
+  let payload;
+  try {
+    payload = cpt.buildPaperBracketPayload({
+      symbol: sym,
+      side: box.direction || (box.type === 'shortpos' ? 'SHORT' : 'LONG'),
+      orderType: 'LIMIT',
+      timeframe: tf,
+      entry: box.entry,
+      sl: box.sl,
+      tp1: box.tp,
+      leverage: (_slTpPrefs && _slTpPrefs.leverage) || 1,
+    });
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err.message, 'warn');
+    return;
+  }
+  try {
+    const res = await fetch(`${API}/api/paper-alerts/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (typeof showToast === 'function') showToast(`Blocked: ${data.detail || res.status}`, 'error');
+      return;
+    }
+    if (typeof showToast === 'function') showToast(`Tracked ${sym} ${payload.direction} box (paper · ${tf.toUpperCase()})`, 'info');
+    if (typeof loadPaperAlerts === 'function') await loadPaperAlerts(false);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Track failed: ${err.message}`, 'error');
+  }
+}
+function _ensureOrderTicket() {
+  const host = document.getElementById('cxOrderTicketHost');
+  const cpt = window.CryptoProTools;
+  if (!host || !cpt) return;
+  if (!_orderTicketCtrl) {
+    _orderTicketCtrl = cpt.createOrderTicketController({
+      apiBase: API,
+      getSymbol: () => selectedCoinSymbol || 'BTCUSDT',
+      getPrice: () => _getLivePriceForSym(selectedCoinSymbol || 'BTCUSDT'),
+      getTimeframe: () => signalTimeframe || '4h',
+      getCapitalInr: () => (_slTpPrefs && _slTpPrefs.capitalInr) || 100000,
+      getUsdInr: () => _liveUsdInrRate || 85,
+      getAtr: () => {
+        const bo = window.TradeAIBreakout;
+        const norm = detailChartLastKd ? normalizeKlineKd(detailChartLastKd) : null;
+        return (bo && norm && norm.closes.length >= 15) ? bo.calcAtr14(norm.highs, norm.lows, norm.closes) : 0;
+      },
+      onTracked: () => (typeof loadPaperAlerts === 'function' ? loadPaperAlerts(false) : null),
+      onToast: (msg, kind) => { if (typeof showToast === 'function') showToast(msg, kind); },
+    });
+    _orderTicketCtrl.mount(host);
+  } else {
+    _orderTicketCtrl.syncSymbol();
+  }
+}
+function toggleClean4hPreset() {
+  const btn = document.getElementById('btnClean4hPreset');
+  if (!_clean4hBackup) {
+    _clean4hBackup = {
+      overlays: { ..._chartOverlays },
+      oscMode: _chartPrefs.oscMode,
+      tf: signalTimeframe || '1h',
+    };
+    const clean = { ema: true, sma: false, bb: false, vwap: false, vol: true, tl: false, rr: false, sr: false, ob: false, fvg: false, bos: false, vp: false };
+    Object.keys(clean).forEach((k) => {
+      if (k in _chartOverlays) _chartOverlays[k] = clean[k];
+      const chk = document.querySelector(`[data-ov-chk="${k}"]`);
+      if (chk) chk.checked = clean[k];
+    });
+    const ovMap = { ema: 'ovBtnEma', tl: 'ovBtnTl', rr: 'ovBtnRr', sr: 'ovBtnSr', ob: 'ovBtnOb', vwap: 'ovBtnVwap' };
+    Object.entries(ovMap).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('active', Boolean(_chartOverlays[k])));
+    _chartPrefs.oscMode = 'rsi';
+    const oscSel = document.getElementById('cxOscSelect');
+    if (oscSel) oscSel.value = 'rsi';
+    if (btn) { btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true'); }
+    if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
+    setDetailChartTf('4h');
+    if (typeof showToast === 'function') showToast('Clean 4H mode ON — EMA + Vol + RSI(14). Draw Long/Short Pos boxes on left rail.', 'info');
+  } else {
+    const prev = _clean4hBackup;
+    _clean4hBackup = null;
+    Object.assign(_chartOverlays, prev.overlays);
+    Object.keys(prev.overlays).forEach((k) => {
+      const chk = document.querySelector(`[data-ov-chk="${k}"]`);
+      if (chk) chk.checked = Boolean(prev.overlays[k]);
+    });
+    const ovMap = { ema: 'ovBtnEma', tl: 'ovBtnTl', rr: 'ovBtnRr', sr: 'ovBtnSr', ob: 'ovBtnOb', vwap: 'ovBtnVwap' };
+    Object.entries(ovMap).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('active', Boolean(_chartOverlays[k])));
+    _chartPrefs.oscMode = prev.oscMode || 'none';
+    const oscSel = document.getElementById('cxOscSelect');
+    if (oscSel) oscSel.value = _chartPrefs.oscMode;
+    if (btn) { btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false'); }
+    if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
+    setDetailChartTf(prev.tf || '1h');
+  }
 }
 function fitDetailChartToScreen() {
   if (!detailChartLastKd) return;
@@ -5013,6 +5286,10 @@ function drawDetailChart(canvas, kd) {
       signalId: tSigId,
       source: 'LOCKED_ALERT',
       sourceTf: tTf,
+      alertStatus: String(_trackedActive.status || 'ACTIVE').toUpperCase(),
+      entryFillPrice: _trackedActive.entry_fill_price != null && Number.isFinite(Number(_trackedActive.entry_fill_price)) ? Number(_trackedActive.entry_fill_price) : null,
+      rrAtFill: _trackedActive.rr_at_fill != null && Number.isFinite(Number(_trackedActive.rr_at_fill)) ? Number(_trackedActive.rr_at_fill) : null,
+      timeframeWarning: _trackedActive.timeframe_warning || null,
       trailMode: String(_trackedActive.sl_mode || _slTpPrefs.trailMode || 'ATR').toUpperCase(),
       quality: { passed: true, status: String(_trackedActive.status || 'ACTIVE'), regime: _trackedActive.regime_at_entry || 'LOCKED', checks: [], blockers: [] },
     };
@@ -5298,14 +5575,14 @@ function drawDetailChart(canvas, kd) {
   // Render persisted per-symbol interactive drawings
   const drawings = _loadSymbolDrawings(selectedCoinSymbol || 'BTCUSDT');
   if (drawings.length) {
-    const _xForTime = (ts) => {
-      const idx = t.findIndex((x) => x >= ts);
-      const useIx = idx >= 0 ? idx : n - 1;
-      return L + (useIx + 0.5) * slotW;
-    };
+    const _xForTime = (ts) => _xForChartTime(ts, t, L, slotW, n, tf);
     ctx.save();
     ctx.beginPath(); ctx.rect(L, T, plotW, priceBot - T); ctx.clip();
+    if (window.CryptoProTools && typeof window.CryptoProTools.renderPositionBoxes === 'function') {
+      window.CryptoProTools.renderPositionBoxes(ctx, drawings, { L, T, plotW, priceBot, slotW, n }, _xForTime, priceY, fmtAxisPrice, isLightTheme, _selectedPosId);
+    }
     drawings.forEach((d) => {
+      if (d && (d.type === 'longpos' || d.type === 'shortpos')) return;
       ctx.strokeStyle = d.color || '#38BDF8';
       ctx.fillStyle = d.color || '#38BDF8';
       ctx.lineWidth = 1.4;
@@ -5351,6 +5628,9 @@ function drawDetailChart(canvas, kd) {
       }
     });
     ctx.restore();
+    if (window.CryptoProTools && typeof window.CryptoProTools.renderSelectedBoxAxisPills === 'function') {
+      window.CryptoProTools.renderSelectedBoxAxisPills(ctx, drawings, { L, R, T, plotW, priceBot }, priceY, fmtAxisPrice, isLightTheme, _selectedPosId);
+    }
   }
   if (_drawPending && _drawHoverPt && _drawTool !== 'pan') {
     const _xForPrev = (ts) => {
@@ -5500,9 +5780,25 @@ async function selectCoinFromUI(symbol, scroll = true) {
   _chartPanOffset = 0;
   _chartYScale = 1.0;
   _chartYOffset = 0.0;
+  // Clear stale SL/TP inputs in custom paper form if symbol changed (prevents BTC SL next to SOL entry)
+  const _caSymEl = document.getElementById('caSym');
+  if (_caSymEl && _caSymEl.value && _caSymEl.value.trim().toUpperCase() !== normalized) {
+    _caSymEl.value = normalized;
+    ['caEntry', 'caSl', 'caTp1', 'caTp2'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+    const _caErr = document.getElementById('caFormErr');
+    if (_caErr) { _caErr.innerHTML = ''; _caErr.classList.remove('is-on'); }
+    if (typeof updateCustomFormPreview === 'function') updateCustomFormPreview();
+  }
   refreshActiveCoinHighlights();
   await renderSelectedCoinChart();
   initBinanceKlineStream(selectedCoinSymbol, signalTimeframe);
+  const _caDet = document.getElementById('caDetails');
+  if (_caDet && _caDet.open) {
+    const _slEl = document.getElementById('caSl');
+    if (!_slEl || !_slEl.value || _slEl.dataset.auto === '1') {
+      fillCustomFromChart();
+    }
+  }
   if (_activeWatchTab === 'book') initBinanceDepthStream(selectedCoinSymbol);
   if (scroll) {
     document.getElementById('coinDetailPanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -6401,7 +6697,12 @@ function startCountdown() {
 
 async function fetchCryptoIntelligence() {
   try {
+    if (!(await isCryptoPredictionAllowed())) return null;
     const res = await fetch(`${API}/api/crypto/intelligence`);
+    if (res.status === 403) {
+      _mcCryptoPredCache = { at: Date.now(), enabled: false };
+      return null;
+    }
     if (!res.ok) return null;
     cryptoIntelCache = await res.json();
     return cryptoIntelCache;
@@ -6728,6 +7029,7 @@ function attachDetailChartHover() {
   let dragging = false;
   let yDragging = false;
   let xDragging = false;
+  let posDrag = null;
   let dragStartX = 0;
   let dragStartY = 0;
   let dragStartPan = 0;
@@ -6802,6 +7104,22 @@ function attachDetailChartHover() {
         }
         setDrawTool('pan'); _redraw(); return;
       }
+      if (_drawTool === 'longpos' || _drawTool === 'shortpos') {
+        const cpt = window.CryptoProTools;
+        if (cpt) {
+          const norm = normalizeKlineKd(detailChartLastKd);
+          const bo = window.TradeAIBreakout;
+          const atr = (bo && norm && norm.closes.length >= 15) ? bo.calcAtr14(norm.highs, norm.lows, norm.closes) : 0;
+          const stepMs = _barStepMs(lay.t, signalTimeframe || '4h');
+          const box = cpt.makePositionBox(_drawTool === 'shortpos' ? 'SHORT' : 'LONG', pt.p, pt.t, pt.t + stepMs * 16, atr);
+          list.push(box);
+          _saveSymbolDrawings(sym, list);
+          _selectedPosId = box.id;
+          _syncPosActionBar();
+          if (typeof showToast === 'function') showToast(`${box.direction} R:R box placed — drag SL/TP handles or click Track Paper.`, 'info');
+        }
+        setDrawTool('pan'); _redraw(); return;
+      }
       if (!_drawPending) {
         _drawPending = { type: _drawTool, t1: pt.t, p1: pt.p };
         const hint = document.getElementById('cxDrawHint');
@@ -6811,6 +7129,28 @@ function attachDetailChartHover() {
         list.push({ type: _drawPending.type, t1: _drawPending.t1, p1: _drawPending.p1, t2: pt.t, p2: pt.p, color: _drawPending.type === 'fib' ? '#F59E0B' : '#38BDF8' });
         _saveSymbolDrawings(sym, list);
         _drawPending = null; setDrawTool('pan'); _redraw(); return;
+      }
+    }
+
+    // Interactive position R:R box handle dragging (pan mode)
+    if (_drawTool === 'pan' && lay && zone === 'plot' && window.CryptoProTools && mx >= lay.L && my >= lay.T && my <= lay.priceBot) {
+      const sym = selectedCoinSymbol || 'BTCUSDT';
+      const list = _loadSymbolDrawings(sym);
+      const xForT = (ts) => _xForChartTime(ts, lay.t, lay.L, lay.slotW, lay.n, signalTimeframe || '4h');
+      const hit = window.CryptoProTools.hitTestPosBox(list, mx, my, xForT, lay.priceY, 7);
+      if (hit) {
+        _selectedPosId = hit.id;
+        posDrag = { sym, index: hit.index, id: hit.id, handle: hit.handle, origBox: { ...list[hit.index] } };
+        _syncPosActionBar();
+        wrap.classList.add('is-dragging');
+        _setCursor(hit.handle === 'right' ? 'ew-resize' : (hit.handle === 'move' ? 'move' : 'ns-resize'));
+        _redraw();
+        return;
+      }
+      if (_selectedPosId) {
+        _selectedPosId = null;
+        _syncPosActionBar();
+        _redraw();
       }
     }
 
@@ -6845,6 +7185,13 @@ function attachDetailChartHover() {
   });
 
   const _endDrag = () => {
+    if (posDrag) {
+      posDrag = null;
+      wrap.classList.remove('is-dragging');
+      _setCursor(_drawTool === 'pan' ? 'grab' : 'crosshair');
+      _syncPosActionBar();
+      return;
+    }
     if (!yDragging && !xDragging && !dragging) return;
     yDragging = false;
     xDragging = false;
@@ -6880,6 +7227,23 @@ function attachDetailChartHover() {
     const last = _detailChartLayout;
     const cv = document.getElementById('coinDetailCanvas');
     if (!last || !cv || !detailChartLastKd) return;
+    if (posDrag && window.CryptoProTools) {
+      const rectP = wrap.getBoundingClientRect();
+      const mxP = (e.clientX - rectP.left) * (last.W / Math.max(rectP.width, 1));
+      const myP = (e.clientY - rectP.top) * (last.H / Math.max(rectP.height, 1));
+      const ixP = clamp(Math.floor((mxP - last.L) / last.slotW), 0, last.n - 1);
+      const stepMs = _barStepMs(last.t, signalTimeframe || '4h');
+      const barFrac = ((mxP - last.L) / Math.max(1, last.slotW)) - ixP;
+      const nextT = last.t[ixP] + (ixP === last.n - 1 && barFrac > 1 ? (barFrac - 1) * stepMs : 0);
+      const list = _loadSymbolDrawings(posDrag.sym);
+      if (list[posDrag.index]) {
+        list[posDrag.index] = window.CryptoProTools.dragPosHandle(list[posDrag.index], posDrag.handle, last.yToPrice(myP), nextT, posDrag.origBox);
+        _saveSymbolDrawings(posDrag.sym, list);
+        _syncPosActionBar();
+        drawDetailChart(cv, detailChartLastKd);
+      }
+      return;
+    }
     if (yDragging) {
       const dy = e.clientY - dragStartY;
       _chartYScale = clamp(dragStartYScale * Math.exp(dy / 140), 0.35, 3.5);
@@ -7538,6 +7902,9 @@ function initBinanceKlineStream(symbol, tf) {
 
         // Instant alert trigger check on live high/low/close ticks (SL-first)
         _checkActiveAlertsOnTick(sym, hPx, lPx, cPx);
+        if (_orderTicketCtrl && sym === selectedCoinSymbol && _activeWatchTab === 'order' && typeof _orderTicketCtrl.tickPrice === 'function') {
+          _orderTicketCtrl.tickPrice();
+        }
 
         // Throttled smooth canvas redraw (<1s without saturating CPU; paused during Bar Replay)
         if (!_replayActive && sym === selectedCoinSymbol && interval === signalTimeframe && kd && !_lastKlineDrawRaf) {
@@ -7616,6 +7983,18 @@ function initBinanceMiniTickerStream() {
         _checkActiveAlertsOnTick(sym, price, price, price);
         if (typeof _checkWatchAlertsOnTick === 'function') _checkWatchAlertsOnTick(sym, price);
         if (typeof _checkRefTouchOnTick === 'function') _checkRefTouchOnTick(sym, price);
+        if (_orderTicketCtrl && sym === selectedCoinSymbol && _activeWatchTab === 'order' && typeof _orderTicketCtrl.tickPrice === 'function') {
+          _orderTicketCtrl.tickPrice();
+        }
+        // Keep watchlist card signal badge synced with live signal state (no HOLD vs SHORT lag)
+        const _wlCardEl = document.getElementById(`coin-${sym}`);
+        const _wlBadgeEl = _wlCardEl && _wlCardEl.querySelector('.signal-badge');
+        if (_wlBadgeEl && typeof buildHeroSignal === 'function' && typeof normalizeCryptoAction === 'function') {
+          const _liveSig = normalizeCryptoAction(buildHeroSignal(sym, tickerCache[sym]).action);
+          const _nextCls = `signal-badge ${_liveSig.cls}`;
+          if (_wlBadgeEl.textContent !== _liveSig.label) _wlBadgeEl.textContent = _liveSig.label;
+          if (_wlBadgeEl.className !== _nextCls) _wlBadgeEl.className = _nextCls;
+        }
       } catch (_) {}
     };
     ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -7990,13 +8369,19 @@ function loadCoinInMtf(symbol, scroll = true) {
   void loadCryptoMtfSetups(false);
 }
 function setTvWatchTab(tab, skipSave) {
-  const map = { coins: 'tvWatchCoins', gainers: 'tvWatchGainers', losers: 'tvWatchLosers', book: 'tvWatchBook' };
+  const map = { coins: 'tvWatchCoins', gainers: 'tvWatchGainers', losers: 'tvWatchLosers', book: 'tvWatchBook', order: 'tvWatchOrder' };
   const target = map[tab] ? tab : 'coins';
   _activeWatchTab = target;
   document.querySelectorAll('.tv-watch-tab').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-watch') === target));
   Object.entries(map).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('is-active', k === target));
+  const wlCtrl = document.querySelector('.tv-watch-controls');
+  if (wlCtrl) wlCtrl.style.display = target === 'order' ? 'none' : '';
   if (target === 'book') initBinanceDepthStream(selectedCoinSymbol);
   else closeBinanceDepthStream();
+  if (target === 'order') {
+    _ensureOrderTicket();
+    if (!_liveUsdInrRate) _ensureLiveUsdInr();
+  }
   if (!skipSave) _saveTvLayout({ activeWatchTab: target });
 }
 
@@ -8572,6 +8957,30 @@ function addWatchAlertFromUi() {
   if (typeof showToast === 'function') showToast(`Watch added: ${sym} ${dir === 'ABOVE' ? '>=' : '<='} ${px}`, 'info');
 }
 
+function setPullbackWatch(sym, tf, dir, price) {
+  const s = String(sym || selectedCoinSymbol || 'BTCUSDT').trim().toUpperCase();
+  const d = String(dir || '').toUpperCase() === 'BELOW' ? 'BELOW' : 'ABOVE';
+  const px = Number(price);
+  if (!Number.isFinite(px) || px <= 0) {
+    if (typeof showToast === 'function') showToast('Invalid pullback watch price.', 'info');
+    return;
+  }
+  const dup = _watchAlerts.some((w) => !w.triggered && w.symbol === s && w.dir === d && Math.abs(w.price - px) <= Math.max(1e-8, px * 0.0005));
+  if (dup) {
+    if (typeof showToast === 'function') showToast(`Pullback watch already active: ${s} ${d === 'ABOVE' ? '>=' : '<='} ${px}`, 'info');
+    return;
+  }
+  _watchAlerts.unshift({ id: `w_${s}_${d}_${px}_${Date.now()}`, symbol: s, tf: String(tf || signalTimeframe || '1h').toLowerCase(), dir: d, price: px, triggered: false, createdAt: Date.now() });
+  _watchAlerts = _watchAlerts.slice(0, 20);
+  _saveAlertStorage();
+  renderAlertCenter();
+  if (typeof showToast === 'function') {
+    const bo = window.TradeAIBreakout;
+    const pTxt = bo && bo.fmtPrice ? bo.fmtPrice(px) : String(px);
+    showToast(`Pullback watch set: ${s} ${d === 'ABOVE' ? '>=' : '<='} ${pTxt}`, 'success');
+  }
+}
+
 function quickWatchNearestLevel() {
   if (!_nearestWatchCandidate) return;
   const { symbol, dir, price } = _nearestWatchCandidate;
@@ -8734,6 +9143,22 @@ function updateChartStatusPill(sym, tf, box) {
     return;
   }
   const dec = String(box.signalDecision || box.status || '').toUpperCase();
+  if (box.source === 'LOCKED_ALERT' && !['SL_HIT', 'EXPIRED', 'INVALID_TRADE_PLAN'].includes(dec)) {
+    const alertTf = String(box.sourceTf || '').toUpperCase();
+    const chartTf = String(tf || '').toUpperCase();
+    const tfMismatch = Boolean(alertTf && chartTf && alertTf !== chartTf);
+    const alertSt = String(box.alertStatus || (box.quality && box.quality.status) || 'ACTIVE').toUpperCase();
+    const isActive = alertSt === 'ACTIVE' || alertSt === 'TP1_HIT';
+    if (tfMismatch || isActive || alertTf === '15M') {
+      pill.classList.add('is-wait');
+      const stLbl = alertSt === 'TP1_HIT' ? 'TP1 HIT' : alertSt;
+      pill.textContent = alertTf ? `LOCKED ${alertTf} · ${stLbl}` : `LOCKED · ${stLbl}`;
+      pill.title = tfMismatch
+        ? `${sym} ${chartTf} chart is showing a locked ${alertTf} ${box.direction} alert (${stLbl}) — NOT a new ${chartTf} signal.`
+        : `Locked ${alertTf || 'alert'} ${box.direction} paper alert is ${stLbl} — do not re-enter.`;
+      return;
+    }
+  }
   if (box.valid === true && (dec === 'BUY_SETUP' || dec === 'SELL_SETUP')) {
     pill.classList.add(box.direction === 'LONG' ? 'is-ready-long' : 'is-ready-short');
     pill.textContent = box.direction === 'LONG' ? '▲ LONG READY' : '▼ SHORT READY';
@@ -9326,14 +9751,16 @@ function _ensureLiveUsdInr() {
 let _slTpPrefs = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(_SLTP_PREFS_KEY) || '{}');
+    const rawLev = Number(raw.leverage);
     return {
       mode: ['HYBRID', 'ATR_ONLY'].includes(raw.mode) ? raw.mode : 'HYBRID',
       trailMode: ['ATR', 'EMA20', 'STRUCTURE'].includes(raw.trailMode) ? raw.trailMode : 'ATR',
       riskPct: Number.isFinite(Number(raw.riskPct)) ? Math.max(0.5, Math.min(1.0, Number(raw.riskPct))) : 0.5,
       capitalInr: Number.isFinite(Number(raw.capitalInr)) && Number(raw.capitalInr) > 0 ? Number(raw.capitalInr) : 100000,
+      leverage: Number.isFinite(rawLev) ? Math.max(1, Math.min(20, Math.round(rawLev))) : 1,
     };
   } catch (_) {
-    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000 };
+    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000, leverage: 1 };
   }
 })();
 function updateSlTpPref(key, val) {
@@ -9341,6 +9768,7 @@ function updateSlTpPref(key, val) {
   if (key === 'trailMode' && ['ATR', 'EMA20', 'STRUCTURE'].includes(val)) _slTpPrefs.trailMode = val;
   if (key === 'riskPct') _slTpPrefs.riskPct = Math.max(0.5, Math.min(1.0, Number(val) || 0.5));
   if (key === 'capitalInr') _slTpPrefs.capitalInr = Math.max(1000, Number(val) || 100000);
+  if (key === 'leverage') _slTpPrefs.leverage = Math.max(1, Math.min(20, Math.round(Number(val) || 1)));
   try { localStorage.setItem(_SLTP_PREFS_KEY, JSON.stringify(_slTpPrefs)); } catch (_) {}
   _lastCardSig = '';
   const cv = document.getElementById('coinDetailCanvas');
@@ -9369,40 +9797,139 @@ function _fmtAuditTs(ts) {
   return Number.isFinite(d.getTime()) ? d.toLocaleString('en-IN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : String(ts);
 }
 
+const _htfBiasCache = new Map();
+const _HTF_BIAS_TTL_MS = 60000;
+const _htfBiasInflight = new Map();
+
+function _renderHtfBiasBadge(hostEl, bias, ticketDir) {
+  if (!hostEl) return;
+  const b = String(bias || '').toUpperCase();
+  if (!b || b === 'UNKNOWN') {
+    hostEl.style.display = 'none';
+    hostEl.textContent = '';
+    return;
+  }
+  const opp = Boolean((b === 'BULLISH' && ticketDir === 'SHORT') || (b === 'BEARISH' && ticketDir === 'LONG'));
+  const cls = opp ? 'warn' : (b === 'BULLISH' ? 'bull' : (b === 'BEARISH' ? 'bear' : 'warn'));
+  hostEl.className = `mtf-pill ${cls}`;
+  hostEl.style.display = 'inline-flex';
+  hostEl.style.fontSize = '.56rem';
+  hostEl.textContent = `HTF 4H: ${b}${opp ? ' ⚠' : ''}`;
+  hostEl.title = opp
+    ? `4H HTF bias (${b}) opposes Ticket direction (${ticketDir})`
+    : `Cached 4H higher-timeframe bias (${b})`;
+}
+
+let _htfBiasDebounceTimer = null;
+function _syncSignalTicketHtfBias(sym, tf, ticketDir) {
+  const hostEl = document.getElementById('cxTicketHtfBadge');
+  if (!hostEl || !sym) return;
+  const key = `${String(sym).toUpperCase()}:${String(tf || '1h').toLowerCase()}`;
+  const cached = _htfBiasCache.get(key);
+  const now = Date.now();
+  if (cached && now - cached.ts < _HTF_BIAS_TTL_MS) {
+    _renderHtfBiasBadge(hostEl, cached.bias, ticketDir);
+    return;
+  }
+  if (_htfBiasDebounceTimer) clearTimeout(_htfBiasDebounceTimer);
+  _htfBiasDebounceTimer = setTimeout(() => {
+    if (_htfBiasInflight.has(key)) return;
+    const req = fetch(`${API}/api/intelligence/ta-analysis?market=CRYPTO&symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf || '1h')}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((d) => {
+        const bias = d && d.ta && d.ta.htf_bias ? String(d.ta.htf_bias).toUpperCase() : 'UNKNOWN';
+        _htfBiasCache.set(key, { bias, ts: Date.now() });
+        const curEl = document.getElementById('cxTicketHtfBadge');
+        if (curEl && curEl.getAttribute('data-htf-key') === key) {
+          _renderHtfBiasBadge(curEl, bias, curEl.getAttribute('data-htf-dir') || ticketDir);
+        }
+      })
+      .catch(() => { /* fail-soft: never block Signal Ticket if offline */ })
+      .finally(() => { _htfBiasInflight.delete(key); });
+    _htfBiasInflight.set(key, req);
+  }, 180);
+}
+
 function renderTvSignalCard(sym, tf, box, tl) {
   const el = document.getElementById('tvSignalCard');
   if (!el) return;
   const q = typeof _lastSignalQuality !== 'undefined' ? _lastSignalQuality : null;
+  const bo = window.TradeAIBreakout;
+  const livePxCard = _getLivePriceForSym(sym);
+  const kdNormCard = (detailChartLastKd && Array.isArray(detailChartLastKd.closes))
+    ? { h: detailChartLastKd.highs, l: detailChartLastKd.lows, t: detailChartLastKd.times }
+    : null;
+  const missedInfo = (bo && box && typeof bo.evalMissedEntry === 'function')
+    ? bo.evalMissedEntry(box, livePxCard, kdNormCard)
+    : null;
+  const missedKey = missedInfo ? `${missedInfo.status}:${missedInfo.movePctOfTp1}:${missedInfo.remRrTp1}` : 'OK';
   const boxDec = box ? String(box.signalDecision || box.status || (box.direction === 'LONG' ? 'BUY_SETUP' : 'SELL_SETUP')).toUpperCase() : 'NO_TRADE';
+  const wlTicker = (typeof tickerCache === 'object' && tickerCache) ? tickerCache[sym] : null;
+  const wlSig = (wlTicker && typeof buildHeroSignal === 'function' && typeof normalizeCryptoAction === 'function')
+    ? normalizeCryptoAction(buildHeroSignal(sym, wlTicker).action)
+    : null;
+  // Sync watchlist DOM badge with the same live signal evaluation as .cx-conflict-warn
+  if (wlSig) {
+    const _wlCardEl = document.getElementById(`coin-${sym}`);
+    const _wlBadgeEl = _wlCardEl && _wlCardEl.querySelector('.signal-badge');
+    if (_wlBadgeEl) {
+      const _nextCls = `signal-badge ${wlSig.cls}`;
+      if (_wlBadgeEl.textContent !== wlSig.label) _wlBadgeEl.textContent = wlSig.label;
+      if (_wlBadgeEl.className !== _nextCls) _wlBadgeEl.className = _nextCls;
+    }
+  }
+  const wlDir = (wlSig && (wlSig.label === 'LONG' || wlSig.label === 'SHORT')) ? wlSig.label : '';
   const tlDir = tl ? `${tl.direction || ''}:${Boolean(tl.broken)}` : '';
-  const sig = `${sym}|${tf}|${_slTpPrefs.mode}|${_slTpPrefs.trailMode}|${_slTpPrefs.riskPct}|${_slTpPrefs.capitalInr}|${box ? `${box.source}:${box.signalId || ''}:${box.direction}:${boxDec}:${box.entry}:${box.sl}:${box.tp1}:${box.tp3 || ''}:${box.blockReason || ''}` : 'NONE'}|${tlDir}|${q ? q.status : ''}|${_liveUsdInrRate || 0}`;
+  const sig = `${sym}|${tf}|${_slTpPrefs.mode}|${_slTpPrefs.trailMode}|${_slTpPrefs.riskPct}|${_slTpPrefs.capitalInr}|${_slTpPrefs.leverage}|${box ? `${box.source}:${box.sourceTf || ''}:${box.alertStatus || ''}:${box.rrAtFill != null ? box.rrAtFill : ''}:${box.signalId || ''}:${box.direction}:${boxDec}:${box.entry}:${box.sl}:${box.tp1}:${box.tp3 || ''}:${box.blockReason || ''}` : 'NONE'}|${tlDir}|${wlDir}|${q ? q.status : ''}|${_liveUsdInrRate || 0}|${missedKey}`;
   if (sig === _lastCardSig) return;
   _lastCardSig = sig;
-  const bo = window.TradeAIBreakout;
   if (!bo || !box) {
     _lastCardText = '';
     const isBlocked = tl && tl.broken && q && q.status === 'FILTER_BLOCKED';
     const tlNote = isBlocked
       ? `Filtered out (${tl.direction} break blocked): ${(q.blockers || []).join(' · ')}`
       : (tl ? `Watching ${tl.kind === 'DESCENDING_RESISTANCE' ? 'descending resistance' : 'ascending support'} trendline (not broken yet).` : 'No confirmed breakout or active OB setup on this timeframe.');
-    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.25rem;"><strong>${escapeHtml(sym)} · ${escapeHtml(tf.toUpperCase())}</strong><span class="mtf-pill no">NO_TRADE</span></div>${isBlocked ? _renderQualityChips(q) : ''}<div style="color:var(--text-2,#94a3b8);font-size:.69rem;line-height:1.4;">${escapeHtml(tlNote)}</div>`;
+    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:.35rem;flex-wrap:wrap;margin-bottom:.2rem;"><strong>${escapeHtml(sym)} · ${escapeHtml(tf.toUpperCase())}</strong><div style="display:inline-flex;align-items:center;gap:.25rem;"><span id="cxTicketHtfBadge" data-htf-key="${escapeHtml(String(sym).toUpperCase() + ':' + String(tf || '1h').toLowerCase())}" data-htf-dir="" class="mtf-pill warn" style="display:none;font-size:.56rem;"></span><span class="mtf-pill no">NO_TRADE</span></div></div><div class="cx-venue-basis" style="font-size:.56rem;color:var(--text-3);margin-bottom:.22rem;line-height:1.25;">Binance Spot data · Perpetual/Delta Futures wicks &amp; spreads differ</div>${isBlocked ? _renderQualityChips(q) : ''}<div style="color:var(--text-2,#94a3b8);font-size:.69rem;line-height:1.4;">${escapeHtml(tlNote)}</div>`;
+    _syncSignalTicketHtfBias(sym, tf, '');
     return;
   }
   const isLong = box.direction === 'LONG';
   const boxTf = String(box.sourceTf || tf || '').toUpperCase();
+  const chartTfU = String(tf || '').toUpperCase();
+  const isLocked = box.source === 'LOCKED_ALERT';
+  const lockedTfMismatch = Boolean(isLocked && boxTf && chartTfU && boxTf !== chartTfU);
+  const lockedStatus = isLocked ? String(box.alertStatus || (box.quality && box.quality.status) || 'ACTIVE').toUpperCase() : '';
+  const lockedAlreadyActive = Boolean(isLocked && (lockedStatus === 'ACTIVE' || lockedStatus === 'TP1_HIT'));
   const tlOpposesBox = Boolean(tl && tl.broken && box.direction && String(tl.direction || '').toUpperCase() !== String(box.direction).toUpperCase());
-  const srcLabel = box.source === 'LOCKED_ALERT'
+  const srcLabel = isLocked
     ? `LOCKED · ${boxTf}`
-    : (box.source === 'OB_SETUP' ? `OB ${boxTf} SMC` : `TL BREAK (${boxTf})`);
-  const badge = _decisionBadgeMeta(boxDec);
+    : (box.source === 'OB_SETUP' ? `OB ${boxTf} SMC` : (box.source === 'REF_PLAN' ? `REF PLAN (${boxTf})` : `TL BREAK (${boxTf})`));
+  const baseBadge = _decisionBadgeMeta(boxDec);
+  const badge = (isLocked && !['NO_TRADE', 'SL_HIT', 'EXPIRED', 'INVALID_TRADE_PLAN'].includes(boxDec) && (lockedTfMismatch || lockedAlreadyActive || boxTf === '15M'))
+    ? {
+        text: lockedTfMismatch
+          ? `LOCKED ${boxTf} · ${lockedStatus === 'TP1_HIT' ? 'TP1 HIT' : lockedStatus}`
+          : (lockedAlreadyActive ? `ALREADY ${lockedStatus === 'TP1_HIT' ? 'TP1 HIT' : 'ACTIVE'}` : `LOCKED ${boxTf} · ${lockedStatus}`),
+        cls: 'warn',
+      }
+    : baseBadge;
+  const lockedHonestyParts = [];
+  if (lockedTfMismatch) lockedHonestyParts.push(`Showing locked ${boxTf} alert (NOT a ${chartTfU} signal)`);
+  if (lockedAlreadyActive) lockedHonestyParts.push(`ALREADY ${lockedStatus === 'TP1_HIT' ? 'TP1 HIT' : 'ACTIVE'} — entered @ ${bo.fmtPrice(box.entryFillPrice || box.entry)} (do not re-enter)`);
+  if (isLocked && boxTf === '15M') lockedHonestyParts.push('15m high-noise / auto signals OFF');
+  const lockedHonestyMsg = lockedHonestyParts.join(' · ');
+  const wlConflict = Boolean(wlDir && box.direction && wlDir !== String(box.direction).toUpperCase());
   const isInactive = ['NO_TRADE', 'SL_HIT', 'EXPIRED', 'INVALID_TRADE_PLAN'].includes(boxDec);
   const boxQ = box.quality || q;
   const estFn = typeof bo.estimateTimeToLevel === 'function' ? bo.estimateTimeToLevel : null;
   const eta1 = !isInactive && estFn ? estFn(box.entry, box.tp1, box.atr, box.sourceTf || tf) : null;
   const eta2 = !isInactive && estFn && box.tp2 ? estFn(box.entry, box.tp2, box.atr, box.sourceTf || tf) : null;
   const sz = typeof bo.computePositionSizeAndTax === 'function' && Number.isFinite(Number(box.entry)) && Number.isFinite(Number(box.sl))
-    ? bo.computePositionSizeAndTax({ market: 'CRYPTO', capitalInr: _slTpPrefs.capitalInr, riskPct: _slTpPrefs.riskPct, entry: box.entry, sl: box.sl, tp1: box.tp1, fxToInr: _liveUsdInrRate })
+    ? bo.computePositionSizeAndTax({ market: 'CRYPTO', capitalInr: _slTpPrefs.capitalInr, riskPct: _slTpPrefs.riskPct, entry: box.entry, sl: box.sl, tp1: box.tp1, fxToInr: _liveUsdInrRate, leverage: _slTpPrefs.leverage, direction: box.direction })
     : null;
+  const levVal = Number(_slTpPrefs.leverage || 1);
+  const liqBlocked = Boolean(sz && levVal > 1 && sz.liqStatus === 'LIQ_BEFORE_SL');
+  const trackBlocked = isInactive || liqBlocked;
   if (!_liveUsdInrRate) _ensureLiveUsdInr();
   const riskUnit = Math.abs(Number(box.entry) - Number(box.sl));
   const slPct = box.slPct != null ? box.slPct : (Number(box.entry) > 0 && riskUnit > 0 ? Number(((riskUnit / Number(box.entry)) * 100).toFixed(2)) : null);
@@ -9418,7 +9945,9 @@ function renderTvSignalCard(sym, tf, box, tl) {
     : (box.netRr1 != null ? `1:${box.netRr1} net` : (box.rr1 != null ? `1:${box.rr1} gross` : '—'));
   const fillRrVal = (!is15mOff && box.rrAtFill != null) ? Number(box.rrAtFill) : null;
   const fillRrTxt = is15mOff ? '—' : (fillRrVal != null ? `1:${fillRrVal.toFixed(2)}` : (box.netRr1 != null ? `1:${box.netRr1}` : (box.rr1 != null ? `1:${box.rr1} gross` : '—')));
-  const alignTxt = tlOpposesBox ? `Opposing TL (${tl.direction}) ignored` : (tl && tl.broken ? `TL ${tl.direction} aligned` : srcLabel);
+  const alignTxt = lockedTfMismatch
+    ? `LOCKED ${boxTf} (chart ${chartTfU})`
+    : (tlOpposesBox ? `Opposing TL (${tl.direction}) ignored` : (tl && tl.broken ? `TL ${tl.direction} aligned` : srcLabel));
   const entryConfirmTxt = box.source === 'LOCKED_ALERT' ? 'Locked alert' : (box.source === 'OB_SETUP' ? 'Server OB/MTF' : (boxDec === 'WAIT_FOR_PULLBACK' ? `Extended (${box.entryExtensionAtr || '>1'} ATR)` : (boxDec === 'WAIT_FOR_RETEST' ? 'Awaiting retest' : 'Candle close')));
   const qualScoreTxt = (boxQ && boxQ.score != null) ? `${boxQ.score}/100 (not validated)` : 'not validated';
   const newsTxt = (box.newsContext && box.newsContext.sentiment) ? box.newsContext.sentiment : ((boxQ && boxQ.newsSentiment) ? boxQ.newsSentiment : 'not loaded');
@@ -9426,7 +9955,37 @@ function renderTvSignalCard(sym, tf, box, tl) {
   const feeDragTxt = box.feeDragR != null ? `${Number(box.feeDragR).toFixed(2)}R` : '—';
   const sigShort = box.signalId ? String(box.signalId) : '—';
   const provBadge = box.source === 'LOCKED_ALERT' ? 'LOCKED' : (box.source === 'OB_SETUP' ? 'SERVER OB' : 'PREVIEW');
-  const blockList = [...(box.blockReason ? [box.blockReason] : []), ...((boxQ && boxQ.blockers) || [])].filter((v, i, a) => v && a.indexOf(v) === i);
+  const ema50DistAtr = (() => {
+    const closes = (detailChartLastKd && Array.isArray(detailChartLastKd.closes)) ? detailChartLastKd.closes : [];
+    const atrNum = Number(box.atr || 0);
+    if (closes.length < 50 || !Number.isFinite(atrNum) || atrNum <= 0) return null;
+    let ema = 0;
+    for (let i = 0; i < 50; i++) ema += Number(closes[i]);
+    ema /= 50;
+    const k = 2 / 51;
+    for (let i = 50; i < closes.length; i++) ema = Number(closes[i]) * k + ema * (1 - k);
+    const livePx = Number(closes[closes.length - 1]);
+    return Number.isFinite(livePx) ? Number(((livePx - ema) / atrNum).toFixed(2)) : null;
+  })();
+  const isFomoExtended = ema50DistAtr != null && ((box.direction === 'LONG' && ema50DistAtr > 2.5) || (box.direction === 'SHORT' && ema50DistAtr < -2.5));
+  const blockList = (() => {
+    const rawBlocks = [...(box.blockReason ? [box.blockReason] : []), ...((boxQ && boxQ.blockers) || [])]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    const out = [];
+    const codeIdx = new Map();
+    for (const msg of rawBlocks) {
+      const code = msg.split(/[:(\s]/)[0].toUpperCase();
+      if (code && codeIdx.has(code)) {
+        const idx = codeIdx.get(code);
+        if (msg.length > out[idx].length) out[idx] = msg;
+        continue;
+      }
+      if (code) codeIdx.set(code, out.length);
+      out.push(msg);
+    }
+    return out;
+  })();
   const warnList = ((boxQ && boxQ.warnings) || []).filter(Boolean);
   const tp2Row = box.tp2 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP2</span><strong class="mtf-num">${bo.fmtPrice(box.tp2)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr2 || '—'}${eta2 ? ' · ' + escapeHtml(eta2.shortLabel) : ''}</small></strong></div>` : '';
   const tp3Row = box.tp3 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);opacity:.88;">TP3</span><strong class="mtf-num">${bo.fmtPrice(box.tp3)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr3 || '—'} runner</small></strong></div>` : '';
@@ -9447,16 +10006,43 @@ function renderTvSignalCard(sym, tf, box, tl) {
         : (((boxQ && boxQ.regime) || '') === 'CHOPPY' ? 'CHOP_REGIME' : 'OK')));
   const diagCol = diagTxt === 'OK' ? 'var(--bull-text,#4ade80)' : 'var(--warn-text,#fbbf24)';
   const taxNoteRow = sz && sz.bePostTaxPct != null
-    ? `<div style="font-size:.6rem;color:var(--text-2,#94a3b8);margin-top:2px;">BE win%: ${sz.bePreTaxPct}% pre / <strong>${sz.bePostTaxPct}%</strong> post-VDA 31.2% tax</div>`
+    ? `<div style="font-size:.6rem;color:var(--text-2,#94a3b8);margin-top:2px;">BE win%: ${sz.bePreTaxPct}% pre / <strong>${sz.bePostTaxPct}%</strong> post-VDA 31.2% tax${levVal > 1 ? ' (futures tax varies)' : ''}</div>`
     : '';
+  const levWarnBadge = !sz ? '' : (
+    liqBlocked
+      ? `<span class="mtf-pill no" style="font-size:.55rem;">⚠ LIQ BEFORE SL · max ${sz.maxSafeLeverage}×</span>`
+      : (levVal > 10
+        ? `<span class="mtf-pill no" style="font-size:.55rem;">⚠ Extreme ${levVal}× ISO</span>`
+        : (levVal > 5
+          ? `<span class="mtf-pill warn" style="font-size:.55rem;">⚠ High ${levVal}× ISO</span>`
+          : (sz.liqStatus === 'LIQ_BUFFER_TIGHT' ? `<span class="mtf-pill warn" style="font-size:.55rem;">⚠ Tight liq buffer</span>` : '')))
+  );
+  const levSummaryRow = sz ? (
+    `<div style="margin-top:3px;padding-top:3px;border-top:1px dashed var(--border-subtle);display:grid;grid-template-columns:1fr 1fr;gap:1px 8px;font-size:.6rem;color:var(--text-2);" class="mtf-num">` +
+      `<div>Mode: <strong style="color:var(--text-1);">${levVal > 1 ? `${levVal}× ISO` : '1× Spot'}</strong> · Max Safe: <strong style="color:var(--text-1);">${sz.maxSafeLeverage}×</strong></div>` +
+      `<div>Fee/Mgn: <strong style="color:${sz.feePctOnMargin > 3 ? 'var(--warn-text,#fbbf24)' : 'var(--text-1)'};">${sz.feePctOnMargin}%</strong></div>` +
+      `<div>Margin: <strong style="color:var(--text-1);">${sz.marginInr != null ? '₹' + sz.marginInr.toLocaleString('en-IN') : 'FX pend'}</strong></div>` +
+      `<div>Notional: <strong style="color:var(--text-1);">${sz.notionalInr != null ? '₹' + sz.notionalInr.toLocaleString('en-IN') : 'FX pend'}</strong></div>` +
+      `<div style="grid-column:1/-1;">Liq (approx): <strong style="color:${liqBlocked ? 'var(--bear-text,#f87171)' : 'var(--text-1)'};">${levVal > 1 && sz.estLiqPrice != null ? bo.fmtPrice(sz.estLiqPrice) : 'None (Spot)'}</strong> ${levWarnBadge}</div>` +
+      `<div style="grid-column:1/-1;font-family:var(--font-sans);font-size:.57rem;color:var(--text-3);">Paper calc only · approx isolated MMR 0.5% · 8h funding varies · India VDA tax/TDS rules apply</div>` +
+    `</div>`
+  ) : '';
   _lastCardText = `${badge.text} · ${box.direction} · ${sym} (PAPER · ${boxTf} · ${provBadge} · ${sigShort})\n\nEntry: ${bo.fmtPrice(box.entry)}\nTP1: ${bo.fmtPrice(box.tp1)} (${rr1Txt}${eta1 ? ' · ' + eta1.label : ''}) [50%→BE]\n${box.tp2 != null ? `TP2: ${bo.fmtPrice(box.tp2)} (1:${box.rr2 || '—'})\n` : ''}${box.tp3 != null ? `TP3: ${bo.fmtPrice(box.tp3)} (1:${box.rr3 || '—'} runner)\n` : ''}SL: ${bo.fmtPrice(box.sl)} (${slPct != null ? slPct + '%' : '—'} / ${slAtr != null ? slAtr + ' ATR' : '—'})\nReason: ${box.slBasis || box.structuralRef || '—'}\nOutcome Model: ${omBadgeTxt} | P(TP1): ${omTp1Txt} | ExpR: ${omExpRTxt}\nDiagnosis: ${diagTxt} | Regime: ${(boxQ && boxQ.regime) || 'UNKNOWN'} | Align: ${alignTxt}\n${blockList.length ? 'Blocked: ' + blockList.join(' | ') + '\n' : ''}TradeAI PRO · Paper evaluation only`;
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:.35rem;margin-bottom:.28rem;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:.35rem;flex-wrap:wrap;margin-bottom:.18rem;">
       <strong style="font-size:.8rem;letter-spacing:.01em;">${escapeHtml(sym)} · ${escapeHtml(box.direction)}</strong>
-      <span class="mtf-pill ${badge.cls}" title="Signal decision · ${escapeHtml(provBadge)}">${escapeHtml(badge.text)}</span>
+      <div style="display:inline-flex;align-items:center;gap:.25rem;">
+        <span id="cxTicketHtfBadge" data-htf-key="${escapeHtml(String(sym).toUpperCase() + ':' + String(tf || '1h').toLowerCase())}" data-htf-dir="${escapeHtml(box.direction)}" class="mtf-pill warn" style="display:none;font-size:.56rem;"></span>
+        <span class="mtf-pill ${badge.cls}" title="Signal decision · ${escapeHtml(provBadge)}">${escapeHtml(badge.text)}</span>
+      </div>
     </div>
+    <div class="cx-venue-basis" style="font-size:.56rem;color:var(--text-3);margin-bottom:.26rem;line-height:1.25;">Binance Spot data · Perpetual/Delta Futures wicks &amp; spreads differ</div>
+    ${lockedHonestyMsg ? `<div class="cx-locked-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;">⚠ ${escapeHtml(lockedHonestyMsg)}</div>` : ''}
+    ${wlConflict ? `<div class="cx-conflict-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;">⚠ CONFLICT: Watchlist says <strong>${escapeHtml(wlDir)}</strong> while Ticket shows <strong>${escapeHtml(box.direction)}</strong> (different model/TF)</div>` : ''}
     ${tlOpposesBox ? `<div style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">OPPOSING TL (${escapeHtml(tl.direction)}) IGNORED · Owner: ${escapeHtml(srcLabel)}</div>` : ''}
     ${isInactive && blockList.length ? `<div style="font-size:.61rem;color:var(--bear-text,#f87171);background:var(--bear-soft,rgba(239,68,68,0.12));border:1px solid rgba(239,68,68,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${escapeHtml(blockList.join(' · '))}</div>` : ''}
+    ${isFomoExtended ? `<div class="cx-fomo-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">⚠ FOMO / CHASE RISK: ${ema50DistAtr >= 0 ? '+' : ''}${ema50DistAtr.toFixed(2)} ATR from EMA50 — wait for cleaner R:R (info only)</div>` : ''}
+    ${missedInfo && missedInfo.missed ? `<div class="cx-missed-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:4px 6px;margin-bottom:.28rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;"><span>⏳ <strong>${missedInfo.status === 'TP1_REACHED' ? 'TP1 ALREADY HIT' : (missedInfo.status === 'TP1_TESTED' ? 'TP1 ALREADY TESTED' : 'MISSED ENTRY')}</strong> (${missedInfo.movePctOfTp1}% to TP1) — do not chase · Rem R:R TP1: <strong>1:${missedInfo.remRrTp1.toFixed(2)}</strong>${missedInfo.remRrTp2 != null ? ` / TP2: <strong>1:${missedInfo.remRrTp2.toFixed(2)}</strong>` : ''}</span><button type="button" class="cx-ca-fix-btn" onclick="setPullbackWatch('${escapeHtml(sym)}','${escapeHtml(box.sourceTf || tf)}','${missedInfo.watchDir}',${Number(missedInfo.watchPrice)})">Watch @ ${escapeHtml(bo.fmtPrice(missedInfo.watchPrice))}</button></div>` : ''}
     <div style="display:grid;gap:4px;font-size:.64rem;margin-bottom:.28rem;">
       <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
         <div style="font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">Trade Quality · ${escapeHtml(provBadge)}</div>
@@ -9506,6 +10092,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
             <span>Trail: <strong style="color:var(--text-1);">${escapeHtml(box.trailMode || _slTpPrefs.trailMode)}</strong></span>
           </div>
         </div>
+        ${levSummaryRow}
         ${taxNoteRow}
       </div>
     </div>
@@ -9521,7 +10108,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
       </div>
     </details>
     <details style="margin:.18rem 0 .28rem;font-size:.62rem;color:var(--text-2,#94a3b8);">
-      <summary style="cursor:pointer;font-weight:600;">SL/TP Plan &amp; Size (${escapeHtml(_slTpPrefs.mode)} · ${_slTpPrefs.riskPct}%)</summary>
+      <summary style="cursor:pointer;font-weight:600;">SL/TP Plan &amp; Size (${escapeHtml(_slTpPrefs.mode)} · ${_slTpPrefs.riskPct}% · ${levVal}×${levVal > 1 ? ' ISO' : ''})</summary>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:4px;">
         <select class="tv-wl-select" aria-label="SL/TP mode" onchange="updateSlTpPref('mode', this.value)">
           <option value="HYBRID"${_slTpPrefs.mode === 'HYBRID' ? ' selected' : ''}>Hybrid</option>
@@ -9534,6 +10121,15 @@ function renderTvSignalCard(sym, tf, box, tl) {
         </select>
         <input type="number" min="1000" step="1000" value="${_slTpPrefs.capitalInr}" aria-label="Paper capital INR" style="padding:2px 4px;font-size:.64rem;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:3px;" onchange="updateSlTpPref('capitalInr', this.value)" />
         <input type="number" min="0.5" max="1.0" step="0.25" value="${Math.min(1.0, _slTpPrefs.riskPct)}" aria-label="Risk percent (0.5-1.0%)" style="padding:2px 4px;font-size:.64rem;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:3px;" onchange="updateSlTpPref('riskPct', this.value)" />
+        <select class="tv-wl-select" style="grid-column:1/-1;" aria-label="Isolated leverage" onchange="updateSlTpPref('leverage', this.value)">
+          <option value="1"${levVal === 1 ? ' selected' : ''}>Leverage: 1× Spot (No Liq)</option>
+          <option value="2"${levVal === 2 ? ' selected' : ''}>Leverage: 2× Isolated</option>
+          <option value="3"${levVal === 3 ? ' selected' : ''}>Leverage: 3× Isolated</option>
+          <option value="5"${levVal === 5 ? ' selected' : ''}>Leverage: 5× Isolated</option>
+          <option value="10"${levVal === 10 ? ' selected' : ''}>Leverage: 10× Isolated (warn)</option>
+          <option value="15"${levVal === 15 ? ' selected' : ''}>Leverage: 15× Isolated (extreme)</option>
+          <option value="20"${levVal === 20 ? ' selected' : ''}>Leverage: 20× Isolated (extreme)</option>
+        </select>
       </div>
       <div style="display:flex;gap:4px;margin-top:4px;">
         <button type="button" class="mtf-btn" style="flex:1;font-size:.62rem;" onclick="validateSignalWithServer()">Validate (Server)</button>
@@ -9543,9 +10139,10 @@ function renderTvSignalCard(sym, tf, box, tl) {
     <div class="tv-sig-actions">
       <button type="button" class="mtf-btn" onclick="copyTvSignalCard()">Copy card</button>
       <button type="button" class="mtf-btn" onclick="downloadChartSnapshot()">Snapshot</button>
-      <button type="button" class="mtf-btn${isInactive ? '' : ' active'}" ${isInactive ? 'disabled title="Blocked/invalid/stopped setups cannot be tracked"' : ''} onclick="trackCurrentSignalCard()">Track setup</button>
+      <button type="button" class="mtf-btn${trackBlocked ? '' : ' active'}" ${trackBlocked ? `disabled title="${liqBlocked ? 'LIQ_BEFORE_SL: reduce leverage before tracking' : 'Blocked/invalid/stopped setups cannot be tracked'}"` : ''} onclick="trackCurrentSignalCard()">Track setup</button>
       <button type="button" class="mtf-btn" onclick="sendLatestAlertTelegram()">Telegram</button>
     </div>`;
+  _syncSignalTicketHtfBias(sym, tf, box.direction);
 }
 
 async function validateSignalWithServer() {
@@ -9664,7 +10261,10 @@ async function trackCurrentSignalCard() {
           sl_basis: _lastTradeBox.slBasis || '',
           strategy_variant: _lastTradeBox.source === 'OB_SETUP' ? 'OB_SETUP' : 'NO_CHOPPY_TL',
           regime_at_entry: (_lastTradeBox.quality && _lastTradeBox.quality.regime) || 'UNKNOWN',
+          quality_score: (_lastTradeBox.quality && Number.isFinite(Number(_lastTradeBox.quality.score)) && Number(_lastTradeBox.quality.score) > 0) ? Number(_lastTradeBox.quality.score) : null,
           trigger_immediately: inEntryBand,
+          leverage: Number(_slTpPrefs.leverage || 1),
+          margin_mode: Number(_slTpPrefs.leverage || 1) > 1 ? 'ISOLATED' : 'SPOT',
         };
       })()),
     });
@@ -9789,6 +10389,9 @@ function _validateCustomFormInputs() {
   const tp2 = parsePos('caTp2');
   const scalePct = Number(document.getElementById('caScale')?.value ?? 0) || 0;
   const slMode = (document.getElementById('caSlMode')?.value || 'ATR').toUpperCase();
+  const levRaw = Number(document.getElementById('caLev')?.value ?? 1);
+  const lev = Number.isFinite(levRaw) ? Math.max(1, Math.min(20, levRaw)) : 1;
+  const marginMode = lev > 1 ? 'ISOLATED' : 'SPOT';
   const errors = [];
   const badIds = new Set();
   const knownSym = _isKnownCryptoSymbol(sym);
@@ -9802,18 +10405,35 @@ function _validateCustomFormInputs() {
   if (tp1 === null || !Number.isFinite(tp1) || tp1 <= 0) { errors.push('TP1 must be > 0.'); badIds.add('caTp1'); }
   if (tp2 !== null && (!Number.isFinite(tp2) || tp2 <= 0)) { errors.push('TP2 must be > 0 or blank.'); badIds.add('caTp2'); }
 
-  let rr1 = null, rr2 = null, riskPct = null, estCostR = null;
+  let rr1 = null, rr2 = null, riskPct = null, estCostR = null, sz = null;
+  let suggestedDir = null, suggestedRr1 = null, suggestedRisk = null;
   if (!errors.length) {
     const risk = Math.abs(entry - sl);
     if (risk <= 0) {
       errors.push('Stop Loss cannot equal Entry.');
       badIds.add('caSl');
     } else if (dir === 'LONG' && !(sl < entry && entry < tp1)) {
-      errors.push(`LONG needs SL (${sl}) < Entry (${entry}) < TP1 (${tp1}).`);
-      badIds.add('caSl'); badIds.add('caTp1');
+      if (tp1 < entry && entry < sl) {
+        suggestedDir = 'SHORT';
+        suggestedRisk = risk;
+        suggestedRr1 = Math.abs(tp1 - entry) / risk;
+        errors.push(`Side is LONG, but levels match SHORT (TP1 ${tp1} < Entry ${entry} < SL ${sl}, 1:${suggestedRr1.toFixed(2)}).`);
+        badIds.add('caDir');
+      } else {
+        errors.push(`LONG needs SL (${sl}) < Entry (${entry}) < TP1 (${tp1}).`);
+        badIds.add('caSl'); badIds.add('caTp1');
+      }
     } else if (dir === 'SHORT' && !(tp1 < entry && entry < sl)) {
-      errors.push(`SHORT needs TP1 (${tp1}) < Entry (${entry}) < SL (${sl}).`);
-      badIds.add('caSl'); badIds.add('caTp1');
+      if (sl < entry && entry < tp1) {
+        suggestedDir = 'LONG';
+        suggestedRisk = risk;
+        suggestedRr1 = Math.abs(tp1 - entry) / risk;
+        errors.push(`Side is SHORT, but levels match LONG (SL ${sl} < Entry ${entry} < TP1 ${tp1}, 1:${suggestedRr1.toFixed(2)}).`);
+        badIds.add('caDir');
+      } else {
+        errors.push(`SHORT needs TP1 (${tp1}) < Entry (${entry}) < SL (${sl}).`);
+        badIds.add('caSl'); badIds.add('caTp1');
+      }
     } else if (tp2 !== null && ((dir === 'LONG' && tp2 <= tp1) || (dir === 'SHORT' && tp2 >= tp1))) {
       errors.push(dir === 'LONG' ? 'LONG needs TP2 > TP1.' : 'SHORT needs TP2 < TP1.');
       badIds.add('caTp2');
@@ -9822,6 +10442,26 @@ function _validateCustomFormInputs() {
       rr2 = tp2 !== null ? (Math.abs(tp2 - entry) / risk) : 3.0;
       riskPct = (risk / entry) * 100;
       estCostR = (0.0020 * entry) / risk; // 20 bps conservative crypto round-trip estimate
+      const bo = window.TradeAIBreakout;
+      if (bo && typeof bo.computePositionSizeAndTax === 'function') {
+        if (!_liveUsdInrRate) _ensureLiveUsdInr();
+        sz = bo.computePositionSizeAndTax({
+          market: 'CRYPTO',
+          capitalInr: _slTpPrefs.capitalInr,
+          riskPct: _slTpPrefs.riskPct,
+          entry,
+          sl,
+          tp1,
+          fxToInr: _liveUsdInrRate,
+          leverage: lev,
+          direction: dir,
+        });
+        if (lev > 1 && sz && sz.liqStatus === 'LIQ_BEFORE_SL') {
+          const fmtP = bo.fmtPrice ? bo.fmtPrice : (x) => Number(x).toFixed(2);
+          errors.push(`LIQ_BEFORE_SL: est. liquidation ${fmtP(sz.estLiqPrice)} triggers before SL ${fmtP(sl)} at ${lev}x (max safe: ${sz.maxSafeLeverage}x).`);
+          badIds.add('caLev');
+        }
+      }
       if (rr1 + 1e-4 < 1.5) {
         const rrMsg = rr1.toFixed(2) === '1.50' ? rr1.toFixed(3) : rr1.toFixed(2);
         errors.push(`TP1 R:R ${rrMsg}x is below 1.50x minimum.`);
@@ -9829,13 +10469,41 @@ function _validateCustomFormInputs() {
       }
     }
   }
-  return { sym, knownSym, dir, tf, entry, sl, tp1, tp2, scalePct, slMode, rr1, rr2, riskPct, estCostR, errors, badIds };
+  return { sym, knownSym, dir, tf, entry, sl, tp1, tp2, scalePct, slMode, lev, marginMode, sz, rr1, rr2, riskPct, estCostR, suggestedDir, suggestedRr1, suggestedRisk, errors, badIds };
+}
+
+function switchCustomSide(nextDir) {
+  if (nextDir !== 'LONG' && nextDir !== 'SHORT') return;
+  const dirEl = document.getElementById('caDir');
+  if (dirEl) dirEl.value = nextDir;
+  const errEl = document.getElementById('caFormErr');
+  if (errEl) { errEl.innerHTML = ''; errEl.classList.remove('is-on'); }
+  updateCustomFormPreview();
+  const next = _validateCustomFormInputs();
+  if (!next.errors.length) {
+    document.getElementById('caAddBtn')?.focus();
+  }
+}
+
+function _renderCustomErrEl(errEl, v) {
+  if (!errEl) return;
+  if (!v.errors.length) {
+    errEl.innerHTML = '';
+    errEl.classList.remove('is-on');
+    return;
+  }
+  const msgHtml = `<span>${escapeHtml(v.errors.join(' · '))}</span>`;
+  const fixHtml = v.suggestedDir
+    ? `<button type="button" class="cx-ca-fix-btn" onclick="switchCustomSide('${v.suggestedDir}')">Switch to ${v.suggestedDir}</button>`
+    : '';
+  errEl.innerHTML = msgHtml + fixHtml;
+  errEl.classList.add('is-on');
 }
 
 function updateCustomFormPreview() {
   _populateCaSymList();
   const v = _validateCustomFormInputs();
-  ['caSym', 'caEntry', 'caSl', 'caTp1', 'caTp2'].forEach((id) => {
+  ['caSym', 'caDir', 'caEntry', 'caSl', 'caTp1', 'caTp2', 'caLev'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     const hasVal = String(el.value || '').trim().length > 0;
@@ -9851,24 +10519,232 @@ function updateCustomFormPreview() {
       symHint.textContent = 'Paper only · min R:R 1.5x';
     }
   }
+  const errEl = document.getElementById('caFormErr');
+  const errAlreadyVisible = Boolean(errEl && errEl.classList.contains('is-on'));
+  const liqBlocked = Boolean(v.lev > 1 && v.sz && v.sz.liqStatus === 'LIQ_BEFORE_SL');
+  if (errEl) {
+    if (!v.errors.length) {
+      errEl.innerHTML = '';
+      errEl.classList.remove('is-on');
+    } else if (errAlreadyVisible || liqBlocked) {
+      _renderCustomErrEl(errEl, v);
+    }
+  }
   const prev = document.getElementById('caLivePreview');
   if (prev) {
     if (v.rr1 !== null) {
       const bo = window.TradeAIBreakout;
       const fmtP = (x) => (bo && bo.fmtPrice ? bo.fmtPrice(x) : Number(x).toFixed(2));
       const costWarn = v.estCostR > 0.2 ? ' <span class="cx-ca-warn">(&gt;0.20R fee drag!)</span>' : '';
-      prev.innerHTML = `<span><b>${escapeHtml(v.sym)} ${escapeHtml(v.dir)}</b> · ${escapeHtml(v.tf.toUpperCase())}</span>` +
-        `<span>Risk: <b>${fmtP(Math.abs(v.entry - v.sl))}</b> (${v.riskPct.toFixed(2)}%)</span>` +
+      const sz = v.sz;
+      const levBadge = v.lev > 1
+        ? (liqBlocked
+          ? ` <span class="cx-ca-bad">⚠ LIQ BEFORE SL — reduce leverage</span>`
+          : (v.lev > 10
+            ? ` <span class="cx-ca-bad">⚠ Extreme leverage (${v.lev}×)</span>`
+            : (v.lev > 5
+              ? ` <span class="cx-ca-warn">⚠ High leverage (${v.lev}×)</span>`
+              : (sz && sz.liqStatus === 'LIQ_BUFFER_TIGHT' ? ` <span class="cx-ca-warn">⚠ Tight liq buffer</span>` : ''))))
+        : '';
+      const szHtml = sz ? (
+        `<span>Qty: <b>${sz.fxMissing ? 'FX pend' : sz.qty}</b></span>` +
+        `<span>Risk ₹: <b>₹${sz.riskAmountInr.toLocaleString('en-IN')}</b> (${sz.riskPct}%)</span>` +
+        `<span>Notional: <b>${sz.notionalInr != null ? '₹' + sz.notionalInr.toLocaleString('en-IN') : 'FX pend'}</b></span>` +
+        `<span>Margin: <b>${sz.marginInr != null ? '₹' + sz.marginInr.toLocaleString('en-IN') : 'FX pend'}</b></span>` +
+        `<span>Liq (approx): <b${liqBlocked ? ' class="cx-ca-bad"' : ''}>${v.lev > 1 && sz.estLiqPrice != null ? fmtP(sz.estLiqPrice) : 'None (Spot)'}</b></span>` +
+        `<span>Max Safe: <b>${sz.maxSafeLeverage}×</b></span>` +
+        `<span>Fee/Margin: <b>${sz.feePctOnMargin}%</b></span>` +
+        levBadge +
+        `<div class="cx-ca-note">Paper calc only · approx isolated MMR 0.5% (exchange tier/MMR varies) · 8h funding varies · India VDA tax/TDS rules apply${v.lev > 1 ? ' (futures tax differs by exchange)' : ''}</div>`
+      ) : '';
+      prev.innerHTML = `<span><b>${escapeHtml(v.sym)} ${escapeHtml(v.dir)}</b> · ${escapeHtml(v.tf.toUpperCase())} · <b>${v.lev > 1 ? `${v.lev}× ISO` : '1× Spot'}</b></span>` +
+        `<span>SL Dist: <b>${fmtP(Math.abs(v.entry - v.sl))}</b> (${v.riskPct.toFixed(2)}%)</span>` +
         `<span>TP1: <b>1:${v.rr1.toFixed(2)}</b></span>` +
         `<span>TP2: <b>1:${v.rr2.toFixed(2)}</b></span>` +
         `<span>Est Cost_R: <b>${v.estCostR.toFixed(2)}R</b>${costWarn}</span>` +
-        `<span>Scale TP1: <b>${v.scalePct}%</b></span>`;
+        `<span>Scale TP1: <b>${v.scalePct}%</b></span>` +
+        szHtml;
+    } else if (errEl && errEl.classList.contains('is-on') && v.errors.length) {
+      prev.textContent = v.suggestedDir
+        ? `Fix side below to preview ${v.suggestedDir} Risk, R:R, and fee drag.`
+        : 'Fix the highlighted input below to preview Risk, R:R, and fee drag.';
+    } else if (v.suggestedDir) {
+      prev.innerHTML = `<span class="cx-ca-warn">${escapeHtml(v.errors[0])}</span>` +
+        `<button type="button" class="cx-ca-fix-btn" onclick="switchCustomSide('${v.suggestedDir}')">Switch to ${v.suggestedDir}</button>`;
     } else {
       prev.textContent = v.errors.length ? v.errors[0] : 'Enter Symbol, Entry, Stop Loss, and TP1 to preview Risk, R:R, and fee drag.';
     }
   }
-  const errEl = document.getElementById('caFormErr');
-  if (errEl && !v.errors.length) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+}
+
+function _roundAutoPx(px) {
+  const n = Number(px);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return String(Number(n.toPrecision(n >= 1000 ? 7 : n >= 1 ? 6 : 5)));
+}
+
+function markCustomManualSlTp() {
+  ['caSl', 'caTp1', 'caTp2'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.dataset.auto = '0';
+  });
+}
+
+function onCustomAutoParamChange() {
+  const slEl = document.getElementById('caSl');
+  const tp1El = document.getElementById('caTp1');
+  if (!slEl || !slEl.value || slEl.dataset.auto === '1' || !tp1El || !tp1El.value) {
+    autoFillCustomSlTp({ force: true, useBackend: false });
+  } else {
+    updateCustomFormPreview();
+  }
+}
+
+function onCustomEntryInput() {
+  const slEl = document.getElementById('caSl');
+  const tp1El = document.getElementById('caTp1');
+  if (!slEl || !slEl.value || slEl.dataset.auto === '1' || !tp1El || !tp1El.value) {
+    autoFillCustomSlTp({ force: true, useBackend: false });
+  } else {
+    updateCustomFormPreview();
+  }
+}
+
+async function autoFillCustomSlTp(opts) {
+  const o = opts || {};
+  const force = Boolean(o.force);
+  const useBackend = Boolean(o.useBackend);
+  const symEl = document.getElementById('caSym');
+  const dirEl = document.getElementById('caDir');
+  const tfEl = document.getElementById('caTf');
+  const entEl = document.getElementById('caEntry');
+  const slEl = document.getElementById('caSl');
+  const tp1El = document.getElementById('caTp1');
+  const tp2El = document.getElementById('caTp2');
+  const hintEl = document.getElementById('caSymHint');
+  if (!slEl || !tp1El || !entEl) return;
+
+  if (!force && slEl.value && tp1El.value && slEl.dataset.auto !== '1') return;
+
+  const sym = ((symEl && symEl.value) || selectedCoinSymbol || 'BTCUSDT').trim().toUpperCase();
+  if (symEl && !symEl.value) symEl.value = sym;
+  const dir = ((dirEl && dirEl.value) || 'LONG').toUpperCase();
+  const tf = ((tfEl && tfEl.value) || signalTimeframe || '1h').toLowerCase();
+  const live = _getLivePriceForSym(sym);
+  let entry = Number(entEl.value);
+  if (!(Number.isFinite(entry) && entry > 0) && live && live > 0) {
+    entry = live;
+    entEl.value = _roundAutoPx(entry);
+  }
+  if (!(Number.isFinite(entry) && entry > 0)) {
+    if (hintEl) hintEl.textContent = 'Select a coin or enter Entry first to auto-compute SL/TP.';
+    return;
+  }
+
+  // 1) Matching active chart setup / REF box with valid geometry (>= 1.5R)
+  const b = (typeof _lastTradeBox === 'object' && _lastTradeBox) ? _lastTradeBox : null;
+  const bSym = b ? String(b.symbol || selectedCoinSymbol || '').trim().toUpperCase() : '';
+  if (b && bSym === sym && String(b.direction || '').toUpperCase() === dir) {
+    const be = Number(b.entry), bsl = Number(b.sl), btp1 = Number(b.tp1), btp2 = Number(b.tp2);
+    const okGeom = dir === 'LONG' ? (bsl > 0 && bsl < be && btp1 > be) : (btp1 > 0 && btp1 < be && bsl > be);
+    const rrOk = okGeom && Math.abs(btp1 - be) / Math.abs(be - bsl) >= 1.5 - 1e-6;
+    if (okGeom && rrOk && !useBackend) {
+      entEl.value = _roundAutoPx(be);
+      slEl.value = _roundAutoPx(bsl);
+      tp1El.value = _roundAutoPx(btp1);
+      if (tp2El) tp2El.value = btp2 > 0 ? _roundAutoPx(btp2) : _roundAutoPx(dir === 'LONG' ? be + Math.abs(be - bsl) * 2.5 : Math.max(1e-8, be - Math.abs(be - bsl) * 2.5));
+      [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
+      if (hintEl) hintEl.textContent = `Auto: Chart ${b.isReference ? 'REF' : 'Setup'} (${sym} ${tf.toUpperCase()}) · paper only`;
+      updateCustomFormPreview();
+      return;
+    }
+  }
+
+  // 2) Instant synchronous ATR(14) x 1.80 from completed chart candles (zero UI lag)
+  let atr = 0;
+  let closedH = [], closedL = [], closedC = [];
+  const kd = (typeof detailChartLastKd === 'object' && detailChartLastKd && sym === String(selectedCoinSymbol || '').toUpperCase()) ? detailChartLastKd : null;
+  if (kd && Array.isArray(kd.highs) && kd.highs.length >= 16) {
+    closedH = kd.highs.slice(0, -1).map(Number);
+    closedL = kd.lows.slice(0, -1).map(Number);
+    closedC = kd.closes.slice(0, -1).map(Number);
+    const bo = window.TradeAIBreakout;
+    if (bo && typeof bo.calcAtr14 === 'function') {
+      atr = Number(bo.calcAtr14(closedH, closedL, closedC) || 0);
+    }
+  }
+  if (atr > 0) {
+    const risk = Math.max(atr * 1.8, entry * 0.0025);
+    const sl = dir === 'LONG' ? Math.max(1e-8, entry - risk) : entry + risk;
+    const tp1 = dir === 'LONG' ? entry + risk * 1.6 : Math.max(1e-8, entry - risk * 1.6);
+    const tp2 = dir === 'LONG' ? entry + risk * 2.5 : Math.max(1e-8, entry - risk * 2.5);
+    slEl.value = _roundAutoPx(sl);
+    tp1El.value = _roundAutoPx(tp1);
+    if (tp2El) tp2El.value = _roundAutoPx(tp2);
+    [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
+    const costR = (0.0020 * entry) / risk;
+    if (hintEl) {
+      hintEl.textContent = `Auto: ATR14×1.8 (${tf.toUpperCase()} completed) · TP1 1.6R / TP2 2.5R${costR > 0.2 ? ' · ⚠ fee drag ' + costR.toFixed(2) + 'R' : ''}`;
+    }
+    updateCustomFormPreview();
+  }
+
+  // 3) Authoritative backend Hybrid Structure+ATR upgrade when requested or ATR missing locally
+  if (!useBackend && atr > 0) return;
+  try {
+    if (hintEl) hintEl.textContent = 'Computing Hybrid Structure+ATR SL/TP…';
+    if (!closedC.length) {
+      const taRes = await fetch(`${API}/api/intelligence/ta-analysis?market=CRYPTO&symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&direction=${encodeURIComponent(dir)}`, { cache: 'no-store' });
+      const taData = await taRes.json().catch(() => ({}));
+      const ta = taData.ta || {};
+      const taAtr = Number(ta.atr14 || 0);
+      if (taAtr > 0) atr = taAtr;
+      if (!(Number(entEl.value) > 0) && Number(ta.last_close) > 0) {
+        entry = Number(ta.last_close);
+        entEl.value = _roundAutoPx(entry);
+      }
+    }
+    const payload = {
+      symbol: sym,
+      market: 'CRYPTO',
+      direction: dir,
+      entry,
+      highs: closedH.slice(-120),
+      lows: closedL.slice(-120),
+      closes: closedC.slice(-120),
+      atr_override: atr > 0 ? atr : null,
+      capital_inr: 100000,
+      risk_pct: 0.5,
+      mode: 'HYBRID',
+      timeframe: tf,
+      current_price: entry,
+      include_live_news: false,
+    };
+    const res = await fetch(`${API}/api/risk/dynamic-sl-tp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const plan = await res.json().catch(() => ({}));
+    const pSl = Number(plan.sl || 0);
+    const pTp1 = Number(plan.tp1 || 0);
+    const pTp2 = Number(plan.tp2 || 0);
+    if (pSl > 0 && pTp1 > 0) {
+      slEl.value = _roundAutoPx(pSl);
+      tp1El.value = _roundAutoPx(pTp1);
+      if (tp2El && pTp2 > 0) tp2El.value = _roundAutoPx(pTp2);
+      [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
+      const verdict = String(plan.verdict || '');
+      const basis = String(plan.sl_basis || 'HYBRID');
+      const blk = plan.block_reason ? ` · ${plan.block_reason}` : '';
+      if (hintEl) hintEl.textContent = `Auto: ${basis} (${verdict}${blk})`;
+      updateCustomFormPreview();
+    } else if (hintEl) {
+      hintEl.textContent = plan.block_reason ? `Backend note: ${plan.block_reason}` : 'Auto SL/TP unavailable — enter manually.';
+    }
+  } catch (_) {
+    if (hintEl && !slEl.value) hintEl.textContent = 'Auto SL/TP offline — enter manually or retry.';
+  }
 }
 
 function fillCustomFromChart() {
@@ -9876,13 +10752,36 @@ function fillCustomFromChart() {
   const sym = selectedCoinSymbol || 'BTCUSDT';
   const live = _getLivePriceForSym(sym);
   const symEl = document.getElementById('caSym');
+  const dirEl = document.getElementById('caDir');
   const tfEl = document.getElementById('caTf');
   const entEl = document.getElementById('caEntry');
+  const prevSym = symEl ? String(symEl.value || '').trim().toUpperCase() : '';
+  const symChanged = Boolean(prevSym && prevSym !== sym);
   if (symEl) symEl.value = sym;
+  if (symChanged) {
+    // Clear previous symbol's SL/TP/TP2 so e.g. BTC stops never linger next to SOL entry
+    ['caSl', 'caTp1', 'caTp2'].forEach((id) => { const el = document.getElementById(id); if (el) { el.value = ''; el.dataset.auto = '1'; } });
+  }
+  const b = _lastTradeBox;
+  const bSym = b ? String(b.symbol || '').trim().toUpperCase() : '';
+  if (dirEl && b && (!bSym || bSym === sym) && (b.direction === 'LONG' || b.direction === 'SHORT')) {
+    dirEl.value = b.direction;
+  }
   if (tfEl && ['1h', '4h', '1d', '15m'].includes(signalTimeframe)) tfEl.value = signalTimeframe;
   if (entEl && live) entEl.value = String(Number(live.toPrecision(7)));
+  // Also guard against obviously mismatched SL/TP (>5x away from live entry)
+  if (live && live > 0) {
+    ['caSl', 'caTp1', 'caTp2'].forEach((id) => {
+      const el = document.getElementById(id);
+      const val = el ? Number(el.value) : 0;
+      if (el && Number.isFinite(val) && val > 0 && (val > live * 5 || val < live * 0.2)) {
+        el.value = '';
+      }
+    });
+  }
   const errEl = document.getElementById('caFormErr');
-  if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+  if (errEl) { errEl.innerHTML = ''; errEl.classList.remove('is-on'); }
+  autoFillCustomSlTp({ force: true, useBackend: false });
   updateCustomFormPreview();
 }
 
@@ -9908,13 +10807,41 @@ function loadSetupIntoCustomForm() {
   if (slEl && Number(b.sl) > 0) slEl.value = String(Number(Number(b.sl).toPrecision(7)));
   if (tp1El && Number(b.tp1) > 0) tp1El.value = String(Number(Number(b.tp1).toPrecision(7)));
   if (tp2El) tp2El.value = Number(b.tp2) > 0 ? String(Number(Number(b.tp2).toPrecision(7))) : '';
+  const levEl = document.getElementById('caLev');
+  if (levEl && _slTpPrefs && _slTpPrefs.leverage) levEl.value = String(Math.max(1, Math.min(20, Math.round(_slTpPrefs.leverage))));
   const det = document.getElementById('caDetails');
   if (det) det.open = true;
-  const errEl = document.getElementById('caFormErr');
-  if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
+  const warnReasons = [];
+  const bStatusU = String(b.status || '').toUpperCase();
+  const bDecU = String(b.signalDecision || '').toUpperCase();
+  if (b.isReference || bStatusU === 'REF_ONLY' || bDecU === 'NO_TRADE' || b.valid === false) {
+    warnReasons.push('REF / NO_TRADE overlay (not a validated signal)');
+  }
+  if (tfUse === '15m' || String(b.blockReason || '').includes('TIMEFRAME_15M_DISABLED')) {
+    warnReasons.push('15m high-noise (auto signals disabled)');
+  }
+  if (b.rr1 != null && Number.isFinite(Number(b.rr1)) && Number(b.rr1) > 0 && Number(b.rr1) < 1.5) {
+    warnReasons.push(`R:R 1:${Number(b.rr1).toFixed(2)} is below 1.50x minimum`);
+  }
   updateCustomFormPreview();
+  const errEl = document.getElementById('caFormErr');
+  if (errEl) {
+    if (warnReasons.length) {
+      errEl.textContent = `⚠ Caution — loaded blocked/reference levels: ${warnReasons.join(' · ')}. Adjust Entry/SL/TP before tracking.`;
+      errEl.classList.add('is-on');
+      errEl.scrollIntoView({ block: 'nearest' });
+    } else {
+      errEl.textContent = '';
+      errEl.classList.remove('is-on');
+    }
+  }
   if (typeof showToast === 'function') {
-    showToast(b.isReference ? 'Loaded REF levels — verify R:R and warning before adding.' : 'Loaded chart setup levels.', 'info');
+    const _toastMsg = warnReasons.length ? `Loaded with warning: ${warnReasons[0]}` : 'Loaded chart setup levels.';
+    if (warnReasons.length && window.matchMedia && window.matchMedia('(max-width: 640px)').matches) {
+      setTimeout(() => showToast(_toastMsg, 'warn'), 220);
+    } else {
+      showToast(_toastMsg, warnReasons.length ? 'warn' : 'info');
+    }
   }
 }
 
@@ -9954,10 +10881,12 @@ async function submitCustomPaperAlert(ev) {
   const v = _validateCustomFormInputs();
   const errEl = document.getElementById('caFormErr');
   if (v.errors.length) {
-    if (errEl) { errEl.textContent = v.errors.join(' · '); errEl.classList.add('is-on'); }
+    _renderCustomErrEl(errEl, v);
     v.badIds.forEach((id) => document.getElementById(id)?.classList.add('is-invalid'));
+    updateCustomFormPreview();
     const firstBad = [...v.badIds][0];
     if (firstBad) document.getElementById(firstBad)?.focus();
+    errEl?.scrollIntoView({ block: 'nearest' });
     return;
   }
   if (!v.knownSym && Object.keys(tickerCache || {}).length > 5) {
@@ -9981,6 +10910,8 @@ async function submitCustomPaperAlert(ev) {
         tp2: v.tp2,
         scaled_out_pct: v.scalePct,
         sl_mode: v.slMode,
+        leverage: v.lev,
+        margin_mode: v.marginMode,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -10013,9 +10944,12 @@ function _renderPaperAlertsList(alerts, stObj) {
     const stratTxt = stratRows.length
       ? ' · ' + stratRows.map(([k, v]) => `${escapeHtml(k)} N=${v.trades}${v.sample_ok ? '' : ' (<30)'}`).join(' | ')
       : '';
+    const liqStatHtml = (stObj.liquidated || 0) > 0
+      ? ` · Liq: <b style="color:var(--bear-text,#f87171)">${stObj.liquidated}</b>`
+      : '';
     statsEl.innerHTML =
       `Open: <b>${stObj.active || 0}</b> (Live: <b>${stObj.open_risk_count || 0}</b> · Pend: <b>${stObj.pending || 0}</b>) · ` +
-      `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b> · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
+      `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b>${liqStatHtml} · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
       `Net R (N=${closedCount}): <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · PF: <b>${pfTxt}</b>${feeTxt}${stratTxt}`;
   }
   if (!box) return;
@@ -10037,7 +10971,14 @@ function _renderPaperAlertsList(alerts, stObj) {
     const isOpen = openSet.has(st);
     const isPending = st === 'PENDING';
     const isActiveRisk = (st === 'ACTIVE' || st === 'TP1_HIT');
-    const pillCls = (st === 'TP1_HIT' || st === 'TP2_HIT') ? 'ok' : (st === 'SL_HIT' ? 'no' : 'warn');
+    const pillCls = (st === 'TP1_HIT' || st === 'TP2_HIT') ? 'ok' : ((st === 'SL_HIT' || st === 'LIQUIDATED') ? 'no' : 'warn');
+    const levNum = Number(a.leverage || 1);
+    const levBadgeHtml = levNum > 1
+      ? `<span class="mtf-pill ${levNum > 10 ? 'no' : (levNum > 5 ? 'warn' : '')}" style="font-size:.55rem;">${levNum}x ISO</span>`
+      : '';
+    const liqNumHtml = (levNum > 1 && a.est_liq_price != null)
+      ? `<span>Liq: <b style="color:var(--bear-text,#f87171)">${fmtP(a.est_liq_price)}</b></span>`
+      : '';
     const d = String(a.direction || 'LONG').toUpperCase();
     const entry = Number(a.entry || 0);
     const origSl = Number(a.original_sl || a.current_sl || 0);
@@ -10076,6 +11017,7 @@ function _renderPaperAlertsList(alerts, stObj) {
       `<div class="cx-pa-head">` +
         `<div style="min-width:0;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">` +
           `<span class="mtf-pill ${pillCls}" style="font-size:.58rem;">${escapeHtml(st)}</span>` +
+          levBadgeHtml +
           `<span class="cx-pa-sym" onclick="_jumpToAlertSymbolTf('${symSafe}','${tfSafe}')" title="Open chart for ${symSafe} ${escapeHtml(tfU)}">${symSafe} ${escapeHtml(d)} · ${escapeHtml(tfU)}</span>${warn15}` +
           `<span style="font-size:.59rem;color:var(--text-3);">${escapeHtml(a.strategy_variant || 'MANUAL')} · ${escapeHtml(a.sl_mode || 'ATR')} · ${escapeHtml(ts)}</span>` +
         `</div>` +
@@ -10094,6 +11036,7 @@ function _renderPaperAlertsList(alerts, stObj) {
         `<span>TP2: <b>${fmtP(a.tp2)}</b></span>` +
         `<span>R:R: <b>1:${a.rr_tp1 ?? '—'}</b></span>` +
         `<span>Rem: <b>${a.remaining_pct ?? 100}%</b></span>` +
+        liqNumHtml +
         pnlHtml +
       `</div>` +
       tlHtml +
@@ -10131,7 +11074,19 @@ async function loadPaperAlerts(checkActive = false) {
     }
     if (!_lastTrackedAlertId && alerts[0]) _lastTrackedAlertId = alerts[0].id;
     const det = document.getElementById('caDetails');
-    if (det && !alerts.length && !det.dataset.autoOpened) {
+  if (det && !det.dataset.toggleWired) {
+    det.dataset.toggleWired = '1';
+    det.addEventListener('toggle', () => {
+      if (det.open) {
+        const slEl = document.getElementById('caSl');
+        const tp1El = document.getElementById('caTp1');
+        if (!slEl || !slEl.value || !tp1El || !tp1El.value) {
+          fillCustomFromChart();
+        }
+      }
+    });
+  }
+  if (det && !alerts.length && !det.dataset.autoOpened) {
       det.open = true;
       det.dataset.autoOpened = '1';
     }

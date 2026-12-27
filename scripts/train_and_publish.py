@@ -239,9 +239,14 @@ def _build_full_series_meta_matrix(
     for i in range(n):
         row = df.iloc[i]
         reg_row = regime_df.iloc[i]
-        close_val = max(float(row.get("close", 1.0) or 1.0), 1.0)
+        raw_close = float(row.get("close", 1.0) or 1.0)
+        close_val = raw_close if np.isfinite(raw_close) and raw_close > 0 else 1.0
         adx_val = float(row.get(adx_col, 20.0) or 20.0)
-        atr_val = float(row.get(atr_col, 1.0) or 1.0)
+        atr_val = float(row.get(atr_col, 0.0) or 0.0)
+        if not np.isfinite(adx_val):
+            adx_val = 20.0
+        if not np.isfinite(atr_val):
+            atr_val = 0.0
         rows.append(
             build_meta_feature_vector(
                 xgb_prob=float(xgb_p[i]),
@@ -252,7 +257,7 @@ def _build_full_series_meta_matrix(
                 trend_score=float(reg_row.get("trend_score", 0.0)),
                 volatility_score=float(reg_row.get("volatility_score", 0.5)),
                 adx=adx_val,
-                atr_pct=atr_val / close_val,
+                atr_pct=atr_val / max(close_val, 1e-8),
             ).iloc[0]
         )
     return pd.DataFrame(rows, index=df.index, columns=META_FEATURE_NAMES)
@@ -267,12 +272,15 @@ def train_pooled_models(
     use_optuna: bool = False,
     n_trials: int = 15,
     save: bool = True,
+    models_dir: Path | None = None,
 ) -> Dict[str, Any]:
     """
     Train single pooled XGBoost and LightGBM models across all prepared symbols.
 
     Each symbol's features are extracted on its full chronological series and
     purged/embargoed per symbol BEFORE pooling into cross-sectional train/val arrays.
+    When `models_dir` is provided, artifacts are saved strictly inside `models_dir`
+    without touching global `models/` or module-level predictor singletons.
     """
     import agents.ai_engine.xgboost_model as xm
     import agents.ai_engine.lightgbm_model as lm
@@ -309,10 +317,16 @@ def train_pooled_models(
     X_va = np.vstack(X_va_list)
     y_va = np.concatenate(y_va_list)
 
-    xm._predictor = None
-    lm._predictor = None
+    isolated = models_dir is not None
+    if not isolated:
+        xm._predictor = None
+        lm._predictor = None
 
-    xgb_pred = xm.XGBoostPredictor()
+    xgb_pred = (
+        xm.XGBoostPredictor(model_path=str(models_dir / "xgb_model.pkl"))
+        if isolated
+        else xm.XGBoostPredictor()
+    )
     xgb_pred.model = None
     xgb_pred.is_fitted = False
     t0 = time.time()
@@ -328,9 +342,14 @@ def train_pooled_models(
         n_total=len(X_tr) + len(X_va),
     )
     xgb_metrics["time_sec"] = round(time.time() - t0, 1)
-    xm._predictor = xgb_pred
+    if not isolated:
+        xm._predictor = xgb_pred
 
-    lgbm_pred = lm.LightGBMPredictor()
+    lgbm_pred = (
+        lm.LightGBMPredictor(model_path=str(models_dir / "lgbm_model.pkl"))
+        if isolated
+        else lm.LightGBMPredictor()
+    )
     lgbm_pred.model = None
     lgbm_pred.is_fitted = False
     t0 = time.time()
@@ -346,7 +365,8 @@ def train_pooled_models(
         n_total=len(X_tr) + len(X_va),
     )
     lgbm_metrics["time_sec"] = round(time.time() - t0, 1)
-    lm._predictor = lgbm_pred
+    if not isolated:
+        lm._predictor = lgbm_pred
 
     return {
         "xgboost": xgb_metrics,
@@ -370,8 +390,13 @@ def train_stacking_and_calibrator(
     xgb_pred: Any = None,
     lgbm_pred: Any = None,
     save: bool = True,
+    models_dir: Path | None = None,
 ) -> Dict[str, Any]:
-    """Fit logistic anchor, causal OOS meta-learner, Platt calibrator, and untouched OOS eval."""
+    """Fit logistic anchor, causal OOS meta-learner, Platt calibrator, and untouched OOS eval.
+
+    When `models_dir` is provided, logistic/scaler/meta/calibrator artifacts are saved
+    strictly inside `models_dir` and never loaded from or written to global `models/`.
+    """
     if not prepared_dfs:
         return {"skipped": "no prepared dataframes"}
 
@@ -382,6 +407,10 @@ def train_stacking_and_calibrator(
     from agents.ai_engine.lightgbm_model import get_lgbm_predictor
     from agents.ai_engine.fallback_predictor import predict_batch as fallback_predict_batch
     from agents.feature_engine.regime_classifier import detect_two_axis_regime_series
+
+    isolated = models_dir is not None
+    if isolated:
+        models_dir.mkdir(parents=True, exist_ok=True)
 
     sym_splits = pre_split_slices or _compute_symbol_splits(
         prepared_dfs,
@@ -409,7 +438,18 @@ def train_stacking_and_calibrator(
     if len(np.unique(y_logit_cat)) < 2:
         return {"skipped": "single class in logistic training slice"}
 
-    logit_pred = log_mod.LogisticBaselinePredictor()
+    logit_pred = (
+        log_mod.LogisticBaselinePredictor(
+            model_path=str(models_dir / "logistic_model.pkl"),
+            scaler_path=str(models_dir / "logistic_scaler.pkl"),
+        )
+        if isolated
+        else log_mod.LogisticBaselinePredictor()
+    )
+    # Never carry stale weights from a prior artifact into a fresh training run.
+    logit_pred._model = None
+    logit_pred._scaler = None
+    logit_pred._is_fitted = False
     X_logit_cat = pd.concat(train_logit_feats, ignore_index=True)
     if hasattr(logit_pred, "fit_from_features"):
         logit_pred.fit_from_features(X_logit_cat, y_logit_cat, save=save)
@@ -471,16 +511,31 @@ def train_stacking_and_calibrator(
 
     meta_cols = meta_mod.META_FEATURE_NAMES
     if len(X_meta_all) >= 20 and len(np.unique(y_meta_all)) >= 2:
-        meta = meta_mod.MetaStackingLearner()
+        meta = (
+            meta_mod.MetaStackingLearner(model_path=str(models_dir / "meta_learner.pkl"))
+            if isolated
+            else meta_mod.MetaStackingLearner()
+        )
+        meta._model = None
+        meta._is_fitted = False
         meta.fit(X_meta_all[meta_cols], y_meta_all, save=save)
         meta_deg = bool(getattr(meta, "is_degenerate", lambda: False)())
         out["meta_learner_fitted"] = bool(meta.is_fitted)
         out["meta_degenerate"] = meta_deg
 
         if meta.is_fitted and meta._model is not None and len(X_calib_all) >= 20 and len(np.unique(y_calib_all)) >= 2:
-            calib = cal_mod.ProbabilityCalibrator()
+            calib_path = (models_dir / "calibrator.pkl") if isolated else None
+            calib = (
+                cal_mod.ProbabilityCalibrator(model_path=str(calib_path))
+                if isolated and calib_path is not None
+                else cal_mod.ProbabilityCalibrator()
+            )
+            calib._calibrator = None
+            calib._is_fitted = False
             calib.fit_calibration(meta._model, X_calib_all[meta_cols], y_calib_all, save=save)
             cal_deg = bool(getattr(calib, "is_degenerate", lambda: False)())
+            if isolated and save and cal_deg and calib_path is not None and calib_path.exists():
+                calib_path.unlink(missing_ok=True)
             out["calibrator_fitted"] = bool(calib.is_fitted)
             out["calibrator_degenerate"] = cal_deg
 
@@ -501,6 +556,38 @@ def train_stacking_and_calibrator(
                 out["oos_accuracy"] = oos_acc
                 out["oos_sample_count"] = int(len(y_eval))
                 out["eval_split"] = eval_split
+
+                # Per-component untouched OOS diagnostics (read-only; never alters promotion gates)
+                try:
+                    from sklearn.metrics import brier_score_loss, log_loss as sk_log_loss, roc_auc_score
+
+                    base_rate = float(np.mean(y_eval))
+                    base_brier = float(base_rate * (1.0 - base_rate))
+                    cal_brier = float(brier_score_loss(y_eval, eval_probs))
+                    out["oos_base_rate"] = round(base_rate, 4)
+                    out["brier_skill_score"] = round(1.0 - (cal_brier / base_brier), 4) if base_brier > 1e-6 else None
+
+                    comp_stats: dict[str, dict[str, float | None]] = {}
+                    for col in ("xgb_prob", "lgbm_prob", "logit_prob", "stat_score"):
+                        p = np.clip(X_eval[col].values.astype(np.float64), 1e-7, 1.0 - 1e-7)
+                        auc = float(roc_auc_score(y_eval, p)) if len(np.unique(y_eval)) >= 2 else None
+                        comp_stats[col] = {
+                            "acc": round(float(((p >= 0.5).astype(int) == y_eval).mean()), 4),
+                            "auc": round(auc, 4) if auc is not None else None,
+                            "brier": round(float(brier_score_loss(y_eval, p)), 4),
+                            "log_loss": round(float(sk_log_loss(y_eval, p, labels=[0, 1])), 4),
+                        }
+                    raw_meta_p = np.clip(meta._model.predict_proba(X_eval)[:, 1], 1e-7, 1.0 - 1e-7)
+                    meta_auc = float(roc_auc_score(y_eval, raw_meta_p)) if len(np.unique(y_eval)) >= 2 else None
+                    comp_stats["meta_raw"] = {
+                        "acc": round(float(((raw_meta_p >= 0.5).astype(int) == y_eval).mean()), 4),
+                        "auc": round(meta_auc, 4) if meta_auc is not None else None,
+                        "brier": round(float(brier_score_loss(y_eval, raw_meta_p)), 4),
+                        "log_loss": round(float(sk_log_loss(y_eval, raw_meta_p, labels=[0, 1])), 4),
+                    }
+                    out["oos_components"] = comp_stats
+                except Exception as diag_exc:
+                    log.debug("OOS component diagnostics failed: %s", diag_exc)
 
     return out
 
@@ -539,6 +626,7 @@ def main():
     parser.add_argument("--horizon-bars", type=int, default=5, help="Directional forward bars horizon (default: 5)")
     parser.add_argument("--embargo-bars", type=int, default=20, help="Purged embargo gap candles (default: 20)")
     parser.add_argument("--cost-pct", type=float, default=0.0025, help="Round trip fee drag hurdle (default: 0.0025 for 25 bps Indian delivery friction)")
+    parser.add_argument("--out-dir", type=str, default="", help="Output directory (defaults to models/crypto for crypto, models for nse)")
     parser.add_argument("--quick", action="store_true", default=True, help="Skip heavy Optuna trials (default: True)")
     parser.add_argument("--optuna", dest="quick", action="store_false", help="Enable Optuna hyperparameter search")
     parser.add_argument("--trials", type=int, default=15, help="Optuna trials if enabled (default: 15)")
@@ -573,6 +661,11 @@ def main():
         print(json.dumps(summary))
         sys.exit(1)
 
+    models_dir = Path(args.out_dir) if args.out_dir else (_REPO_ROOT / "models" / "crypto" if args.asset_type == "crypto" else _REPO_ROOT / "models")
+    models_dir.mkdir(parents=True, exist_ok=True)
+    isolated_save = models_dir.resolve() != (_REPO_ROOT / "models").resolve()
+
+    target_models_dir = models_dir if isolated_save else None
     pooled_res = train_pooled_models(
         prepared_dfs,
         horizon=args.horizon_bars,
@@ -581,6 +674,7 @@ def main():
         use_optuna=not args.quick,
         n_trials=args.trials,
         save=True,
+        models_dir=target_models_dir,
     )
     if "error" in pooled_res:
         summary = {"status": "failed", "error": pooled_res["error"], "asset_type": args.asset_type}
@@ -599,6 +693,7 @@ def main():
             xgb_pred=pooled_res.get("xgb_predictor"),
             lgbm_pred=pooled_res.get("lgbm_predictor"),
             save=True,
+            models_dir=target_models_dir,
         )
     except Exception as exc:
         log.warning("Meta-learner & calibrator fit failed: %s", exc)
@@ -621,7 +716,6 @@ def main():
     from agents.ai_engine.xgboost_model import FEATURE_SET_VERSION, TARGET_MODE_DIRECTION
 
     trained_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    models_dir = _REPO_ROOT / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     meta_payload = {
         "feature_set_version": FEATURE_SET_VERSION,
@@ -641,10 +735,13 @@ def main():
         "oos_sample_count": calibration_summary.get("oos_sample_count"),
         "eval_split": calibration_summary.get("eval_split"),
         "brier_score": calibration_summary.get("brier_score"),
+        "brier_skill_score": calibration_summary.get("brier_skill_score"),
+        "oos_base_rate": calibration_summary.get("oos_base_rate"),
         "log_loss": calibration_summary.get("log_loss"),
         "expected_calibration_error": calibration_summary.get("expected_calibration_error"),
         "meta_degenerate": calibration_summary.get("meta_degenerate"),
         "calibrator_degenerate": calibration_summary.get("calibrator_degenerate"),
+        "oos_components": calibration_summary.get("oos_components"),
         "trained_at": trained_at,
     }
     (models_dir / "model_meta.json").write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
@@ -679,11 +776,13 @@ def main():
         except Exception as val_exc:
             log.warning("Validation summary precompute skipped: %s", val_exc)
         log.info("Publishing trained models to database (source=%s)...", args.source)
-        from api.model_sync import publish_models_dir
+        from api.model_sync import BUNDLE_KEY, CRYPTO_BUNDLE_KEY, publish_models_dir
+        target_key = CRYPTO_BUNDLE_KEY if args.asset_type == "crypto" else BUNDLE_KEY
         publish_res = publish_models_dir(
             models_dir,
             metrics={"val_accuracy": fractional_acc, "symbols": loaded_symbols, "asset_type": args.asset_type},
             source=args.source,
+            bundle_key=target_key,
         )
         log.info("Successfully published bundle to Supabase: %s", json.dumps(publish_res, indent=2))
         summary["publish"] = publish_res

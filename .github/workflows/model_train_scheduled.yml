@@ -69,3 +69,39 @@ jobs:
             "${ARGS[@]}" \
             --publish \
             --source github_actions
+
+  train-crypto-and-publish:
+    name: Train Crypto Models & Publish Isolated Bundle
+    if: github.event_name == 'schedule' || github.event.inputs.asset_type == 'crypto'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Train Crypto Bundle (isolated models/crypto/)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INPUT_SYMBOLS: ${{ github.event.inputs.symbols }}
+        run: |
+          ARGS=(--asset-type crypto --timeframe 1d --days 1095 --cost-pct 0.0020 --quick)
+          if [ -n "$INPUT_SYMBOLS" ]; then
+            ARGS+=(--symbols "$INPUT_SYMBOLS")
+          fi
+          python scripts/train_and_publish.py \
+            "${ARGS[@]}" \
+            --out-dir models/crypto \
+            --publish \
+            --source github_actions_crypto

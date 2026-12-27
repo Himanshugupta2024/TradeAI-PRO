@@ -206,8 +206,43 @@ class FXRateService:
         except Exception:
             pass
 
-        # Try live yfinance fetch
+        # Try lightweight keyless Yahoo Chart v8 JSON first (avoids yfinance SQLite tz-cache locks on Windows/Render)
         yf_ticker = f"{from_curr}{to_curr}=X"
+        try:
+            import httpx
+            headers = {"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.1"}
+            for base in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+                resp = httpx.get(
+                    f"{base}/v8/finance/chart/{yf_ticker}",
+                    params={"range": "1d", "interval": "5m"},
+                    headers=headers,
+                    timeout=5.0,
+                )
+                if resp.status_code != 200:
+                    continue
+                res = (resp.json().get("chart") or {}).get("result") or []
+                if not res:
+                    continue
+                meta_px = (res[0].get("meta") or {}).get("regularMarketPrice")
+                closes = (((res[0].get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+                raw_px = meta_px if (meta_px is not None and float(meta_px) > 0) else next(
+                    (c for c in reversed(closes) if c is not None and float(c) > 0), None
+                )
+                if raw_px is not None and float(raw_px) > 0:
+                    val = Decimal(str(round(float(raw_px), 4)))
+                    return FXRateRecord(
+                        from_currency=from_curr,
+                        to_currency=to_curr,
+                        rate=val,
+                        source="YAHOO_CHART_V8_LIVE",
+                        timestamp=now_iso,
+                        is_stale=False,
+                        conversion_path=f"{yf_ticker} chart v8",
+                    )
+        except Exception as e:
+            log.debug("Yahoo Chart v8 FX fetch failed for %s: %s", yf_ticker, e)
+
+        # Secondary fallback: yfinance library
         try:
             import yfinance as yf
             t = yf.Ticker(yf_ticker)

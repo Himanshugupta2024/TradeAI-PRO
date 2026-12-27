@@ -201,6 +201,9 @@ def fetch_public_rss_news(
 
     sym_u = str(symbol or "").strip().upper()
     sources = [s for s in PUBLIC_RSS_SOURCES if (not mkt_u or mkt_u in s["markets"])]
+    # Keep RBI Press Releases off non-INR global FX pairs (e.g. EUR/USD, GBP/USD, USD/JPY)
+    if mkt_u == "FOREX" and "INR" not in sym_u:
+        sources = [s for s in sources if s["name"] != "RBI Press Releases"]
     if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") or sym_u:
         clean_hint = _GOOGLE_QUERY_HINTS.get(sym_u)
         if clean_hint:

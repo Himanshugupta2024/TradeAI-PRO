@@ -84,6 +84,41 @@ def get_mcx_session_status(dt: Optional[datetime] = None) -> Dict[str, Any]:
     }
 
 
+def get_global_commodity_session_status(dt: Optional[datetime] = None) -> Dict[str, Any]:
+    """Return London / New York COMEX global commodities session status (UTC, Mon–Fri)."""
+    now = dt or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now_utc = now.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now.astimezone(timezone.utc)
+    if now_utc.weekday() >= 5:
+        return {
+            "is_open": False,
+            "session": "WEEKEND_CLOSED",
+            "label": "Global COMEX/LBMA Closed (Weekend)",
+            "hours_utc": "London 08:00–16:30 · NY/COMEX 13:20–22:00 UTC",
+            "source": "GLOBAL_HOURS_REF",
+        }
+    hm = now_utc.hour * 60 + now_utc.minute
+    london = 480 <= hm < 990
+    ny = 800 <= hm < 1320
+    if london and ny:
+        sess, lbl = "LONDON_NY_OVERLAP", "London + NY Overlap (Peak Liquidity)"
+    elif ny:
+        sess, lbl = "NEW_YORK_COMEX", "NY / COMEX Session Active"
+    elif london:
+        sess, lbl = "LONDON_BULLION", "London Session Active"
+    else:
+        sess, lbl = "ASIA_GLOBEX", "Asia / Globex Off-Peak Session"
+    return {
+        "is_open": True,
+        "session": sess,
+        "label": lbl,
+        "hours_utc": "London 08:00–16:30 · NY/COMEX 13:20–22:00 UTC",
+        "source": "GLOBAL_HOURS_REF",
+    }
+
+
 def get_fx_usd_inr() -> Tuple[Optional[float], str]:
     """Fetch USD/INR rate and provenance via FXRateService (no fabricated fallback)."""
     try:

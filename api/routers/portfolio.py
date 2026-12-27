@@ -836,25 +836,24 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
         return d or "LONG"
 
     def _sector_for_symbol(symbol: str) -> str:
-
         sym = str(symbol or "")
-
         if "/" in sym:
-
             return "Crypto"
-
-        base = sym.replace(".NS", "")
-
-        if base in getattr(settings, "NSE_SECTOR_MAP", {}):
-
-            return settings.NSE_SECTOR_MAP.get(base, "Others")
-
         try:
-
-            return svc._get_sector_for_symbol(base)
-
+            from agents.execution.currency import resolve_instrument_identity
+            ac, _, _ = resolve_instrument_identity(sym)
+            if ac == "CRYPTO":
+                return "Crypto"
+            if ac == "FOREX":
+                return "Forex"
         except Exception:
-
+            pass
+        base = sym.replace(".NS", "")
+        if base in getattr(settings, "NSE_SECTOR_MAP", {}):
+            return settings.NSE_SECTOR_MAP.get(base, "Others")
+        try:
+            return svc._get_sector_for_symbol(base)
+        except Exception:
             return "Others"
 
     engine = await _get_account_engine(account_id)
@@ -879,7 +878,44 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
 
     sector_exposure: dict[str, float] = defaultdict(float)
 
+    from agents.execution.currency import (
+        FXRateService,
+        quantize_inr,
+        resolve_instrument_identity,
+    )
+
+    needed_fx_quotes: set[str] = set()
+    trade_quote_meta: list[tuple[str, float]] = []
     for t in open_trades:
+        _, auto_quote, _ = resolve_instrument_identity(t.get("symbol", ""))
+        quote_curr = str(t.get("quote_currency") or auto_quote or "INR").upper()
+        stored_fx = _safe_float(t.get("fx_rate_at_entry") or t.get("entry_fx_rate"), 0.0)
+        if not math.isfinite(stored_fx):
+            stored_fx = 0.0
+        trade_quote_meta.append((quote_curr, stored_fx))
+        if quote_curr != "INR" and stored_fx <= 0:
+            needed_fx_quotes.add(quote_curr)
+
+    def _resolve_fx_map(quotes: set[str]) -> dict[str, float]:
+        resolved: dict[str, float] = {}
+        svc_fx = FXRateService.get_instance()
+        for qc in quotes:
+            try:
+                fx_rec = svc_fx.get_fx_rate(qc, "INR", allow_stale=True)
+                rate_val = float(fx_rec.rate)
+                resolved[qc] = (
+                    rate_val
+                    if (math.isfinite(rate_val) and rate_val > 0)
+                    else (85.0 if qc in ("USD", "USDT") else 1.0)
+                )
+            except Exception as exc:
+                logger.debug("[Portfolio] FX lookup fallback for %s->INR: %s", qc, exc)
+                resolved[qc] = 85.0 if qc in ("USD", "USDT") else 1.0
+        return resolved
+
+    live_fx_map = await asyncio.to_thread(_resolve_fx_map, needed_fx_quotes) if needed_fx_quotes else {}
+
+    for t, (quote_curr, stored_fx) in zip(open_trades, trade_quote_meta):
 
         symbol = t["symbol"]
 
@@ -897,9 +933,17 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
 
         unrealized = _safe_float(t.get("unrealized_pnl"), 0.0)
 
-        initial_risk = abs(entry - stop_loss) * max(initial_qty, 0.0)
+        if quote_curr == "INR":
+            fx_to_inr = 1.0
+        elif stored_fx > 0:
+            fx_to_inr = stored_fx
+        else:
+            fx_to_inr = live_fx_map.get(quote_curr, 85.0 if quote_curr in ("USD", "USDT") else 1.0)
 
-        open_risk = abs(entry - stop_loss) * max(quantity, 0.0)
+        initial_risk_native = abs(entry - stop_loss) * max(initial_qty, 0.0)
+        open_risk_native = abs(entry - stop_loss) * max(quantity, 0.0)
+        initial_risk = float(quantize_inr(initial_risk_native * fx_to_inr))
+        open_risk = float(quantize_inr(open_risk_native * fx_to_inr))
 
         total_open_risk += open_risk
 
@@ -955,13 +999,18 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
 
         row["direction"] = direction
 
-        row["current_price"] = round(current_close, 2)
+        px_dec = 2 if abs(current_close) >= 10 else 6
+        row["current_price"] = round(current_close, px_dec)
 
         row["unrealized_pnl"] = round(unrealized, 2)
 
         row["initial_risk"] = round(initial_risk, 2)
 
         row["open_risk"] = round(open_risk, 2)
+
+        row["open_risk_native"] = round(open_risk_native, 4 if quote_curr != "INR" else 2)
+
+        row["quote_currency"] = quote_curr
 
         row["r_multiple"] = round(r_multiple, 3)
 
@@ -1063,7 +1112,14 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
         _safe_float(getattr(engine, "capital", 0.0), 0.0) + float(total_unrealized),
     )
 
-    series = list(curve_values)
+    base_initial_cap = _safe_float(getattr(engine, "initial_capital", 0.0), 0.0)
+    stale_pre_rebase_baseline = (
+        not inr_closed_trades
+        and len(curve_values) == 1
+        and base_initial_cap > 0
+        and abs(curve_values[0] - base_initial_cap) > 1.0
+    )
+    series = [base_initial_cap] if stale_pre_rebase_baseline else list(curve_values)
 
     series.append(current_value)
 
@@ -1478,4 +1534,214 @@ async def get_performance():
         "symbol_breakdown": symbol_breakdown,
         "recent_trades": list(reversed(closed_trades[-50:])),
     }
+
+
+def _classify_desk_market(symbol: str, asset_hint: str = "") -> str:
+    hint = str(asset_hint or "").strip().upper()
+    sym = str(symbol or "").strip().upper()
+    if hint in ("CRYPTO", "FOREX", "COMMODITY"):
+        return hint
+    if hint in ("ORDERBLOCK", "FNO", "INDEX_MOVERS", "NSE", "NSE_EQUITY", "EQUITY"):
+        return "NSE"
+    if any(sym.startswith(r) or r in sym for r in ("GC=F", "SI=F", "CL=F", "BZ=F", "NG=F", "HG=F", "XAU", "XAG", "GOLD", "SILVER", "CRUDE", "BRENT", "NATGAS", "NATURALGAS", "COPPER")):
+        return "COMMODITY"
+    from agents.execution.currency import resolve_instrument_identity
+
+    ac, _, _ = resolve_instrument_identity(sym)
+    if ac in ("CRYPTO", "FOREX"):
+        return ac
+    return "NSE"
+
+
+def _binance_stream_sym(symbol: str, bucket: str) -> Optional[str]:
+    if bucket != "CRYPTO":
+        return None
+    clean = str(symbol or "").upper().replace("/", "").replace("-", "").replace("_", "")
+    if not clean:
+        return None
+    if clean.endswith("USDT"):
+        return clean.lower()
+    if clean.endswith("USD") and len(clean) > 3:
+        return f"{clean[:-3]}USDT".lower()
+    return f"{clean}usdt"
+
+
+@router.get("/api/paper/desk")
+async def get_paper_desk(
+    response: Response,
+    limit: int = Query(50, ge=1, le=100),
+    account_id: str = Depends(get_authenticated_account),
+):
+    """Unified Global-First Paper Trading Desk snapshot (read-only, paper-only, zero cache)."""
+    from decimal import Decimal, ROUND_HALF_UP
+    from agents.execution.currency import (
+        FXRateService,
+        quantize_inr,
+        resolve_instrument_identity,
+        to_decimal,
+    )
+
+    response.headers["Cache-Control"] = "private, no-store, must-revalidate"
+
+    portfolio = await get_portfolio(account_id=account_id)
+    trades_res = await get_trades(limit=limit, include_legacy=True, account_id=account_id)
+    engine = await _get_account_engine(account_id)
+
+    def _build_extras() -> dict:
+        fx_rate = Decimal("85.0")
+        fx_meta = {
+            "usd_inr_rate": 85.0,
+            "source": "CONFIG_FALLBACK_DEFAULT",
+            "is_stale": True,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            fx_rec = FXRateService.get_instance().get_fx_rate("USD", "INR", allow_stale=True)
+            if fx_rec.rate > 0:
+                fx_rate = fx_rec.rate
+                fx_meta = {
+                    "usd_inr_rate": float(fx_rec.rate.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+                    "source": fx_rec.source,
+                    "is_stale": bool(fx_rec.is_stale),
+                    "timestamp": fx_rec.timestamp,
+                }
+        except Exception as exc:
+            logger.debug("[PaperDesk] FX fetch fallback: %s", exc)
+
+        def _usd(inr_val: Any) -> float:
+            if fx_rate <= 0:
+                return 0.0
+            return float((to_decimal(inr_val) / fx_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+        stats_raw = engine.get_stats() if hasattr(engine, "get_stats") else {}
+        risk_raw = engine.get_risk_state() if hasattr(engine, "get_risk_state") else {}
+
+        base_cap_d = quantize_inr(getattr(engine, "initial_capital", stats_raw.get("initial_capital", 100000.0)))
+        cash_cap_d = quantize_inr(getattr(engine, "capital", stats_raw.get("capital", 100000.0)))
+        total_eq_d = quantize_inr(portfolio.get("total_portfolio_value", cash_cap_d))
+        unrealized_d = quantize_inr(portfolio.get("total_unrealized_pnl", 0.0))
+        realized_d = quantize_inr(stats_raw.get("total_pnl", 0.0))
+        open_risk_d = quantize_inr(portfolio.get("total_open_risk", 0.0))
+
+        heat_pct = 0.0
+        try:
+            heat_pct = round(float(engine.get_portfolio_heat_pct()) * 100.0, 2)
+        except Exception:
+            heat_pct = 0.0
+
+        open_trades_enriched = []
+        for row in (portfolio.get("open_positions") or []):
+            r = dict(row)
+            sym = str(r.get("symbol") or "").upper()
+            bucket = _classify_desk_market(sym, r.get("market") or r.get("asset_class") or "")
+            _, auto_quote, _ = resolve_instrument_identity(sym)
+            quote_curr = str(r.get("quote_currency") or ("USD" if bucket == "COMMODITY" else auto_quote)).upper()
+            entry_px = _safe_float(r.get("entry_price"), 0.0)
+            cur_px = _safe_float(r.get("current_price"), entry_px)
+            qty = _safe_float(r.get("quantity"), 0.0)
+            direction = str(r.get("direction") or "LONG").upper()
+            native_pnl = (cur_px - entry_px) * qty if direction in ("LONG", "BUY") else (entry_px - cur_px) * qty
+            if quote_curr == "INR" and r.get("unrealized_pnl") is not None:
+                native_pnl = _safe_float(r.get("unrealized_pnl"), native_pnl)
+            r["market_bucket"] = bucket
+            r["quote_currency"] = quote_curr
+            r["native_entry"] = entry_px
+            r["native_sl"] = _safe_float(r.get("stop_loss"), 0.0)
+            r["native_tp"] = _safe_float(r.get("target"), 0.0)
+            r["native_current"] = cur_px
+            r["native_unrealized_pnl"] = round(native_pnl, 4 if quote_curr != "INR" else 2)
+            r["unrealized_pnl_inr"] = float(quantize_inr(r.get("unrealized_pnl", 0.0)))
+            r["unrealized_pnl_usd"] = _usd(r.get("unrealized_pnl", 0.0))
+            r["live_stream_symbol"] = _binance_stream_sym(sym, bucket)
+            open_trades_enriched.append(r)
+
+        alerts_active = []
+        alerts_closed = []
+        alerts_stats = {}
+        try:
+            from agents.execution.signal_lifecycle import list_paper_alerts
+
+            al_res = list_paper_alerts(limit=50)
+            alerts_stats = al_res.get("stats") or {}
+            closed_set = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
+            for a in (al_res.get("alerts") or []):
+                ac = dict(a)
+                bkt = _classify_desk_market(ac.get("symbol", ""), ac.get("market", ""))
+                ac["market_bucket"] = bkt
+                ac["live_stream_symbol"] = _binance_stream_sym(ac.get("symbol", ""), bkt)
+                if ac.get("status") in closed_set:
+                    alerts_closed.append(ac)
+                else:
+                    alerts_active.append(ac)
+        except Exception as exc:
+            logger.debug("[PaperDesk] paper_alerts unavailable: %s", exc)
+
+        learning_summary = {"status": "unavailable", "markets": [], "ml_gate": {"approved": False}}
+        try:
+            from agents.analytics.feedback_loop import get_multi_market_learning_status
+
+            ls = get_multi_market_learning_status()
+            learning_summary = {
+                "status": ls.get("status", "ok"),
+                "unlock_min_trades": ls.get("unlock_min_trades", 30),
+                "total_paper_forward_trades": ls.get("total_paper_forward_trades", 0),
+                "ml_gate": ls.get("ml_gate") or {"approved": False},
+                "markets": ls.get("markets") or [],
+            }
+        except Exception as exc:
+            logger.debug("[PaperDesk] learning_summary unavailable: %s", exc)
+
+        closed_hist = []
+        for t in (trades_res if isinstance(trades_res, list) else (trades_res.get("trades") or [])):
+            td = dict(t)
+            td["market_bucket"] = _classify_desk_market(td.get("symbol", ""), td.get("market") or td.get("asset_class") or "")
+            td["record_kind"] = "TRADE"
+            closed_hist.append(td)
+
+        return {
+            "status": "ok",
+            "paper_only": True,
+            "account_id": account_id,
+            "fx": fx_meta,
+            "equity": {
+                "initial_capital_inr": float(base_cap_d),
+                "cash_capital_inr": float(cash_cap_d),
+                "total_equity_inr": float(total_eq_d),
+                "unrealized_pnl_inr": float(unrealized_d),
+                "realized_pnl_inr": float(realized_d),
+                "open_risk_inr": float(open_risk_d),
+                "capital_usd": _usd(cash_cap_d),
+                "equity_usd": _usd(total_eq_d),
+                "unrealized_usd": _usd(unrealized_d),
+                "realized_usd": _usd(realized_d),
+                "open_risk_usd": _usd(open_risk_d),
+            },
+            "risk_state": {
+                "open_positions_count": len(open_trades_enriched),
+                "max_positions": 5,
+                "consecutive_losses_today": int(risk_raw.get("consecutive_losses", getattr(engine, "_consecutive_losses", 0)) or 0),
+                "max_consecutive_losses": 3,
+                "circuit_breaker_active": bool(risk_raw.get("circuit_breaker_active", getattr(engine, "_circuit_breaker_active", False))),
+                "circuit_breaker_reason": str(risk_raw.get("circuit_breaker_reason", getattr(engine, "_circuit_breaker_reason", "")) or ""),
+                "heat_pct": heat_pct,
+                "valuation_status": portfolio.get("valuation_status", "UNKNOWN"),
+                "unpriced_quotes_count": portfolio.get("unpriced_quotes_count", 0),
+            },
+            "risk_metrics": portfolio.get("risk_metrics") or {},
+            "drawdown": portfolio.get("drawdown") or {},
+            "concentration_warnings": portfolio.get("concentration_warnings") or [],
+            "pnl_attribution_today": portfolio.get("pnl_attribution") or {},
+            "pnl_attribution": portfolio.get("pnl_attribution") or {},
+            "open_trades": open_trades_enriched,
+            "paper_alerts": {
+                "active": alerts_active,
+                "closed": alerts_closed,
+                "stats": alerts_stats,
+            },
+            "closed_history": closed_hist,
+            "learning_summary": learning_summary,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    return await asyncio.to_thread(_build_extras)
 

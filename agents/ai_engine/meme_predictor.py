@@ -1,8 +1,9 @@
 """
-Advanced Meme Coin Predictor with ML-based confidence scoring.
+Meme Coin Heuristic Multi-Factor Predictor.
 
-Combines technical indicators, on-chain metrics, social sentiment,
-and historical pattern recognition for more accurate predictions.
+Combines technical indicators, momentum, DEX risk filters, news sentiment,
+and simple price-action pattern rules using fixed transparent weights.
+NOT a trained ML model (honestly tagged `is_ml_trained=False`).
 """
 
 import logging
@@ -80,8 +81,11 @@ class MemePredictor:
                 signal = "SKIP"
                 base_conf = 0.0
                 
-        # Build reasoning
+        # Build reasoning (transparent heuristic multi-factor — NOT trained ML)
         metadata = {
+            "model_type": "HEURISTIC_MULTI_FACTOR",
+            "is_ml_trained": False,
+            "weights": dict(weights),
             "scores": scores,
             "features": {
                 "volatility": round(features["volatility"], 2),

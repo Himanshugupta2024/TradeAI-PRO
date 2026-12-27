@@ -459,15 +459,17 @@ def get_forex_ohlcv(
         if age_minutes < settings.FOREX_CACHE_MINUTES:
             return cached["df"].copy()
 
+    min_bars = min(20, max(1, int(outputsize)))
+
     # Fast keyless fetch via direct Yahoo Chart v8 (avoids yfinance SQLite tz-cache bug)
     v8_df = _fetch_ohlcv_yahoo_chart_v8(symbol, interval, outputsize)
-    if not v8_df.empty and len(v8_df) >= 20:
+    if not v8_df.empty and len(v8_df) >= min_bars:
         _ohlcv_cache[cache_key] = {"df": v8_df.copy(), "fetched_at": time.time()}
         return v8_df
 
     # Secondary keyless yfinance fallback
     yf_df = _fetch_ohlcv_yfinance(symbol, interval, outputsize)
-    if not yf_df.empty and len(yf_df) >= 20:
+    if not yf_df.empty and len(yf_df) >= min_bars:
         _ohlcv_cache[cache_key] = {"df": yf_df.copy(), "fetched_at": time.time()}
         return yf_df
 
@@ -475,6 +477,8 @@ def get_forex_ohlcv(
     if is_twelve_data_backed_off() or not _increment_api_calls(1):
         if cached:
             return cached["df"].copy()
+        if not v8_df.empty:
+            return v8_df
         return yf_df if not yf_df.empty else pd.DataFrame()
 
     base_url = "https://api.twelvedata.com/time_series"
@@ -491,7 +495,11 @@ def get_forex_ohlcv(
     if not df.empty:
         return df
 
-    return cached["df"].copy() if cached else pd.DataFrame()
+    if cached:
+        return cached["df"].copy()
+    if not v8_df.empty:
+        return v8_df
+    return yf_df if not yf_df.empty else pd.DataFrame()
 
 
 def _fetch_ohlcv_with_retry(

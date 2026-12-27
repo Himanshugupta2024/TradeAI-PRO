@@ -22,6 +22,8 @@ MAX_LOG_LOSS = 0.6800
 MAX_ECE = 0.0600
 
 DEFAULT_META_PATH = Path("models/model_meta.json")
+DEFAULT_CRYPTO_META_PATH = Path("models/crypto/model_meta.json")
+FALLBACK_CRYPTO_META_PATH = Path("crypto_models/model_meta.json")
 
 
 def evaluate_model_promotion_gate(
@@ -104,4 +106,32 @@ def load_active_ml_gate(meta_path: Path = DEFAULT_META_PATH) -> Dict[str, Any]:
         return evaluate_model_promotion_gate(data)
     except Exception as exc:
         logger.warning("[MLGate] Failed reading %s: %s", meta_path, exc)
+        return evaluate_model_promotion_gate(None)
+
+
+def load_active_crypto_ml_gate(meta_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Load dedicated Crypto bundle metadata (`models/crypto/model_meta.json` or `crypto_models/model_meta.json`) fail-closed."""
+    try:
+        candidates = [meta_path] if meta_path is not None else [DEFAULT_CRYPTO_META_PATH, FALLBACK_CRYPTO_META_PATH]
+        chosen = next((p for p in candidates if p is not None and p.exists()), candidates[0])
+        if chosen is None or not chosen.exists():
+            return {
+                "approved": False,
+                "ml_weight": 0.0,
+                "badge": "Crypto ML Not Trained (rules active)",
+                "reasons": [f"{chosen} missing — run scripts/train_and_publish.py --asset-type crypto"],
+                "metrics": {},
+            }
+        data = json.loads(chosen.read_text(encoding="utf-8"))
+        if str(data.get("asset_type") or "").lower() != "crypto":
+            return {
+                "approved": False,
+                "ml_weight": 0.0,
+                "badge": "Crypto ML Gated (wrong asset_type)",
+                "reasons": [f"Expected asset_type=crypto, got {data.get('asset_type')}"],
+                "metrics": {},
+            }
+        return evaluate_model_promotion_gate(data)
+    except Exception as exc:
+        logger.warning("[MLGate] Failed reading Crypto meta %s: %s", meta_path, exc)
         return evaluate_model_promotion_gate(None)

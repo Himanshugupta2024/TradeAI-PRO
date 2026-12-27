@@ -260,6 +260,8 @@ class TrackPaperAlertRequest(BaseModel):
     quality_score: Optional[float] = None
     auto_log_feedback: bool = True
     trigger_immediately: bool = False
+    leverage: Optional[float] = 1.0
+    margin_mode: Optional[str] = "ISOLATED"
 
 
 class DynamicSlTpRequest(BaseModel):
@@ -669,14 +671,89 @@ async def get_paper_alerts_route(response: Response, limit: int = 25):
     return await asyncio.to_thread(list_paper_alerts, limit)
 
 
+def _enrich_alert_metadata_from_bars(payload: dict) -> dict:
+    """Populate real deterministic `regime_at_entry` + `quality_score` from completed bars when missing."""
+    import os
+
+    out = dict(payload)
+    reg_raw = str(out.get("regime_at_entry") or "UNKNOWN").strip().upper()
+    qs_raw = out.get("quality_score")
+    needs_reg = reg_raw in ("", "UNKNOWN", "NONE")
+    needs_qs = qs_raw is None or (isinstance(qs_raw, (int, float)) and float(qs_raw) <= 0.0)
+    if not (needs_reg or needs_qs):
+        out.setdefault("metadata_source", "CLIENT")
+        return out
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return out
+
+    mkt = str(out.get("market") or "CRYPTO").strip().upper()
+    sym = str(out.get("symbol") or "").strip().upper()
+    tf = str(out.get("timeframe") or "1h").strip().lower()
+    direction = str(out.get("direction") or "LONG").strip().upper()
+    if not sym:
+        return out
+    try:
+        from agents.execution.dynamic_sl_tp import analyze_regime_details
+        from agents.market_intelligence.chart_patterns import analyze_technical_confluence
+        from scripts.evaluate_signal_edge import _drop_forming_bars, _fetch_binance, _fetch_yahoo_chart
+
+        bars = None
+        if mkt == "CRYPTO":
+            b_sym = sym.replace("/", "")
+            if not b_sym.endswith("USDT"):
+                b_sym = f"{b_sym}USDT"
+            b_tf = tf if tf in ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d") else "1h"
+            bars = _fetch_binance(b_sym, b_tf, 120)
+        elif mkt == "FOREX":
+            c = sym.replace("/", "").replace("_", "")
+            yf_sym = f"{c}=X" if len(c) == 6 and not c.endswith("=X") else sym
+            yf_tf = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}.get(tf, "60m")
+            bars = _fetch_yahoo_chart(yf_sym, "60d" if yf_tf != "1d" else "1y", yf_tf, 120)
+        elif mkt == "COMMODITY":
+            yf_map = {"GOLD": "GC=F", "SILVER": "SI=F", "CRUDEOIL": "CL=F", "BRENT": "BZ=F", "NATURALGAS": "NG=F", "COPPER": "HG=F"}
+            yf_tf = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}.get(tf, "60m")
+            bars = _fetch_yahoo_chart(yf_map.get(sym, sym), "60d" if yf_tf != "1d" else "1y", yf_tf, 120)
+        if not bars or len(bars.get("c") or []) < 25:
+            return out
+        bars, _ = _drop_forming_bars(bars, tf)
+        if len(bars.get("c") or []) < 25:
+            return out
+
+        if needs_reg:
+            reg_info = analyze_regime_details(
+                closes=bars["c"],
+                highs=bars["h"],
+                lows=bars["l"],
+                volumes=bars.get("v") or (),
+            )
+            reg_name = str(reg_info.get("regime") or "").strip().upper()
+            if reg_name and reg_name != "UNKNOWN":
+                out["regime_at_entry"] = reg_name
+        if needs_qs:
+            ta = analyze_technical_confluence(
+                opens=bars["o"], highs=bars["h"], lows=bars["l"], closes=bars["c"],
+                volumes=bars.get("v") or (), proposed_direction=direction,
+            )
+            if ta.get("status") == "OK":
+                b_sc = int(ta.get("bull_score") or 0)
+                s_sc = int(ta.get("bear_score") or 0)
+                diff = (b_sc - s_sc) if direction == "LONG" else (s_sc - b_sc)
+                out["quality_score"] = float(max(10, min(95, 50 + diff * 6)))
+        out["metadata_source"] = "AUTO_ENRICHED_BARS"
+    except Exception as exc:
+        logger.debug("[PaperAlerts] Auto metadata enrich skipped for %s: %s", sym, exc)
+    return out
+
+
 @router.post("/api/paper-alerts/track")
 async def track_paper_alert_route(req: TrackPaperAlertRequest, response: Response):
     """Register a validated paper setup (min R:R >= 1.5x, strict geometry)."""
     from agents.execution.signal_lifecycle import format_signal_card_text, track_paper_signal
 
     response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    payload = await asyncio.to_thread(_enrich_alert_metadata_from_bars, req.model_dump())
     try:
-        alert = await asyncio.to_thread(track_paper_signal, req.model_dump())
+        alert = await asyncio.to_thread(track_paper_signal, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "tracked", "alert": alert, "card_text": format_signal_card_text(alert), "paper_only": True}
@@ -737,7 +814,10 @@ async def get_ta_analysis_route(
             ta = {
                 "status": "DATA_UNAVAILABLE",
                 "ta_bias": "UNKNOWN",
+                "htf_bias": "UNKNOWN",
+                "mtf_aligned": None,
                 "patterns": [],
+                "all_patterns_count": 0,
                 "candle_patterns": [],
                 "divergences": [],
                 "conflicts": [],
@@ -746,6 +826,21 @@ async def get_ta_analysis_route(
                 "paper_only": True,
             }
         else:
+            htf_closes = []
+            try:
+                if mkt_u == "CRYPTO" and tf in ("5m", "15m", "30m", "1h"):
+                    hb = _fetch_binance(b_sym, "4h", 90)
+                    if hb:
+                        hb, _ = _drop_forming_bars(hb, "4h")
+                        htf_closes = hb.get("c") or []
+                elif mkt_u != "CRYPTO" and tf in ("5m", "15m", "30m", "1h", "4h"):
+                    hb = _fetch_yahoo_chart(yf_sym, "1y", "1d", 120)
+                    if hb:
+                        hb, _ = _drop_forming_bars(hb, "1d")
+                        htf_closes = hb.get("c") or []
+            except Exception:
+                htf_closes = []
+
             ta = analyze_technical_confluence(
                 opens=bars["o"],
                 highs=bars["h"],
@@ -753,18 +848,64 @@ async def get_ta_analysis_route(
                 closes=bars["c"],
                 volumes=bars["v"],
                 proposed_direction=direction,
+                htf_closes=htf_closes,
             )
             ta["source"] = src
             ta["forming_bars_dropped"] = dropped
             ta["last_completed_bar_ts"] = bars["t"][-1].isoformat() if bars.get("t") else None
 
         news = get_market_news_intelligence(market=mkt_u, symbol=sym_u)
+        derivatives = None
+        if mkt_u == "CRYPTO":
+            try:
+                from agents.data_ingestion.crypto_derivatives import fetch_crypto_derivatives_snapshot
+
+                derivatives = fetch_crypto_derivatives_snapshot(sym_u)
+            except Exception as d_exc:
+                logger.debug("[TAAnalysis] Crypto derivatives skipped for %s: %s", sym_u, d_exc)
+
+        cot_positioning = None
+        global_session = None
+        spot_gold_paxg = None
+        if mkt_u in ("FOREX", "COMMODITY"):
+            try:
+                from agents.macro.cot_fetcher import get_cached_cot_summary
+
+                cot_positioning = get_cached_cot_summary(sym_u, allow_live_refresh=True)
+            except Exception:
+                cot_positioning = {"status": "UNAVAILABLE"}
+        if mkt_u == "COMMODITY":
+            try:
+                from agents.data_ingestion.commodity_fetcher import get_global_commodity_session_status
+
+                global_session = get_global_commodity_session_status()
+            except Exception:
+                global_session = None
+            if sym_u in ("GOLD", "GC=F", "XAUUSD", "XAU/USD"):
+                try:
+                    pb = _fetch_binance("PAXGUSDT", "1h", 30)
+                    if pb and pb.get("c"):
+                        pb, _ = _drop_forming_bars(pb, "1h")
+                        if pb.get("c"):
+                            spot_gold_paxg = {
+                                "symbol": "PAXGUSDT",
+                                "price": round(float(pb["c"][-1]), 2),
+                                "volume_1h": round(float(pb["v"][-1]), 2),
+                                "source": "BINANCE_SPOT_PAXG_PROXY (not COMEX/MCX)",
+                                "as_of_utc": pb["t"][-1].isoformat(),
+                            }
+                except Exception:
+                    spot_gold_paxg = None
         return {
             "status": "OK" if ta.get("status") == "OK" else "DEGRADED",
             "market": mkt_u,
             "symbol": sym_u,
             "timeframe": tf,
             "ta": ta,
+            "derivatives": derivatives,
+            "cot_positioning": cot_positioning,
+            "global_session": global_session,
+            "spot_gold_paxg": spot_gold_paxg,
             "news": {
                 "status": news.get("status"),
                 "sentiment": news.get("sentiment"),

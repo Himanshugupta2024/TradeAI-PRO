@@ -77,7 +77,7 @@
         const tag = qSrc === 'TWELVE_DATA' ? 'LIVE' : 'DELAYED';
         const tagCls = qSrc === 'TWELVE_DATA' ? 'bull' : 'warn';
         const tsStr = item.as_of_utc ? new Date(item.as_of_utc).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—';
-        return `<div class="ob-metric-box" role="button" tabindex="0" title="Load ${esc(item.symbol)} chart" onclick="window.loadFxChart && window.loadFxChart('${esc(item.symbol)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.loadFxChart&&window.loadFxChart('${esc(item.symbol)}');}" style="min-width:0;cursor:pointer;">
+        return `<div class="ob-metric-box" role="button" tabindex="0" title="Load ${esc(item.symbol)} chart" data-fx-symbol="${esc(item.symbol)}" style="min-width:0;cursor:pointer;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
             <span style="font-weight:700;color:var(--text-1);">${esc(item.symbol)}</span>
             <span class="ob-badge ${tagCls}" style="font-size:0.56rem;padding:1px 5px;">${tag}</span>
@@ -95,6 +95,18 @@
           <span>Paper-only quotes · Session: ${esc(data.fx_session || '—')} (${data.fx_market_open ? 'OPEN' : 'WEEKEND / CLOSED'})</span>
           <span>${esc(cacheNote)} · Auto-refresh 180s (tab visible)</span>
         </div>`;
+      body.querySelectorAll('[data-fx-symbol]').forEach((tile) => {
+        const sym = tile.dataset.fxSymbol;
+        tile.addEventListener('click', () => {
+          if (window.loadFxChart) window.loadFxChart(sym);
+        });
+        tile.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (window.loadFxChart) window.loadFxChart(sym);
+          }
+        });
+      });
     } catch (err) {
       if (badge) { badge.textContent = 'ERROR'; badge.className = 'ob-badge bear'; }
       body.innerHTML = `<div class="ob-empty">Global live quotes error: ${esc(err.message)}</div>`;
@@ -130,6 +142,84 @@
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.bindOhlcvChartEvents(_fxChart, _fxChartIds, _fxChartOpts);
   }
 
+  async function _loadTaIntelStrip(market, symbol, tf, elId, decFn) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const fmtPx = (v) => (typeof decFn === 'function' ? Number(v).toFixed(decFn(v)) : Number(v).toFixed(2));
+    el.textContent = `Loading ${symbol} (${tf}) TA, chart patterns & global news…`;
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/ta-analysis?market=${encodeURIComponent(market)}&symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.ta) {
+        el.textContent = `TA & news intel unavailable (${res.status}).`;
+        return;
+      }
+      const ta = d.ta || {};
+      const news = d.news || {};
+      const ev = news.event_risk || {};
+      const va = ta.volume_analysis || {};
+      const pats = (ta.patterns || []).map((p) => `${p.pattern}${p.target_measured ? `→${fmtPx(p.target_measured)}` : ''}`)
+        .concat((ta.candle_patterns || []).map((p) => p.pattern))
+        .concat((ta.divergences || []).map((p) => p.type));
+      const biasCls = ta.ta_bias === 'BULLISH' ? 'bull' : (ta.ta_bias === 'BEARISH' ? 'bear' : 'warn');
+      const sentCls = news.sentiment === 'BULLISH' ? 'bull' : (news.sentiment === 'BEARISH' ? 'bear' : 'warn');
+      const htf = ta.htf_bias && ta.htf_bias !== 'UNKNOWN' ? `<span class="ob-badge ${ta.htf_bias === 'BULLISH' ? 'bull' : (ta.htf_bias === 'BEARISH' ? 'bear' : 'warn')}">HTF: ${esc(ta.htf_bias)}</span>` : '';
+      const cot = d.cot_positioning && d.cot_positioning.status === 'CACHED' ? `<span>COT: ${esc(d.cot_positioning.bias)} (${esc(d.cot_positioning.net_position_pct)}%)</span>` : '';
+      const gs = d.global_session ? `<span>${esc(d.global_session.label || '')}</span>` : '';
+      const paxg = d.spot_gold_paxg ? `<span>PAXG Spot: $${esc(fmtPx(d.spot_gold_paxg.price))} (vol ${esc(d.spot_gold_paxg.volume_1h)})</span>` : '';
+      const morePats = (ta.all_patterns_count && ta.all_patterns_count > (ta.patterns || []).length) ? ` (+${ta.all_patterns_count - (ta.patterns || []).length} older)` : '';
+      const canTrack = (ta.ta_bias === 'BULLISH' || ta.ta_bias === 'BEARISH') && Number.isFinite(Number(ta.last_close)) && Number(ta.last_close) > 0 && Number.isFinite(Number(ta.atr14)) && Number(ta.atr14) > 0;
+      const trackDir = ta.ta_bias === 'BULLISH' ? 'LONG' : 'SHORT';
+      const trackBtn = canTrack ? `<button type="button" class="terminal-ghost-btn" style="padding:2px 7px;font-size:0.65rem;" data-ta-track="1" data-market="${esc(market)}" data-symbol="${esc(symbol)}" data-tf="${esc(tf)}" data-dir="${esc(trackDir)}" data-entry="${Number(ta.last_close)}" data-atr="${Number(ta.atr14)}">Track Paper</button>` : '';
+      const heads = (news.top_items || []).slice(0, 2).map((h) => `<span style="opacity:.85;">• ${esc(h.source)}: ${esc(String(h.headline || '').slice(0, 95))}</span>`).join(' ');
+      el.innerHTML = `<div style="display:flex;gap:.45rem;flex-wrap:wrap;align-items:center;">
+          <span class="ob-badge ${biasCls}">TA: ${esc(ta.ta_bias || 'UNKNOWN')}</span>
+          ${htf}
+          <span>Patterns: <strong>${esc(pats.length ? pats.join(', ') : 'None')}</strong>${esc(morePats)}</span>
+          <span>Vol: ${va.vol_ratio != null ? `${esc(va.vol_ratio)}× (${esc(va.confirmation || '')})` : '—'}</span>
+          <span>MACD: ${esc((ta.macd && ta.macd.state) || '—')}</span>
+          <span>RSI: ${esc(ta.rsi14 ?? '—')}</span>
+          ${cot}${paxg}${gs}
+          <span class="ob-badge ${sentCls}">News: ${esc(news.sentiment || 'UNKNOWN')} (${esc(news.fresh_count || 0)})</span>
+          <span>Cal: ${esc(ev.action || 'DATA_UNAVAILABLE')} (${esc(ev.calendar_source || '—')})</span>
+          ${trackBtn}
+        </div>${heads ? `<div style="margin-top:.3rem;display:flex;gap:.65rem;flex-wrap:wrap;font-size:.66rem;">${heads}</div>` : ''}`;
+      const trackEl = el.querySelector('[data-ta-track="1"]');
+      if (trackEl) {
+        trackEl.addEventListener('click', () => {
+          window.trackGlobalTaSetup(
+            trackEl.dataset.market,
+            trackEl.dataset.symbol,
+            trackEl.dataset.tf,
+            trackEl.dataset.dir,
+            Number(trackEl.dataset.entry),
+            Number(trackEl.dataset.atr),
+          );
+        });
+      }
+    } catch (err) {
+      el.textContent = `TA & news intel error: ${err.message}`;
+    }
+  }
+
+  window.trackGlobalTaSetup = async function (market, symbol, tf, direction, entry, atr) {
+    const risk = Math.max(atr * 1.8, entry * 0.0025);
+    const sl = direction === 'LONG' ? entry - risk : entry + risk;
+    const tp1 = direction === 'LONG' ? entry + risk * 1.7 : Math.max(0.000001, entry - risk * 1.7);
+    const tp2 = direction === 'LONG' ? entry + risk * 2.5 : Math.max(0.000001, entry - risk * 2.5);
+    try {
+      const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ market, symbol, timeframe: tf, direction, entry, sl, tp1, tp2, atr, strategy_variant: 'TA_CONFLUENCE', regime_at_entry: 'UNKNOWN', auto_log_feedback: true }),
+      });
+      const d = await res.json().catch(() => ({}));
+      alert(res.ok ? `Paper alert tracked: ${symbol} ${direction} (${d.alert?.id || 'ok'})` : `Blocked: ${d.detail || res.status}`);
+    } catch (e) {
+      alert(`Track failed: ${e.message}`);
+    }
+  };
+
   window.loadFxChart = async function (symbolOverride, tfOverride) {
     _bindFxChartEvents();
     const sel = document.getElementById('fxChartSymbolSelect');
@@ -163,6 +253,7 @@
         badge.className = `ob-badge ${_fxChart.candles.length ? (fresh === 'LIVE' ? 'bull' : 'warn') : 'bear'}`;
       }
       _drawFxChart();
+      void _loadTaIntelStrip('FOREX', _fxChart.symbol, _fxChart.tf, 'fxTaIntelStrip', _fxChartDec);
     } catch (_) {
       _fxChart.candles = [];
       if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'ob-badge bear'; }
@@ -360,6 +451,7 @@
         badge.className = `ob-badge ${_commChart.candles.length ? 'warn' : 'bear'}`;
       }
       _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
+      void _loadTaIntelStrip('COMMODITY', _commChart.symbol, _commChart.tf, 'commTaIntelStrip', _commDec);
     } catch (_) {
       _commChart.candles = [];
       if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'ob-badge bear'; }
@@ -432,7 +524,7 @@
         const dqCls = dqStatus === 'LIVE' ? 'bull' : (dqStatus === 'DELAYED' ? 'warn' : 'bear');
         const trendCls = c.trend === 'BULLISH' ? 'ob-bull' : (c.trend === 'BEARISH' ? 'ob-bear' : '');
         return `
-          <article role="button" tabindex="0" title="Load ${esc(c.symbol)} chart" onclick="window.loadCommodityChart && window.loadCommodityChart('${esc(c.symbol)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.loadCommodityChart&&window.loadCommodityChart('${esc(c.symbol)}');}" style="background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:.75rem;cursor:pointer;">
+          <article role="button" tabindex="0" title="Load ${esc(c.symbol)} chart" data-comm-symbol="${esc(c.symbol)}" style="background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:.75rem;cursor:pointer;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.35rem;">
               <div>
                 <strong style="font-size:.88rem;">${esc(c.symbol)}</strong>
@@ -451,6 +543,18 @@
             <div style="font-size:.64rem;color:var(--text-2);margin-top:.38rem;border-top:1px solid var(--border-subtle);padding-top:.28rem;">Ref: ${esc(c.mcx_ref_contract || '—')} · ${esc(c.parity_mode || '')}</div>
           </article>`;
       }).join('') || '<div class="ob-empty">No commodities returned.</div>';
+      gridEl.querySelectorAll('[data-comm-symbol]').forEach((card) => {
+        const sym = card.dataset.commSymbol;
+        card.addEventListener('click', () => {
+          if (window.loadCommodityChart) window.loadCommodityChart(sym);
+        });
+        card.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (window.loadCommodityChart) window.loadCommodityChart(sym);
+          }
+        });
+      });
 
       if (riskEl) {
         const rRows = items.map((c) => {
@@ -647,7 +751,7 @@
       const oos = s.splits && s.splits.oos;
       const oosTxt = oos ? `${oos.expectancy_r >= 0 ? '+' : ''}${oos.expectancy_r}R (${oos.trades})` : 'N/A';
       const statusPill = s.status === 'OK' ? '' : ' <span class="ob-badge muted" style="font-size:.58rem;">LOW N</span>';
-      return `<tr style="border-bottom:1px solid var(--border-subtle);cursor:pointer;" onclick="document.getElementById('btLabVariantSel').value='${esc(name)}';window.renderBacktestLabDetails();">
+      return `<tr style="border-bottom:1px solid var(--border-subtle);cursor:pointer;" data-bt-variant="${esc(name)}">
         <td style="padding:5px 4px;font-weight:600;">${esc(name)}${statusPill}</td>
         <td style="padding:5px 4px;text-align:right;">${s.trades}</td>
         <td style="padding:5px 4px;text-align:right;">${s.win_rate_pct}%</td>
@@ -668,6 +772,13 @@
         <th style="text-align:right;padding:4px;">DD</th><th style="text-align:right;padding:4px;">Sharpe</th>
         <th style="text-align:right;padding:4px;">DSR</th><th style="text-align:right;padding:4px;">OOS</th>
       </tr></thead><tbody>${rows}</tbody></table>`;
+    tbl.querySelectorAll('[data-bt-variant]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const sel = document.getElementById('btLabVariantSel');
+        if (sel) sel.value = row.dataset.btVariant;
+        window.renderBacktestLabDetails();
+      });
+    });
   }
 
   window.renderBacktestLabDetails = function () {

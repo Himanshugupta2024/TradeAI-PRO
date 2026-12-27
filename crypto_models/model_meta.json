@@ -1,0 +1,67 @@
+{
+  "feature_set_version": "scale_free_v2",
+  "target_mode": "direction_up",
+  "asset_type": "crypto",
+  "symbols": [
+    "BTC/USDT",
+    "ETH/USDT",
+    "SOL/USDT",
+    "BNB/USDT",
+    "XRP/USDT",
+    "ADA/USDT",
+    "DOGE/USDT",
+    "AVAX/USDT"
+  ],
+  "timeframe": "1d",
+  "horizon_bars": 5,
+  "embargo_bars": 20,
+  "cost_pct": 0.002,
+  "n_train": 7448,
+  "n_val": 2232,
+  "xgboost_val_accuracy": 50.49,
+  "lightgbm_val_accuracy": 51.08,
+  "val_accuracy": 0.5079,
+  "oos_accuracy": 0.3923,
+  "oos_sample_count": 1504,
+  "eval_split": "test_oos",
+  "brier_score": 0.25,
+  "brier_skill_score": -0.0487,
+  "oos_base_rate": 0.3923,
+  "log_loss": 0.6931,
+  "expected_calibration_error": 0.1077,
+  "meta_degenerate": false,
+  "calibrator_degenerate": true,
+  "oos_components": {
+    "xgb_prob": {
+      "acc": 0.6077,
+      "auc": 0.5199,
+      "brier": 0.2459,
+      "log_loss": 0.6849
+    },
+    "lgbm_prob": {
+      "acc": 0.6024,
+      "auc": 0.5053,
+      "brier": 0.2459,
+      "log_loss": 0.685
+    },
+    "logit_prob": {
+      "acc": 0.5519,
+      "auc": 0.5103,
+      "brier": 0.2496,
+      "log_loss": 0.6924
+    },
+    "stat_score": {
+      "acc": 0.5306,
+      "auc": 0.5048,
+      "brier": 0.261,
+      "log_loss": 0.718
+    },
+    "meta_raw": {
+      "acc": 0.5007,
+      "auc": 0.5115,
+      "brier": 0.2574,
+      "log_loss": 0.7093
+    }
+  },
+  "trained_at": "2026-12-27T19:48:36Z"
+}

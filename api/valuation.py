@@ -9,6 +9,8 @@ Exposes stale status, missing symbol counts, and complete currency attribution.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import math
 from typing import Dict, Any, List, Optional
 import pandas as pd
 
@@ -61,8 +63,34 @@ def _quote_age_seconds(timestamp, now=None):
     return max((reference - parsed).total_seconds(), 0.0)
 
 
+def _is_crypto_symbol(symbol: str) -> bool:
+    """Return True for any Crypto symbol format (BTC/USDT, DOGEUSDT, ETH-USDT, etc.)."""
+    asset_class, _, _ = resolve_instrument_identity(symbol)
+    return asset_class == "CRYPTO"
+
+
+def _crypto_norm_key(symbol: str) -> str:
+    if not _is_crypto_symbol(symbol):
+        return ""
+    clean = str(symbol or "").strip().upper().replace("/", "").replace("-", "").replace(" ", "")
+    return clean if clean and clean.isalnum() else ""
+
+
+def _lookup_quote(symbol: str, quote_map: Dict[str, Any]) -> Any:
+    """Exact lookup first, then slashed/unslashed alias lookup for Crypto symbols."""
+    if symbol in quote_map:
+        return quote_map[symbol]
+    norm = _crypto_norm_key(symbol)
+    if not norm:
+        return None
+    for key, val in quote_map.items():
+        if _crypto_norm_key(key) == norm:
+            return val
+    return None
+
+
 def _stale_threshold_seconds(symbol, now=None):
-    if "/" in str(symbol):
+    if "/" in str(symbol) or _is_crypto_symbol(symbol):
         return CRYPTO_MAX_AGE_SEC
     reference = (now or datetime.now(timezone.utc)).astimezone(IST)
     minutes = reference.hour * 60 + reference.minute
@@ -153,14 +181,14 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
                 )
 
     # 2. Check latest market snapshot in runtime_state for missing symbols
-    missing_syms = [t.symbol for t in open_trades if t.symbol not in quotes]
+    missing_syms = [t.symbol for t in open_trades if _lookup_quote(t.symbol, quotes) is None]
     if missing_syms:
         try:
             snap = get_runtime_state("latest_market_snapshot", {}) or {}
             snap_prices = snap.get("prices", {})
             for sym in missing_syms:
-                if sym in snap_prices:
-                    sp = snap_prices[sym]
+                sp = _lookup_quote(sym, snap_prices)
+                if isinstance(sp, dict):
                     ts = snap.get("timestamp") or sp.get("timestamp") or now_iso
                     quotes[sym] = _assess_quote(
                         sym,
@@ -177,15 +205,16 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
     # 3. Resolve missing symbols (and stale ones when the caller asks for a
     #    live refresh) via bounded async lookups. Refreshing is opt-in because
     #    it costs network latency and must not slow down the overview endpoint.
-    refresh_syms = [
-        t.symbol
-        for t in open_trades
+    refresh_syms = []
+    for t in open_trades:
+        existing_q = _lookup_quote(t.symbol, quotes)
         if (
-            t.symbol not in quotes
-            or quotes[t.symbol]["close"] <= 0
-            or (refresh_stale and quotes[t.symbol].get("is_stale"))
-        )
-    ][:MAX_STALE_REFETCH]
+            existing_q is None
+            or existing_q["close"] <= 0
+            or (refresh_stale and existing_q.get("is_stale"))
+        ):
+            refresh_syms.append(t.symbol)
+    refresh_syms = refresh_syms[:MAX_STALE_REFETCH]
     if refresh_syms:
         async def _guarded_quote(symbol: str):
             try:
@@ -213,12 +242,12 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
     # 4. Perform valuation and enrichment across all open trades
     fx_svc = FXRateService.get_instance()
     enriched_trades = []
-    total_unrealized_inr = 0.0
-    total_deployed_margin_inr = 0.0
+    total_unrealized_inr_d = Decimal("0")
+    total_deployed_margin_inr_d = Decimal("0")
     missing_quotes_count = 0
 
     def _is_market_session_open(symbol: str, dt_utc: datetime) -> bool:
-        if "/" in str(symbol):
+        if "/" in str(symbol) or _is_crypto_symbol(symbol):
             return True  # 24/7 crypto
         ref_ist = dt_utc.astimezone(IST)
         try:
@@ -238,7 +267,7 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
         qty = float(t.quantity)
 
         # Quote resolution check
-        q = quotes.get(sym)
+        q = _lookup_quote(sym, quotes)
         if q and q.get("close", 0.0) > 0:
             ltp = float(q["close"])
             quote_source = q.get("source", "UNKNOWN")
@@ -267,27 +296,38 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
             quote_status = "UNPRICED"
             missing_quotes_count += 1
 
-        # Native PnL
-        pnl_per_unit_native = (ltp - entry) if is_long else (entry - ltp)
-        unrealized_native = pnl_per_unit_native * qty
-        unrealized_pct = ((ltp - entry) / entry * 100.0) if entry > 0 else 0.0
+        # Native PnL (Decimal arithmetic to avoid float drift on sub-cent crypto)
+        entry_d = to_decimal(entry)
+        ltp_d = to_decimal(ltp)
+        qty_d = to_decimal(qty)
+        pnl_per_unit_d = (ltp_d - entry_d) if is_long else (entry_d - ltp_d)
+        unrealized_native_d = pnl_per_unit_d * qty_d
+        unrealized_native = float(unrealized_native_d)
+        if entry_d > 0:
+            unrealized_pct = float(((ltp_d - entry_d) / entry_d) * Decimal("100"))
+        else:
+            unrealized_pct = 0.0
         if not is_long:
             unrealized_pct = -unrealized_pct
 
-        # FX Conversion
+        # FX Conversion (preserves Decimal rate from FXRateService)
         try:
             fx_rec = fx_svc.get_fx_rate(quote_curr, base_curr)
-            fx_rate = float(fx_rec.rate)
+            fx_rate_d = to_decimal(fx_rec.rate)
+            fx_rate = float(fx_rate_d)
             fx_source = fx_rec.source
         except Exception:
-            fx_rate = 1.0 if quote_curr == "INR" else 85.0
+            fx_rate_d = Decimal("1.0") if quote_curr == "INR" else Decimal("85.0")
+            fx_rate = float(fx_rate_d)
             fx_source = "EMERGENCY_FALLBACK"
 
-        unrealized_inr = float(quantize_inr(to_decimal(unrealized_native) * to_decimal(fx_rate)))
-        margin_inr = float(quantize_inr(to_decimal(entry * qty) * to_decimal(fx_rate)))
+        unrealized_inr_d = quantize_inr(unrealized_native_d * fx_rate_d)
+        margin_inr_d = quantize_inr(entry_d * qty_d * fx_rate_d)
+        unrealized_inr = float(unrealized_inr_d)
+        margin_inr = float(margin_inr_d)
 
-        total_unrealized_inr += unrealized_inr
-        total_deployed_margin_inr += margin_inr
+        total_unrealized_inr_d += unrealized_inr_d
+        total_deployed_margin_inr_d += margin_inr_d
 
         # Trade dict representation
         t_dict = {
@@ -336,9 +376,11 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
         enriched_trades.append(t_dict)
 
     # Reconciled Summary
+    total_unrealized_inr = float(quantize_inr(total_unrealized_inr_d))
+    total_deployed_margin_inr = float(quantize_inr(total_deployed_margin_inr_d))
     cash = float(engine.capital) if engine else 100000.0
     init_cap = float(engine.initial_capital) if engine else 100000.0
-    total_equity = cash + total_unrealized_inr
+    total_equity = float(quantize_inr(to_decimal(cash) + total_unrealized_inr_d))
     closed_trades = [t for t in engine.trades if t.status != "OPEN"] if engine else []
     realized_total = sum(engine._trade_total_pnl(t) for t in closed_trades) if engine else 0.0
 
@@ -352,7 +394,7 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
         "unrealized_pnl": round(total_unrealized_inr, 2),
         "realized_pnl": round(realized_total, 2),
         "deployed_margin": round(total_deployed_margin_inr, 2),
-        "free_cash": round(max(0.0, cash - total_deployed_margin_inr), 2),
+        "free_cash": round(max(0.0, float(quantize_inr(to_decimal(cash) - total_deployed_margin_inr_d))), 2),
         "open_positions": len(enriched_trades),
         "missing_quotes_count": missing_quotes_count,
         "stale_quotes_count": stale_quotes_count,
@@ -412,35 +454,78 @@ async def _fetch_nse_quote(symbol: str) -> Dict[str, Any]:
     return {}
 
 
+async def _fetch_crypto_quote(symbol: str) -> Dict[str, Any]:
+    """Fetch a live Crypto spot quote from keyless Binance Spot REST (never NSE).
+
+    Tries /api/v3/ticker/price first for low-latency live MTM marks, then falls
+    back to the newest completed 1h candle from /api/v3/klines (forming bar
+    dropped). Returns {} on failure so callers stay honestly UNPRICED.
+    """
+    bsym = _crypto_norm_key(symbol)
+    if not bsym:
+        return {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    from agents.data_ingestion.binance_http import fetch_binance_spot_json
+
+    try:
+        raw_ticker = await asyncio.to_thread(
+            fetch_binance_spot_json,
+            f"/api/v3/ticker/price?symbol={bsym}",
+            timeout=3.0,
+            log=log,
+            context_label="valuation_ticker",
+        )
+        if isinstance(raw_ticker, dict) and raw_ticker.get("price") is not None:
+            px = float(raw_ticker["price"])
+            if math.isfinite(px) and px > 0:
+                return {
+                    "close": px,
+                    "high": px,
+                    "low": px,
+                    "source": "BINANCE_SPOT_TICKER",
+                    "timestamp": now_iso,
+                    "is_stale": False,
+                }
+    except Exception as exc:
+        log.debug("Binance Spot ticker fetch failed for %s: %s", bsym, exc)
+
+    try:
+        from agents.execution.paper_trading import fetch_crypto_completed_bars
+
+        bars = await asyncio.to_thread(fetch_crypto_completed_bars, bsym, "1h", 2, timeout=3.0)
+        if bars:
+            last = bars[-1]
+            return {
+                "close": float(last["close"]),
+                "high": float(last["high"]),
+                "low": float(last["low"]),
+                "source": "BINANCE_SPOT_KLINES",
+                "timestamp": str(last["timestamp"]),
+                "is_stale": False,
+            }
+    except Exception as exc:
+        log.debug("Binance Spot klines fallback failed for %s: %s", bsym, exc)
+
+    return {}
+
+
 async def _fetch_single_quote(symbol: str) -> Dict[str, Any]:
     """Helper to fetch a single quote with venue mapping, timeout, and fail-safe handling."""
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
-        if "/" in symbol:
-            if any(fx in symbol for fx in ("EUR", "GBP", "JPY", "AUD", "CAD", "USD", "INR")) and not symbol.endswith("USDT"):
-                # Forex
-                from agents.data_ingestion.forex_fetcher import get_forex_rate
-                rate = await asyncio.to_thread(get_forex_rate, symbol)
-                if rate > 0:
-                    return {"close": rate, "high": rate, "low": rate, "source": "FOREX_FEED", "timestamp": now_iso, "is_stale": False}
-            else:
-                # Crypto
-                from agents.data_ingestion.binance_fetcher import fetch_historical
-                df = await asyncio.to_thread(fetch_historical, symbol, "1h", 2)
-                if df is not None and not df.empty:
-                    lr = df.iloc[-1]
-                    return {
-                        "close": float(lr["close"]),
-                        "high": float(lr.get("high", lr["close"])),
-                        "low": float(lr.get("low", lr["close"])),
-                        "source": "BINANCE_FEED",
-                        "timestamp": str(lr.get("timestamp", now_iso)),
-                        "is_stale": False,
-                    }
-        else:
-            # NSE Equity — intraday first so an open position is marked to the
-            # current candle instead of the 00:00-stamped daily bar.
-            return await _fetch_nse_quote(symbol)
+        asset_class, _, _ = resolve_instrument_identity(symbol)
+        if asset_class == "CRYPTO":
+            return await _fetch_crypto_quote(symbol)
+        if asset_class == "FOREX" or "/" in symbol:
+            # Forex
+            from agents.data_ingestion.forex_fetcher import get_forex_rate
+            rate = await asyncio.to_thread(get_forex_rate, symbol)
+            if rate > 0:
+                return {"close": rate, "high": rate, "low": rate, "source": "FOREX_FEED", "timestamp": now_iso, "is_stale": False}
+            return {}
+        # NSE Equity — intraday first so an open position is marked to the
+        # current candle instead of the 00:00-stamped daily bar.
+        return await _fetch_nse_quote(symbol)
     except Exception as e:
         log.debug("Quote fetch helper failed for %s: %s", symbol, e)
     return {}

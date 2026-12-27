@@ -22,7 +22,7 @@ import logging
 import statistics
 import asyncio
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Optional, List, Dict, Any
 from collections import OrderedDict, deque
@@ -2370,11 +2370,9 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         ticker_map = {str(t.get("symbol")): t for t in usdt}
 
-        btc_pct = float(
-
-            (ticker_map.get("BTCUSDT") or {}).get("priceChangePercent") or 0.0
-
-        )
+        btc_ticker = ticker_map.get("BTCUSDT") or {}
+        btc_price = float(btc_ticker.get("lastPrice") or btc_ticker.get("price") or 0.0)
+        btc_pct = float(btc_ticker.get("priceChangePercent") or 0.0)
 
         eth_pct = float(
 
@@ -2572,7 +2570,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         horizon = horizon_map.get(timeframe, "6-24h")
 
-        # Hydrate persisted history once on cold start so hit-rate survives Render sleeps.
+        # Hydrate persisted history once on cold start so forward evaluation survives Render sleeps.
         global _CRYPTO_PREDICTION_HISTORY_LOADED
         if not _CRYPTO_PREDICTION_HISTORY_LOADED:
             _CRYPTO_PREDICTION_HISTORY_LOADED = True
@@ -2580,73 +2578,109 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
             if saved_hist and not _CRYPTO_PREDICTION_HISTORY:
                 _CRYPTO_PREDICTION_HISTORY.extend(saved_hist)
 
-        # Resolve previous pending outcome using latest BTC move sign as a proxy.
+        # Real forward-horizon BTC spot resolution (`forward_v2`):
+        # NEVER score against trailing 24h `btc_pct` (circular look-back bug).
+        now_utc = datetime.now(timezone.utc)
+        horizon_sec_map = {"1h": 3600, "4h": 14400, "1d": 86400}
+        append_gap_map = {"1h": 900, "4h": 3600, "1d": 14400}
+        hist_changed = False
 
-        if _CRYPTO_PREDICTION_HISTORY:
-
-            prev = _CRYPTO_PREDICTION_HISTORY[-1]
-
-            if prev.get("actual") is None:
-
-                actual = (
-
-                    "UP" if btc_pct > 0.15 else "DOWN" if btc_pct < -0.15 else "FLAT"
-
-                )
-
-                prev_dir = str(prev.get("direction") or "")
-
+        if btc_price > 0 and _CRYPTO_PREDICTION_HISTORY:
+            for item in _CRYPTO_PREDICTION_HISTORY:
+                if item.get("eval_version") != "forward_v2":
+                    continue
+                if item.get("actual") is not None:
+                    continue
+                entry_px = float(item.get("entry_btc_price") or 0.0)
+                due_raw = str(item.get("eval_due_at") or "").strip()
+                if entry_px <= 0 or not due_raw:
+                    continue
+                try:
+                    due_dt = datetime.fromisoformat(due_raw.replace("Z", "+00:00"))
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.replace(tzinfo=timezone.utc)
+                except Exception:
+                    continue
+                if now_utc < due_dt:
+                    continue
+                fwd_ret_pct = ((btc_price - entry_px) / entry_px) * 100.0
+                actual = "UP" if fwd_ret_pct > 0.15 else ("DOWN" if fwd_ret_pct < -0.15 else "FLAT")
+                prev_dir = str(item.get("direction") or "")
                 hit: bool | None = None
-
                 if prev_dir == "BULLISH_BIAS":
-
                     hit = actual == "UP"
-
                 elif prev_dir == "BEARISH_BIAS":
-
                     hit = actual == "DOWN"
+                item["actual"] = actual
+                item["hit"] = hit
+                item["exit_btc_price"] = round(btc_price, 2)
+                item["forward_return_pct"] = round(fwd_ret_pct, 4)
+                item["resolved_at"] = now_utc.isoformat()
+                hist_changed = True
 
-                prev["actual"] = actual
+        # Throttle appends per timeframe so 60-slot buffer holds full 1h/4h/1d forward windows
+        min_gap = append_gap_map.get(timeframe, 900)
+        should_append = btc_price > 0
+        if should_append:
+            for item in reversed(_CRYPTO_PREDICTION_HISTORY):
+                if item.get("eval_version") == "forward_v2" and item.get("timeframe") == timeframe:
+                    try:
+                        prev_ts = datetime.fromisoformat(str(item.get("ts") or "").replace("Z", "+00:00"))
+                        if prev_ts.tzinfo is None:
+                            prev_ts = prev_ts.replace(tzinfo=timezone.utc)
+                        if (now_utc - prev_ts).total_seconds() < min_gap:
+                            should_append = False
+                    except Exception:
+                        pass
+                    break
 
-                prev["hit"] = hit
+        if should_append:
+            h_sec = horizon_sec_map.get(timeframe, 3600)
+            _CRYPTO_PREDICTION_HISTORY.append(
+                {
+                    "ts": now_utc.isoformat(),
+                    "eval_version": "forward_v2",
+                    "direction": direction,
+                    "confidence": confidence,
+                    "score": round(score, 3),
+                    "entry_btc_price": round(btc_price, 2),
+                    "btc_24h_pct": round(btc_pct, 3),
+                    "timeframe": timeframe,
+                    "horizon_sec": h_sec,
+                    "eval_due_at": (now_utc + timedelta(seconds=h_sec)).isoformat(),
+                    "actual": None,
+                    "hit": None,
+                    "exit_btc_price": None,
+                    "forward_return_pct": None,
+                    "resolved_at": None,
+                }
+            )
+            hist_changed = True
 
-        _CRYPTO_PREDICTION_HISTORY.append(
+        if hist_changed:
+            await asyncio.to_thread(_save_crypto_prediction_history_sync, list(_CRYPTO_PREDICTION_HISTORY))
 
-            {
-
-                "ts": datetime.now(timezone.utc).isoformat(),
-
-                "direction": direction,
-
-                "confidence": confidence,
-
-                "score": round(score, 3),
-
-                "btc_24h_pct": round(btc_pct, 3),
-
-                "timeframe": timeframe,
-
-                "actual": None,
-
-                "hit": None,
-
-            }
-
-        )
-
-        await asyncio.to_thread(_save_crypto_prediction_history_sync, list(_CRYPTO_PREDICTION_HISTORY))
-
-        resolved = [h for h in _CRYPTO_PREDICTION_HISTORY if h.get("hit") is not None]
-
+        v2_entries = [h for h in _CRYPTO_PREDICTION_HISTORY if h.get("eval_version") == "forward_v2"]
+        legacy_excluded = len(_CRYPTO_PREDICTION_HISTORY) - len(v2_entries)
+        resolved = [h for h in v2_entries if h.get("hit") is not None]
+        pending_n = sum(1 for h in v2_entries if h.get("actual") is None)
         hit_rate = (
-
             round(100.0 * sum(1 for h in resolved if h.get("hit")) / len(resolved), 1)
-
             if resolved
-
             else None
-
         )
+
+        # Honest Crypto ML gate & per-market learning snapshot
+        try:
+            from agents.ai_engine.ml_promotion_gate import load_active_crypto_ml_gate
+            crypto_ml_gate = load_active_crypto_ml_gate()
+        except Exception:
+            crypto_ml_gate = {"approved": False, "ml_weight": 0.0, "badge": "Crypto ML Gated (unavailable)"}
+        try:
+            from agents.analytics.feedback_loop import WeightAdapter
+            cw = WeightAdapter().get_market_snapshot("CRYPTO")
+        except Exception:
+            cw = {"learning_state": "COLD_START", "total_trades": 0, "bounds": [1.0, 1.0]}
 
         pred_payload = {
 
@@ -2660,9 +2694,15 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
                 "horizon": horizon,
 
+                "model_type": "HEURISTIC_WEIGHTED_CONFLUENCE",
+
+                "is_ml_trained": False,
+
                 "reasons": reasons[:6],
 
                 "inputs": {
+
+                    "btc_spot_price": round(btc_price, 2) if btc_price > 0 else None,
 
                     "btc_24h_pct": round(btc_pct, 3),
 
@@ -2682,6 +2722,14 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
             },
 
+            "model_type": "HEURISTIC_WEIGHTED_CONFLUENCE",
+
+            "is_ml_trained": False,
+
+            "crypto_ml_gate": crypto_ml_gate,
+
+            "crypto_learning_state": cw,
+
             "signals": hero_signals[:5],
 
             "signal_timeframe": timeframe,
@@ -2692,7 +2740,13 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
                 "resolved": len(resolved),
 
+                "pending": pending_n,
+
+                "legacy_excluded": legacy_excluded,
+
                 "hit_rate_pct": hit_rate,
+
+                "method": "FORWARD_HORIZON_BTC_SPOT",
 
             },
 

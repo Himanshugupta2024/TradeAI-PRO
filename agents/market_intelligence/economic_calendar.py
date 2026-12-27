@@ -10,6 +10,8 @@ Zero fabricated events:
 from __future__ import annotations
 
 import json
+import threading
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +19,9 @@ from typing import Any, Dict, Iterable, List, Optional
 
 _ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CALENDAR_PATH = _ROOT / "config" / "economic_events.json"
+_LIVE_CAL_LOCK = threading.Lock()
+_LIVE_CAL_CACHE: Dict[str, Any] = {"ts": 0.0, "events": [], "source": "DATA_UNAVAILABLE"}
+_LIVE_CAL_TTL_SEC = 900.0  # 15 min cache
 
 DEFAULT_WINDOWS_MIN: Dict[str, tuple[int, int]] = {
     "CRITICAL": (60, 45),
@@ -94,6 +99,152 @@ def load_configured_events(path: Path = DEFAULT_CALENDAR_PATH) -> tuple[List[Eco
         return [], "DATA_UNAVAILABLE"
 
 
+def _map_impact(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("critical", "3"):
+        return "CRITICAL"
+    if s in ("high", "high_impact", "2"):
+        return "HIGH_IMPACT"
+    if s in ("medium", "med", "medium_impact", "1"):
+        return "MEDIUM_IMPACT"
+    return "LOW_IMPACT"
+
+
+def _markets_for_currency(ccy: str) -> List[str]:
+    u = str(ccy or "").upper()
+    if u == "USD":
+        return ["FOREX", "CRYPTO", "COMMODITY", "INDEX_FUTURES"]
+    if u == "INR":
+        return ["NSE_EQUITY", "INDEX_FUTURES", "FOREX", "ORDERBLOCK", "FNO", "INDEX_MOVERS"]
+    if u in ("EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"):
+        return ["FOREX"]
+    return ["ALL"]
+
+
+def fetch_live_economic_events(*, timeout_sec: float = 5.0, force_refresh: bool = False) -> tuple[List[EconomicEvent], str]:
+    """
+    Fetch free keyless scheduled economic events (live mode ONLY — never called
+    for historical `as_of_utc` backtests).
+    Sources (verified HTTP 200): ForexFactory weekly JSON, Biquote upcoming JSON,
+    and FxTrusts FRED JSON backup.
+    """
+    now_mono = time.monotonic()
+    if not force_refresh:
+        with _LIVE_CAL_LOCK:
+            if _LIVE_CAL_CACHE["events"] and (now_mono - float(_LIVE_CAL_CACHE["ts"])) < _LIVE_CAL_TTL_SEC:
+                return list(_LIVE_CAL_CACHE["events"]), str(_LIVE_CAL_CACHE["source"])
+
+    import httpx
+
+    headers = {"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.2"}
+    parsed: List[EconomicEvent] = []
+    sources_ok: List[str] = []
+
+    # 1. ForexFactory weekly JSON (includes exact ISO timestamp + country/ccy + impact)
+    try:
+        r = httpx.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", headers=headers, timeout=timeout_sec)
+        if r.status_code == 200 and isinstance(r.json(), list):
+            for idx, row in enumerate(r.json()[:80]):
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get("impact") or "").lower() == "holiday":
+                    continue
+                ts = _parse_iso_utc(row.get("date"))
+                if ts is None:
+                    continue
+                imp = _map_impact(row.get("impact"))
+                ccy = str(row.get("country") or "").upper()
+                pre_d, post_d = DEFAULT_WINDOWS_MIN.get(imp, (30, 30))
+                parsed.append(EconomicEvent(
+                    event_id=f"ff-{idx}-{ts.strftime('%Y%m%d%H%M')}",
+                    title=str(row.get("title") or "Macro Event")[:140],
+                    event_type="SCHEDULED",
+                    impact=imp,
+                    timestamp_utc=ts.isoformat(),
+                    currencies=[ccy] if ccy else [],
+                    markets=_markets_for_currency(ccy),
+                    source="ForexFactory JSON",
+                    source_url="https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+                    pre_window_min=pre_d,
+                    post_window_min=post_d,
+                ))
+            sources_ok.append("FF")
+    except Exception:
+        pass
+
+    # 2. Biquote upcoming JSON (exact UTC timestamps + forecast/previous)
+    if len(parsed) < 5:
+        try:
+            r = httpx.get("https://biquote.io/api/calendar/upcoming", headers=headers, timeout=timeout_sec)
+            if r.status_code == 200 and isinstance(r.json(), list):
+                for idx, row in enumerate(r.json()[:80]):
+                    if not isinstance(row, dict):
+                        continue
+                    ts = _parse_iso_utc(row.get("time"))
+                    if ts is None:
+                        continue
+                    imp = _map_impact(row.get("importance"))
+                    ccy = str(row.get("currency") or "").upper()
+                    pre_d, post_d = DEFAULT_WINDOWS_MIN.get(imp, (30, 30))
+                    parsed.append(EconomicEvent(
+                        event_id=str(row.get("id") or f"bq-{idx}"),
+                        title=str(row.get("name") or "Economic Release")[:140],
+                        event_type="SCHEDULED",
+                        impact=imp,
+                        timestamp_utc=ts.isoformat(),
+                        currencies=[ccy] if ccy else [],
+                        markets=_markets_for_currency(ccy),
+                        source="Biquote Calendar API",
+                        source_url="https://biquote.io/api/calendar/upcoming",
+                        pre_window_min=pre_d,
+                        post_window_min=post_d,
+                    ))
+                sources_ok.append("Biquote")
+        except Exception:
+            pass
+
+    # 3. FxTrusts FRED backup (date-level)
+    if not parsed:
+        try:
+            r = httpx.get("https://fxtrusts.com/api/v1/economic-calendar?limit=25", headers=headers, timeout=timeout_sec)
+            data = r.json() if r.status_code == 200 else {}
+            rows = data.get("events") or data.get("data") or []
+            for idx, row in enumerate(rows[:25]):
+                if not isinstance(row, dict):
+                    continue
+                d_str = str(row.get("date") or "")
+                ts = _parse_iso_utc(f"{d_str}T13:30:00Z" if len(d_str) == 10 else d_str)
+                if ts is None:
+                    continue
+                imp = _map_impact(row.get("impact"))
+                ccy = str(row.get("currency") or "USD").upper()
+                pre_d, post_d = DEFAULT_WINDOWS_MIN.get(imp, (30, 30))
+                parsed.append(EconomicEvent(
+                    event_id=str(row.get("id") or f"fx-{idx}"),
+                    title=str(row.get("title") or "FRED Release")[:140],
+                    event_type="SCHEDULED",
+                    impact=imp,
+                    timestamp_utc=ts.isoformat(),
+                    currencies=[ccy],
+                    markets=_markets_for_currency(ccy),
+                    source=str(row.get("source") or "FxTrusts FRED"),
+                    source_url="https://fxtrusts.com/api/v1/economic-calendar",
+                    pre_window_min=pre_d,
+                    post_window_min=post_d,
+                ))
+            if parsed:
+                sources_ok.append("FxTrusts")
+        except Exception:
+            pass
+
+    src_label = f"LIVE_PUBLIC_CALENDAR ({','.join(sources_ok)})" if parsed else "DATA_UNAVAILABLE"
+    with _LIVE_CAL_LOCK:
+        _LIVE_CAL_CACHE["ts"] = now_mono
+        _LIVE_CAL_CACHE["events"] = list(parsed)
+        _LIVE_CAL_CACHE["source"] = src_label
+    return parsed, src_label
+
+
 def evaluate_event_risk_window(
     *,
     market: str,
@@ -117,6 +268,9 @@ def evaluate_event_risk_window(
 
     if events is None:
         ev_list, cal_source = load_configured_events()
+        # Only pull live scheduled events when evaluating NOW (never inside historical backtests!)
+        if not ev_list and as_of_utc is None:
+            ev_list, cal_source = fetch_live_economic_events()
     else:
         ev_list = []
         for e in events:

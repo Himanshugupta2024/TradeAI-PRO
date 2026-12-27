@@ -108,6 +108,98 @@ def _asset_class_for_slot(symbol: str) -> str:
     return asset_class
 
 
+_VALID_BINANCE_KLINE_INTERVALS = frozenset({
+    "1m", "3m", "5m", "15m", "30m",
+    "1h", "2h", "4h", "6h", "8h", "12h",
+    "1d", "3d", "1w",
+})
+
+
+def _to_binance_spot_symbol(symbol: str) -> str:
+    """Return compact Binance Spot symbol (e.g. DOGEUSDT) for Crypto instruments, else ''."""
+    from agents.execution.currency import resolve_instrument_identity
+
+    asset_class, _, _ = resolve_instrument_identity(symbol)
+    if asset_class != "CRYPTO":
+        return ""
+    clean = str(symbol or "").strip().upper().replace("/", "").replace("-", "").replace(" ", "")
+    return clean if clean and clean.isalnum() else ""
+
+
+def fetch_crypto_completed_bars(
+    symbol: str,
+    interval: str = "1d",
+    limit: int = 40,
+    *,
+    timeout: float = 8.0,
+) -> list[dict]:
+    """Fetch completed Binance Spot OHLCV bars via keyless REST, dropping the forming bar.
+
+    Returns [] on non-crypto symbols, geo-blocks, or HTTP errors (never fabricates bars).
+    """
+    bsym = _to_binance_spot_symbol(symbol)
+    if not bsym:
+        return []
+    tf = str(interval or "1d").strip().lower()
+    if tf not in _VALID_BINANCE_KLINE_INTERVALS:
+        tf = "1d"
+    req_limit = min(max(int(limit) + 1, 2), 1000)
+
+    from agents.data_ingestion.binance_http import fetch_binance_spot_json
+
+    try:
+        raw = fetch_binance_spot_json(
+            f"/api/v3/klines?symbol={bsym}&interval={tf}&limit={req_limit}",
+            timeout=timeout,
+            log=log,
+            context_label=f"crypto_bars:{bsym}",
+        )
+    except Exception as exc:
+        log.debug("Binance Spot kline fetch failed for %s: %s", bsym, exc)
+        return []
+
+    if not isinstance(raw, list) or len(raw) < 2:
+        return []
+
+    now_ms = int(time.time() * 1000)
+    closed = raw[:-1]  # always drop the trailing forming candle
+    bars: list[dict] = []
+    for row in closed:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        if len(row) > 6 and row[6] is not None:
+            try:
+                if int(row[6]) > now_ms:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        try:
+            open_ms = int(row[0])
+            o = float(row[1])
+            h = float(row[2])
+            l = float(row[3])
+            c = float(row[4])
+            v = float(row[5])
+        except (TypeError, ValueError):
+            continue
+        if not (
+            math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)
+            and o > 0 and h > 0 and l > 0 and c > 0 and l <= h
+        ):
+            continue
+        bars.append({
+            "timestamp": datetime.fromtimestamp(open_ms / 1000.0, tz=timezone.utc).isoformat(),
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": v if math.isfinite(v) and v >= 0 else 0.0,
+        })
+
+    bars.sort(key=lambda b: b["timestamp"])
+    return bars
+
+
 def validate_trade_geometry(direction: str, entry: float, stop_loss: float, target: float) -> tuple[bool, str]:
     """Enforce strict directional stop/target geometry (LONG: SL < entry < TP, SHORT: TP < entry < SL)."""
     for name, val in (("entry", entry), ("stop_loss", stop_loss), ("target", target)):
@@ -307,17 +399,18 @@ class PaperTradingEngine:
         self.initial_capital = initial_capital
         self.capital = initial_capital
         self.log_file = log_file
+        log_dir = os.environ.get("LOG_DIR") or str(getattr(settings, "LOG_DIR", None) or "logs")
         default_state_paths = {
             os.path.abspath("paper_trades.json"),
             os.path.abspath("logs/paper_trades.json"),
-            os.path.abspath(str(getattr(settings, "LOG_DIR", Path("logs")) / "paper_trades.json")),
+            os.path.abspath(os.path.join(log_dir, "paper_trades.json")),
         }
         if state_key is not None:
             self._state_key = state_key
         elif self.account_id != "default":
             self._state_key = f"paper_trading_state:account:{self.account_id}"
             if log_file in ("paper_trades.json", "logs/paper_trades.json"):
-                self.log_file = f"logs/paper_trades_{self.account_id}.json"
+                self.log_file = os.path.join(log_dir, f"paper_trades_{self.account_id}.json")
         elif log_file in ("paper_trades.json", "logs/paper_trades.json") or os.path.abspath(log_file) in default_state_paths:
             self._state_key = os.getenv("PAPER_TRADING_STATE_KEY", "paper_trading_state:v1")
         else:
@@ -1042,7 +1135,13 @@ class PaperTradingEngine:
         for trade in list(self.open_trades):
             bars = bars_by_symbol.get(trade.symbol)
             if not bars:
-                bars = bars_by_symbol.get(self._normalize_symbol(trade.symbol))
+                norm_sym = self._normalize_symbol(trade.symbol)
+                bars = bars_by_symbol.get(norm_sym)
+                if not bars and norm_sym:
+                    for key, val in bars_by_symbol.items():
+                        if val and self._normalize_symbol(key) == norm_sym:
+                            bars = val
+                            break
             if not bars:
                 continue
 
@@ -1713,6 +1812,7 @@ class PaperTradingEngine:
         """Manual risk reset; can optionally rebase initial capital to current capital."""
         if rebase_capital and self.capital > 0:
             self.initial_capital = self.capital
+            self.equity_history = [{"timestamp": _now_ist_isoformat(), "equity": self.capital}]
 
         self._circuit_breaker_active = False
         self._circuit_breaker_reason = ""
@@ -2283,13 +2383,9 @@ class PaperTradingEngine:
         set_runtime_state(self._state_key, data)
         if self.log_file:
             try:
-                import tempfile
-                dir_name = os.path.dirname(os.path.abspath(self.log_file)) or "."
-                os.makedirs(dir_name, exist_ok=True)
-                with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False, encoding="utf-8") as tf:
-                    json.dump(data, tf, indent=2, default=str)
-                    temp_path = tf.name
-                os.replace(temp_path, self.log_file)
+                from utils.atomic_io import atomic_write_json
+
+                atomic_write_json(self.log_file, data, indent=2, default=str)
             except Exception as f_err:
                 log.debug("Atomic file backup skipped: %s", f_err)
 

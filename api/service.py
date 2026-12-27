@@ -1320,18 +1320,29 @@ async def _reconcile_open_positions_on_startup() -> None:
         return
 
     bars_by_symbol: dict[str, list[dict]] = {}
+    from agents.execution.currency import resolve_instrument_identity
+    from agents.execution.paper_trading import fetch_crypto_completed_bars
+    from agents.execution.reconcile_bars import bars_from_frame
+
     for trade in open_trades:
         try:
-            if "/" in trade.symbol:
-                from agents.data_ingestion.binance_fetcher import fetch_historical
-                df = await asyncio.wait_for(
-                    asyncio.to_thread(fetch_historical, trade.symbol, "1d", 40), timeout=25.0
+            asset_class, _, _ = resolve_instrument_identity(trade.symbol)
+            if asset_class == "CRYPTO":
+                bars = await asyncio.wait_for(
+                    asyncio.to_thread(fetch_crypto_completed_bars, trade.symbol, "1d", 40), timeout=25.0
                 )
-            else:
-                from agents.market_intelligence.nse_fetcher import fetch_ohlcv
-                df = await asyncio.wait_for(
-                    asyncio.to_thread(fetch_ohlcv, trade.symbol, "3mo", "1d"), timeout=25.0
-                )
+                if not bars:
+                    logger.warning("[Reconcile] %s returned no usable completed crypto bars — skipping replay", trade.symbol)
+                    continue
+                bars_by_symbol[trade.symbol] = bars
+                continue
+            if asset_class == "FOREX":
+                logger.debug("[Reconcile] skipping NSE bar fetch for forex symbol %s", trade.symbol)
+                continue
+            from agents.market_intelligence.nse_fetcher import fetch_ohlcv
+            df = await asyncio.wait_for(
+                asyncio.to_thread(fetch_ohlcv, trade.symbol, "3mo", "1d"), timeout=25.0
+            )
         except Exception as exc:
             logger.warning("[Reconcile] bar fetch failed for %s: %s", trade.symbol, exc)
             continue
@@ -1339,7 +1350,6 @@ async def _reconcile_open_positions_on_startup() -> None:
         if df is None or getattr(df, "empty", True):
             continue
 
-        from agents.execution.reconcile_bars import bars_from_frame
         bars = bars_from_frame(df)
         if not bars:
             logger.warning("[Reconcile] %s returned no usable dated bars — skipping replay", trade.symbol)
@@ -2354,23 +2364,30 @@ async def _refresh_market_data_inner():
                     }
 
             # Ensure every open trade symbol has live prices (priority resolution)
+            from agents.execution.currency import resolve_instrument_identity
+            from agents.execution.paper_trading import fetch_crypto_completed_bars
+
             for t in list(engine.open_trades):
                 if t.symbol not in prices:
                     try:
-                        if "/" in t.symbol:
-                            from agents.data_ingestion.binance_fetcher import fetch_historical
-                            cdf = await asyncio.wait_for(
-                                asyncio.to_thread(fetch_historical, t.symbol, "1h", 2),
+                        asset_class, _, _ = resolve_instrument_identity(t.symbol)
+                        if asset_class == "CRYPTO":
+                            cbars = await asyncio.wait_for(
+                                asyncio.to_thread(fetch_crypto_completed_bars, t.symbol, "1h", 2),
                                 timeout=5.0,
                             )
-                            if cdf is not None and not cdf.empty:
-                                lr = cdf.iloc[-1]
+                            if cbars:
+                                lr = cbars[-1]
                                 prices[t.symbol] = {
+                                    "open": float(lr["open"]),
                                     "high": float(lr["high"]),
                                     "low": float(lr["low"]),
                                     "close": float(lr["close"]),
+                                    "timestamp": str(lr["timestamp"]),
                                     "atr": 0.0,
                                 }
+                        elif asset_class == "FOREX":
+                            continue
                         else:
                             from agents.market_intelligence.nse_fetcher import fetch_ohlcv
                             edf = await asyncio.wait_for(

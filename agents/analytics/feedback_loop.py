@@ -44,6 +44,8 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 # ── Paths & Runtime State Keys ────────────────────────────────────────────────
 _WEIGHTS_PATH = Path("config/learned_weights.json")
+_CRYPTO_WEIGHTS_PATH = Path("config/learned_weights_crypto.json")
+CRYPTO_WEIGHTS_STATE_KEY = "learned_weights_crypto:v1"
 INGEST_HEALTH_STATE_KEY = "learning_ingest_health:v1"
 _INSIGHTS_CACHE_LOCK = threading.Lock()
 _INSIGHTS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "data": None}
@@ -170,7 +172,7 @@ MARKET_BUCKET_LABELS: dict[str, str] = {
     "FNO": "F&O Desk (OI)",
     "CRYPTO": "Crypto",
     "FOREX": "Forex",
-    "COMMODITY": "Commodities (MCX*)",
+    "COMMODITY": "Commodities (Global)",
     "INDEX_MOVERS": "Index Movers",
 }
 _COMMODITY_ROOTS = ("GC=F", "SI=F", "CL=F", "BZ=F", "NG=F", "HG=F", "GOLD", "SILVER", "CRUDEOIL", "BRENT", "NATURALGAS", "COPPER", "MCX")
@@ -652,6 +654,17 @@ class TradeOutcomeLogger:
                         insights = analyser.run()
                         adapter = WeightAdapter()
                         adapter.update_weights(insights)
+
+                    # Also run isolated per-market Crypto analysis so Crypto never mixes with NSE
+                    if asset_class == "CRYPTO":
+                        try:
+                            c_analyser = FeedbackAnalyser()
+                            c_insights = c_analyser.run(asset_class="CRYPTO")
+                            c_total = int(c_insights.get("overall", {}).get("total_trades", 0) or 0)
+                            if c_total >= ANALYSE_EVERY_N_TRADES and (c_total % ANALYSE_EVERY_N_TRADES == 0):
+                                WeightAdapter().update_market_weights("CRYPTO", c_insights)
+                        except Exception as c_exc:
+                            log.debug("Per-market CRYPTO weight update skipped: %s", c_exc)
                 else:
                     log.info("📝 Logged %s outcome #%d for %s (excluded from active learning)",
                              environment, out_id, symbol)
@@ -1165,6 +1178,107 @@ class WeightAdapter:
         except Exception:
             pass
         return dict(DEFAULT_WEIGHTS)
+
+    def _market_store(self, asset_class: str) -> tuple[str, Path]:
+        ac = str(asset_class or "").strip().upper()
+        if ac == "CRYPTO":
+            return CRYPTO_WEIGHTS_STATE_KEY, _CRYPTO_WEIGHTS_PATH
+        return "learned_weights:v1", _WEIGHTS_PATH
+
+    def load_market_weights(self, asset_class: str) -> dict:
+        state_key, path = self._market_store(asset_class)
+        if state_key == "learned_weights:v1":
+            return self._load()
+        try:
+            from db.runtime_state import get_runtime_state
+            db_w = get_runtime_state(state_key)
+            if db_w and isinstance(db_w, dict) and len(db_w) > 0:
+                return db_w
+        except Exception:
+            pass
+        if path.exists():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {
+            **DEFAULT_WEIGHTS,
+            "regime_weights": dict(DEFAULT_REGIME_WEIGHTS_2D),
+            "weights_2d": dict(DEFAULT_REGIME_WEIGHTS_2D),
+            "_asset_class": str(asset_class or "").upper(),
+            "_learning_state": "COLD_START",
+            "_total_trades": 0,
+            "_bounds": [1.0, 1.0],
+            "_updated_at": None,
+        }
+
+    def get_market_snapshot(self, asset_class: str) -> dict[str, Any]:
+        w = self.load_market_weights(asset_class)
+        return {
+            "asset_class": str(asset_class or "").upper(),
+            "learning_state": w.get("_learning_state", "COLD_START"),
+            "total_trades": int(w.get("_total_trades", 0) or 0),
+            "updated_at": w.get("_updated_at"),
+            "bounds": w.get("_bounds", [1.0, 1.0]),
+        }
+
+    def update_market_weights(self, asset_class: str, insights: dict) -> dict:
+        """Isolated per-market weight adaptation (e.g. CRYPTO never mixes with NSE)."""
+        ac = str(asset_class or "").strip().upper()
+        state_key, path = self._market_store(ac)
+        if state_key == "learned_weights:v1":
+            return self.update_weights(insights)
+
+        stats = insights.get("signal_type_stats", {})
+        total_sample = int(insights.get("overall", {}).get("total_trades", 0) or 0)
+        existing = self.load_market_weights(ac)
+        new_weights: dict[str, Any] = {k: float(existing.get(k, v)) for k, v in DEFAULT_WEIGHTS.items()}
+
+        if total_sample < PAPER_TRADING_UNLOCK_MIN_TRADES:
+            new_weights["regime_weights"] = dict(DEFAULT_REGIME_WEIGHTS_2D)
+            new_weights["weights_2d"] = dict(DEFAULT_REGIME_WEIGHTS_2D)
+            new_weights["_asset_class"] = ac
+            new_weights["_updated_at"] = datetime.now(tz=_IST).isoformat()
+            new_weights["_total_trades"] = total_sample
+            new_weights["_learning_state"] = "COLD_START"
+            new_weights["_bounds"] = [1.0, 1.0]
+        else:
+            bound_lo, bound_hi = (0.75, 1.25) if total_sample < 100 else ((0.50, 1.75) if total_sample < 250 else (0.30, 2.50))
+            for sig_type, data in stats.items():
+                if sig_type not in new_weights:
+                    continue
+                nt = int(data.get("trades", 0) or 0)
+                if nt < WEIGHT_MIN_SAMPLE_TRADES:
+                    continue
+                wr = float(data.get("win_rate", 50.0))
+                sample_str = max(0.0, min(250.0, float(data.get("weighted_trades", nt))))
+                shrunk_wr = _safe_div((wr * sample_str) + (50.0 * WEIGHT_PRIOR_STRENGTH), sample_str + WEIGHT_PRIOR_STRENGTH)
+                target = bound_lo + (1.0 / (1.0 + math.exp(-((shrunk_wr - 50.0) / 18.0)))) * (bound_hi - bound_lo)
+                old = float(new_weights[sig_type])
+                alpha = min(0.25, 0.08 + min(1.0, sample_str / 180.0) * 0.17)
+                proposed = min(old + WEIGHT_MAX_STEP_PER_UPDATE, max(old - WEIGHT_MAX_STEP_PER_UPDATE, old * (1.0 - alpha) + target * alpha))
+                new_weights[sig_type] = round(min(bound_hi, max(bound_lo, proposed)), 3)
+            new_weights["regime_weights"] = existing.get("regime_weights") or dict(DEFAULT_REGIME_WEIGHTS_2D)
+            new_weights["weights_2d"] = new_weights["regime_weights"]
+            new_weights["_asset_class"] = ac
+            new_weights["_updated_at"] = datetime.now(tz=_IST).isoformat()
+            new_weights["_total_trades"] = total_sample
+            new_weights["_learning_state"] = _learning_state_label(total_sample)
+            new_weights["_bounds"] = [bound_lo, bound_hi]
+
+        try:
+            from db.runtime_state import set_runtime_state
+            set_runtime_state(state_key, new_weights)
+        except Exception as exc:
+            log.debug("WeightAdapter %s DB persist failed: %s", ac, exc)
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(path, new_weights, indent=2)
+            except Exception as exc:
+                log.warning("WeightAdapter %s JSON persist failed: %s", ac, exc)
+        return new_weights
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2139,8 +2253,9 @@ def get_multi_market_learning_status() -> dict[str, Any]:
     """Return honest per-market self-learning status across all 6 Market Terminals."""
     min_trades = int(PAPER_TRADING_UNLOCK_MIN_TRADES)
     try:
-        from agents.ai_engine.ml_promotion_gate import load_active_ml_gate
+        from agents.ai_engine.ml_promotion_gate import load_active_ml_gate, load_active_crypto_ml_gate
         ml_gate = load_active_ml_gate()
+        crypto_ml_gate = load_active_crypto_ml_gate()
     except Exception as exc:
         ml_gate = {
             "approved": False,
@@ -2149,6 +2264,9 @@ def get_multi_market_learning_status() -> dict[str, Any]:
             "reasons": [str(exc)],
             "metrics": {},
         }
+        crypto_ml_gate = dict(ml_gate)
+
+    crypto_weights_snapshot = WeightAdapter().get_market_snapshot("CRYPTO")
 
     saved_weights = {}
     try:
@@ -2220,6 +2338,7 @@ def get_multi_market_learning_status() -> dict[str, Any]:
         n = len(pnls)
         total_pf += n
         wins = sum(1 for p in pnls if p > 0)
+        b_gate = crypto_ml_gate if b == "CRYPTO" else ml_gate
         markets.append({
             "bucket": b,
             "label": MARKET_BUCKET_LABELS[b],
@@ -2233,8 +2352,8 @@ def get_multi_market_learning_status() -> dict[str, Any]:
             "closed_alerts": alert_closed[b],
             "auto_feed_connected": True,
             "bar_feed": feed_map[b],
-            "ml_gate_approved": bool(ml_gate.get("approved")),
-            "ml_gate_badge": str(ml_gate.get("badge") or "ML Gated"),
+            "ml_gate_approved": bool(b_gate.get("approved")),
+            "ml_gate_badge": str(b_gate.get("badge") or "ML Gated"),
         })
 
     return {
@@ -2249,7 +2368,9 @@ def get_multi_market_learning_status() -> dict[str, Any]:
             "updated_at": saved_weights.get("_updated_at"),
             "bounds": saved_weights.get("_bounds", [1.0, 1.0]),
         },
+        "crypto_weights_snapshot": crypto_weights_snapshot,
         "ml_gate": ml_gate,
+        "crypto_ml_gate": crypto_ml_gate,
         "markets": markets,
         "updated_at": datetime.now(tz=_IST).isoformat(),
     }

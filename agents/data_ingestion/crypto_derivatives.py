@@ -87,6 +87,12 @@ def _unavailable_payload(symbol: str, reason: str) -> Dict[str, Any]:
         "open_interest_usd": None,
         "oi_change_pct": None,
         "oi_trend": "UNAVAILABLE",
+        "long_short_ratio": None,
+        "long_account_pct": None,
+        "short_account_pct": None,
+        "top_trader_ls_ratio": None,
+        "taker_buy_sell_ratio": None,
+        "positioning_signal": "UNAVAILABLE",
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -101,6 +107,79 @@ def _safe_float(val: Any) -> Optional[float]:
         return None
 
 
+def classify_positioning(
+    ls_ratio: Optional[float],
+    taker_ratio: Optional[float],
+    top_ratio: Optional[float],
+) -> str:
+    """Classify positioning crowding/aggression strictly from live ratios (no advice)."""
+    if ls_ratio is None and taker_ratio is None and top_ratio is None:
+        return "UNAVAILABLE"
+    if taker_ratio is not None and taker_ratio >= 1.25:
+        return "TAKER_BUY_DOMINANT"
+    if taker_ratio is not None and taker_ratio <= 0.80:
+        return "TAKER_SELL_DOMINANT"
+    if ls_ratio is not None and ls_ratio >= 1.80:
+        return "LONG_CROWDED"
+    if ls_ratio is not None and ls_ratio <= 0.65:
+        return "SHORT_CROWDED"
+    return "BALANCED"
+
+
+def _fetch_bybit_derivatives_fallback(perp: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    """Keyless Bybit V5 linear perpetual fallback when Binance Futures is geo-blocked."""
+    import httpx
+
+    base = "https://api.bybit.com"
+    try:
+        rt = httpx.get(f"{base}/v5/market/tickers", params={"category": "linear", "symbol": perp}, timeout=timeout)
+        if rt.status_code != 200:
+            return None
+        t_list = ((rt.json().get("result") or {}).get("list") or [])
+        if not t_list:
+            return None
+        t0 = t_list[0]
+        funding_rate = _safe_float(t0.get("fundingRate"))
+        mark_price = _safe_float(t0.get("markPrice"))
+        index_price = _safe_float(t0.get("indexPrice"))
+        oi_base = _safe_float(t0.get("openInterest"))
+        next_ms = _safe_float(t0.get("nextFundingTime"))
+        ls_ratio = None
+        long_pct = None
+        short_pct = None
+        try:
+            rl = httpx.get(
+                f"{base}/v5/market/account-ratio",
+                params={"category": "linear", "symbol": perp, "period": "15min", "limit": 1},
+                timeout=timeout,
+            )
+            if rl.status_code == 200:
+                l_list = ((rl.json().get("result") or {}).get("list") or [])
+                if l_list:
+                    br = _safe_float(l_list[0].get("buyRatio"))
+                    sr = _safe_float(l_list[0].get("sellRatio"))
+                    if br is not None and sr is not None and sr > 0:
+                        long_pct = round(br * 100.0, 2)
+                        short_pct = round(sr * 100.0, 2)
+                        ls_ratio = round(br / sr, 4)
+        except Exception:
+            pass
+        return {
+            "funding_rate": funding_rate,
+            "mark_price": mark_price,
+            "index_price": index_price,
+            "oi_base": oi_base,
+            "next_funding_ms": int(next_ms) if next_ms else None,
+            "ls_ratio": ls_ratio,
+            "long_pct": long_pct,
+            "short_pct": short_pct,
+            "source": "bybit_v5_public_fallback",
+        }
+    except Exception as exc:
+        logger.debug("[CryptoDeriv] Bybit fallback failed for %s: %s", perp, exc)
+        return None
+
+
 def fetch_crypto_derivatives_snapshot(
     symbol: str,
     *,
@@ -109,7 +188,8 @@ def fetch_crypto_derivatives_snapshot(
     fetcher: Optional[Callable[[str, float], Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Fetch keyless funding rate, mark/index basis, and open interest for a USDT perp.
+    Fetch keyless funding rate, mark/index basis, OI, long/short account ratio,
+    top trader position ratio, and taker buy/sell ratio (Binance + Bybit fallback).
     Returns honest `status="unavailable"` (`oi_mode="PRICE_VOLUME_ONLY"`) on failure.
     """
     perp = normalize_perp_symbol(symbol)
@@ -139,8 +219,54 @@ def fetch_crypto_derivatives_snapshot(
         context_label="open_interest",
     )
 
+    source_tag = "binance_fapi_public"
+    ls_ratio: Optional[float] = None
+    long_pct: Optional[float] = None
+    short_pct: Optional[float] = None
+    top_ls_ratio: Optional[float] = None
+    taker_ratio: Optional[float] = None
+
     if not isinstance(prem, dict) and not isinstance(oi, dict):
-        return _unavailable_payload(perp, "UPSTREAM_UNAVAILABLE_OR_GEO_BLOCKED")
+        if fetcher is None:
+            fb = _fetch_bybit_derivatives_fallback(perp)
+            if fb is not None:
+                source_tag = fb["source"]
+                prem = {
+                    "lastFundingRate": fb["funding_rate"],
+                    "markPrice": fb["mark_price"],
+                    "indexPrice": fb["index_price"],
+                    "nextFundingTime": fb["next_funding_ms"],
+                }
+                oi = {"openInterest": fb["oi_base"]} if fb["oi_base"] is not None else None
+                ls_ratio = fb["ls_ratio"]
+                long_pct = fb["long_pct"]
+                short_pct = fb["short_pct"]
+        if not isinstance(prem, dict) and not isinstance(oi, dict):
+            return _unavailable_payload(perp, "UPSTREAM_UNAVAILABLE_OR_GEO_BLOCKED")
+    elif fetcher is None:
+        # Enrich live Binance positioning ratios (optional; never breaks core OI/funding)
+        gl = fetch_binance_futures_json(
+            f"/futures/data/globalLongShortAccountRatio?symbol={perp}&period=15m&limit=1",
+            timeout=5.0, log=logger, context_label="ls_ratio",
+        )
+        if isinstance(gl, list) and gl and isinstance(gl[-1], dict):
+            ls_ratio = _safe_float(gl[-1].get("longShortRatio"))
+            la = _safe_float(gl[-1].get("longAccount"))
+            sa = _safe_float(gl[-1].get("shortAccount"))
+            long_pct = round(la * 100.0, 2) if la is not None else None
+            short_pct = round(sa * 100.0, 2) if sa is not None else None
+        tp = fetch_binance_futures_json(
+            f"/futures/data/topLongShortPositionRatio?symbol={perp}&period=15m&limit=1",
+            timeout=5.0, log=logger, context_label="top_ls",
+        )
+        if isinstance(tp, list) and tp and isinstance(tp[-1], dict):
+            top_ls_ratio = _safe_float(tp[-1].get("longShortRatio"))
+        tk = fetch_binance_futures_json(
+            f"/futures/data/takerlongshortRatio?symbol={perp}&period=15m&limit=1",
+            timeout=5.0, log=logger, context_label="taker_ls",
+        )
+        if isinstance(tk, list) and tk and isinstance(tk[-1], dict):
+            taker_ratio = _safe_float(tk[-1].get("buySellRatio"))
 
     funding_rate = _safe_float(prem.get("lastFundingRate")) if isinstance(prem, dict) else None
     mark_price = _safe_float(prem.get("markPrice")) if isinstance(prem, dict) else None
@@ -178,7 +304,7 @@ def fetch_crypto_derivatives_snapshot(
         "symbol": perp,
         "status": status,
         "oi_mode": "LIVE_OI" if has_oi else "PRICE_VOLUME_ONLY",
-        "source": "binance_fapi_public",
+        "source": source_tag,
         "reason": None if status == "live" else "PARTIAL_UPSTREAM_DATA",
         "funding_rate": funding_rate,
         "funding_rate_pct": funding_rate_pct,
@@ -193,6 +319,12 @@ def fetch_crypto_derivatives_snapshot(
         "open_interest_usd": oi_usd,
         "oi_change_pct": oi_change_pct,
         "oi_trend": oi_trend,
+        "long_short_ratio": round(ls_ratio, 4) if ls_ratio is not None else None,
+        "long_account_pct": long_pct,
+        "short_account_pct": short_pct,
+        "top_trader_ls_ratio": round(top_ls_ratio, 4) if top_ls_ratio is not None else None,
+        "taker_buy_sell_ratio": round(taker_ratio, 4) if taker_ratio is not None else None,
+        "positioning_signal": classify_positioning(ls_ratio, taker_ratio, top_ls_ratio),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -253,6 +253,25 @@ def _looks_like_yahoo_auth_error(exc: BaseException) -> bool:
     )
 
 
+def _should_fallback_to_yahoo_chart_v8(exc: BaseException) -> bool:
+    """True for local SQLite/permission/transport failures that keyless Chart v8 can bypass."""
+    import sqlite3
+
+    if isinstance(exc, (sqlite3.Error, PermissionError, OSError, ConnectionError, TimeoutError)):
+        return True
+    if type(exc).__module__.startswith(("requests", "httpx", "urllib3", "curl_cffi")):
+        return True
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(
+        marker in text
+        for marker in (
+            "tz cache", "tz-cache", "sqlite", "readonly", "database is locked",
+            "unable to open database", "permission denied", "connection",
+            "timed out", "timeout", "ssl", "max retries", "remote end closed",
+        )
+    )
+
+
 def _reset_yahoo_session() -> bool:
     """Drop yfinance's cached cookie/crumb so the next call re-authenticates.
 
@@ -394,27 +413,54 @@ def _fetch_history_with_timeout(
             logger.warning("Timed out fetching %s interval=%s", ticker, interval)
             return pd.DataFrame()
         except Exception as exc:
-            # Direct Yahoo Chart v8 bypasses yfinance's local SQLite tz-cache error on Windows/readonly hosts
-            v8_df = _fetch_yahoo_chart_v8_df(ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec)
-            if not v8_df.empty:
-                logger.info("Served %s (%s) via direct Yahoo Chart v8 fallback after yfinance error: %s", ticker, interval, exc)
-                _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
-                return v8_df
-            # One clean re-auth retry: without it a stale crumb silently starves
+            # One clean re-auth retry first: without it a stale crumb silently starves
             # the whole feed while the stale cache keeps serving old bars.
-            if _looks_like_yahoo_auth_error(exc) and _reset_yahoo_session():
-                logger.warning(
-                    "Yahoo auth error for %s (%s) — rebuilt session, retrying once", ticker, exc
+            if _looks_like_yahoo_auth_error(exc):
+                if _reset_yahoo_session():
+                    logger.warning(
+                        "Yahoo auth error for %s (%s) — rebuilt session, retrying once", ticker, exc
+                    )
+                    retry = pool.submit(_fetch)
+                    try:
+                        return retry.result(timeout=timeout_sec)
+                    except FutureTimeoutError:
+                        v8_df = _fetch_yahoo_chart_v8_df(
+                            ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec
+                        )
+                        if not v8_df.empty:
+                            _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                            return v8_df
+                        logger.warning("Timed out re-fetching %s interval=%s", ticker, interval)
+                        return pd.DataFrame()
+                    except Exception as retry_exc:
+                        logger.error("Re-fetch failed for %s after session reset: %s", ticker, retry_exc)
+                        if _looks_like_yahoo_auth_error(retry_exc) or _should_fallback_to_yahoo_chart_v8(retry_exc):
+                            v8_df = _fetch_yahoo_chart_v8_df(
+                                ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec
+                            )
+                            if not v8_df.empty:
+                                logger.info("Served %s (%s) via direct Yahoo Chart v8 fallback after re-fetch error: %s", ticker, interval, retry_exc)
+                                _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                                return v8_df
+                        raise
+                v8_df = _fetch_yahoo_chart_v8_df(
+                    ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec
                 )
-                retry = pool.submit(_fetch)
-                try:
-                    return retry.result(timeout=timeout_sec)
-                except FutureTimeoutError:
-                    logger.warning("Timed out re-fetching %s interval=%s", ticker, interval)
-                    return pd.DataFrame()
-                except Exception as retry_exc:
-                    logger.error("Re-fetch failed for %s after session reset: %s", ticker, retry_exc)
-                    raise
+                if not v8_df.empty:
+                    logger.info("Served %s (%s) via direct Yahoo Chart v8 fallback after Yahoo auth error: %s", ticker, interval, exc)
+                    _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                    return v8_df
+                raise
+
+            # Direct Yahoo Chart v8 bypasses yfinance's local SQLite tz-cache/transport errors on Windows/readonly hosts.
+            if _should_fallback_to_yahoo_chart_v8(exc):
+                v8_df = _fetch_yahoo_chart_v8_df(
+                    ticker, period=period, interval=interval, start=start, end=end, timeout_sec=timeout_sec
+                )
+                if not v8_df.empty:
+                    logger.info("Served %s (%s) via direct Yahoo Chart v8 fallback after yfinance error: %s", ticker, interval, exc)
+                    _record_yahoo(True, (time.perf_counter() - t0) * 1000.0)
+                    return v8_df
             raise
 
 

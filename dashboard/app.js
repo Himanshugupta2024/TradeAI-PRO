@@ -624,11 +624,23 @@ function _hasAdminKey() {
 }
 
 function _parseUtcIso(raw) {
-    if (!raw) return null;
+    if (raw === null || raw === undefined || raw === '') return null;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+        const dtNum = new Date(raw);
+        return isNaN(dtNum.getTime()) ? null : dtNum;
+    }
     const s = String(raw).trim();
     if (!s) return null;
+    if (/^\d{10,13}$/.test(s)) {
+        const ms = s.length <= 10 ? Number(s) * 1000 : Number(s);
+        const dtEpoch = new Date(ms);
+        return isNaN(dtEpoch.getTime()) ? null : dtEpoch;
+    }
+    // Normalize space-separated SQL/ISO timestamps ("YYYY-MM-DD HH:MM:SS") before UTC check.
+    const iso = s.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T');
     // Server UTC naive timestamps lack a trailing offset; append 'Z' so browser displays IST accurately.
-    const normalized = (/[zZ]$|[+\-]\d{2}:?\d{2}$/.test(s)) ? s : `${s}Z`;
+    // Strings already carrying Z or ±HH:MM/±HHMM keep their exact offset (prevents +5h30m double-IST shifts).
+    const normalized = (/[zZ]$|[+\-]\d{2}:?\d{2}$/.test(iso)) ? iso : `${iso}Z`;
     const dt = new Date(normalized);
     return isNaN(dt.getTime()) ? new Date(s) : dt;
 }
@@ -2590,7 +2602,10 @@ function switchTab(tab) {
 
 
 
-        const _now = Date.now();
+    if (typeof window.PaperDesk === 'object' && window.PaperDesk.setActive) {
+        window.PaperDesk.setActive(tab === 'portfolio');
+    }
+    const _now = Date.now();
     if (!_tabLastFetched[tab] || (_now - _tabLastFetched[tab] > 10000)) {
         _tabLastFetched[tab] = _now;
         if (tab === 'watchlist') loadDedicatedWatchlist();
@@ -3425,9 +3440,9 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
     const shouldFetchOpps = (currentTab === 'overview' || currentTab === 'opportunities') && (nowTs - (_lastOppsFetchTs || 0) > 120000);
     const _focusStr = String((typeof _marketFocusConfig === 'object' && _marketFocusConfig && _marketFocusConfig.active_focus) || 'all').toLowerCase();
     const _controlReady = Boolean(typeof _marketControlState === 'object' && _marketControlState && _marketControlState._loaded);
-    const _controlCryptoAllowed = Boolean(_controlReady && (_marketControlState.crypto_forex_enabled || _marketControlState.crypto_research_allowed)) || (typeof isOffHoursCryptoWindow === 'function' && isOffHoursCryptoWindow());
+    const _controlCryptoAllowed = Boolean(_controlReady && (_marketControlState.crypto_forex_enabled || _marketControlState.crypto_research_allowed));
     const _cryptoAllowed = Boolean(!_cryptoResearchBlocked && typeof _marketFocusLoaded !== 'undefined' && _marketFocusLoaded && _marketFocusConfig && _marketFocusConfig.crypto_enabled !== false && _focusStr !== 'nse' && _focusStr !== 'forex' && _controlCryptoAllowed);
-    const shouldFetchCrypto = (currentTab === 'crypto') || (_cryptoAllowed && !isColdBoot && (nowTs - (_lastCryptoFetchTs || 0) > 180000));
+    const shouldFetchCrypto = (currentTab === 'crypto' && !_cryptoResearchBlocked && _controlReady && _controlCryptoAllowed) || (_cryptoAllowed && !isColdBoot && (nowTs - (_lastCryptoFetchTs || 0) > 180000));
     const shouldFetchMorning = (currentTab === 'morning-scan') || (!isColdBoot && (nowTs - (_lastMorningFetchTs || 0) > 300000));
 
 
@@ -4209,9 +4224,9 @@ function _renderSystemState(sys, intelligenceUpdatedAt) {
 
 
 
-                const dateStr = t.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+                const dateStr = t.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
 
-                const timeStr = t.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+                const timeStr = t.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
 
                 const ageMin = Math.max(0, Math.floor((Date.now() - t.getTime()) / 60000));
 
@@ -4286,7 +4301,7 @@ function _renderSystemState(sys, intelligenceUpdatedAt) {
 
 
 
-            <span class="cockpit-sys-val" style="font-size:0.72rem;">${ti.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}</span>
+            <span class="cockpit-sys-val" style="font-size:0.72rem;">${ti.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })}</span>
 
 
 
@@ -11809,8 +11824,10 @@ setInterval(updateMarketSessionBanner, 60000);
 
 
 async function loadPortfolio() {
-
-
+    if (typeof window.PaperDesk === 'object' && typeof window.PaperDesk.refresh === 'function') {
+        window.PaperDesk.setActive(true);
+        return window.PaperDesk.refresh(false);
+    }
 
     try {
 
@@ -23644,7 +23661,7 @@ async function loadEdgeTopSetups(universe = null, force = false) {
     if (body) {
         body.innerHTML = `<tr><td colspan="13" class="empty-row">
             <div class="loader" style="margin:0.8rem auto 0.4rem;"></div>
-            <div style="font-size:0.75rem;color:#94a3b8;">Scanning institutional quantitative cross-asset matrix...</div>
+            <div style="font-size:0.75rem;color:var(--text-2);">Scanning institutional quantitative cross-asset matrix...</div>
         </td></tr>`;
     }
 
@@ -23694,7 +23711,7 @@ async function loadEdgeTopSetups(universe = null, force = false) {
                     </td></tr>`;
                     setTimeout(() => loadEdgeTopSetups(universe, force), 4500);
                 } else {
-                    body.innerHTML = `<tr><td colspan="13" class="empty-row" style="color:#ef4444;padding:2rem;">
+                    body.innerHTML = `<tr><td colspan="13" class="empty-row" style="color:var(--bear-text);padding:2rem;">
                         <div style="font-size:1.05rem;margin-bottom:6px;font-weight:700;">⚠️ Radar Telemetry Unavailable (${statusErr})</div>
                         <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:12px;">Quantitative radar service temporarily degraded or rate-limited. Preserving capital rules.</div>
                         <button class="btn btn-secondary" onclick="loadEdgeTopSetups(null, true)" style="font-size:0.75rem;padding:4px 12px;border-radius:4px;cursor:pointer;">🔄 Retry Telemetry</button>
@@ -23975,14 +23992,14 @@ function renderEdgeTable() {
     if (!filtered.length) {
         if (_edgeDisabledNotice) {
             body.innerHTML = `<tr><td colspan="13" class="empty-row" style="padding:2rem;">
-                <div style="font-size:0.95rem;font-weight:700;color:var(--amber,#f59e0b);margin-bottom:6px;">🛡️ NSE Focus Mode Active</div>
+                <div style="font-size:0.95rem;font-weight:700;color:var(--warn-text);margin-bottom:6px;">🛡️ NSE Focus Mode Active</div>
                 <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:12px;">${_escHtml(_edgeDisabledNotice)}</div>
                 <button class="btn btn-secondary" onclick="switchEdgeUniverse('nse')" style="font-size:0.75rem;padding:4px 12px;border-radius:4px;cursor:pointer;">Switch to NSE Equities</button>
             </td></tr>`;
         } else {
             body.innerHTML = `<tr><td colspan="13" class="empty-row">
                 No active setups matching current universe/filters.
-                <button onclick="switchEdgeUniverse('all');setEdgeSecondaryFilter('all');" style="margin-left:8px;background:none;border:none;color:#38bdf8;cursor:pointer;text-decoration:underline;">Reset Filters</button>
+                <button onclick="switchEdgeUniverse('all');setEdgeSecondaryFilter('all');" style="margin-left:8px;background:none;border:none;color:var(--accent-brand);cursor:pointer;text-decoration:underline;">Reset Filters</button>
             </td></tr>`;
         }
         return;
@@ -23990,7 +24007,7 @@ function renderEdgeTable() {
 
     body.innerHTML = filtered.map((s, idx) => {
         const score = (s.edge_score != null && Number.isFinite(Number(s.edge_score))) ? Number(s.edge_score) : 0;
-        const scoreColor = score >= 50 ? '#10b981' : score >= 20 ? '#38bdf8' : score >= 0 ? '#60a5fa' : score >= -20 ? '#f59e0b' : '#ef4444';
+        const scoreColor = score >= 50 ? 'var(--bull-text)' : score >= 20 ? 'var(--info)' : score >= 0 ? 'var(--accent-brand-light)' : score >= -20 ? 'var(--warn-text)' : 'var(--bear-text)';
         const sym = _escHtml(s.symbol || '—');
         const rank = idx + 1;
         let cls = _escHtml((s.asset_class || 'nse').toLowerCase());
@@ -24014,7 +24031,7 @@ function renderEdgeTable() {
         const ltpStr = effectiveLtp != null ? `${curr}${Number(effectiveLtp).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}` : '—';
         const chgVal = effectiveChg != null ? Number(effectiveChg) : null;
         const chgStr = chgVal != null ? `${chgVal >= 0 ? '+' : ''}${chgVal.toFixed(2)}%` : '—';
-        const chgColor = chgVal != null ? (chgVal > 0 ? 'var(--bull, #10b981)' : (chgVal < 0 ? 'var(--bear, #ef4444)' : 'var(--text-2)')) : 'var(--text-2)';
+        const chgColor = chgVal != null ? (chgVal > 0 ? 'var(--bull-text)' : (chgVal < 0 ? 'var(--bear-text)' : 'var(--text-2)')) : 'var(--text-2)';
 
         // Bias Pill
         const bias = score >= 20 ? 'BULLISH' : score <= -20 ? 'BEARISH' : 'NEUTRAL';
@@ -24026,7 +24043,7 @@ function renderEdgeTable() {
 
         // Format Factors
         const momStr = s.momentum != null ? `${Number(s.momentum) >= 0 ? '+' : ''}${Number(s.momentum).toFixed(1)}` : '—';
-        const momColor = s.momentum != null ? (Number(s.momentum) >= 0 ? 'var(--bull, #10b981)' : 'var(--bear, #ef4444)') : 'var(--text-2)';
+        const momColor = s.momentum != null ? (Number(s.momentum) >= 0 ? 'var(--bull-text)' : 'var(--bear-text)') : 'var(--text-2)';
 
         const macroStr = s.macro != null ? Number(s.macro).toFixed(1) : '—';
         const rsFactor = s.factors && s.factors.sector_rs ? s.factors.sector_rs : null;
@@ -24050,7 +24067,7 @@ function renderEdgeTable() {
             instStr = `${cotNum >= 0 ? '+' : ''}${cotNum.toFixed(1)}`;
         }
         const sentStr = s.sentiment != null ? `${Number(s.sentiment) > 0 ? '+' : ''}${Number(s.sentiment).toFixed(1)}` : '—';
-        const sentColor = s.sentiment != null ? (Number(s.sentiment) > 0 ? 'var(--bull, #10b981)' : (Number(s.sentiment) < 0 ? 'var(--bear, #ef4444)' : 'var(--text-2)')) : 'var(--text-2)';
+        const sentColor = s.sentiment != null ? (Number(s.sentiment) > 0 ? 'var(--bull-text)' : (Number(s.sentiment) < 0 ? 'var(--bear-text)' : 'var(--text-2)')) : 'var(--text-2)';
         const riskStr = s.risk != null ? Number(s.risk).toFixed(1) : '—';
         const confStr = (s.confidence != null && Number.isFinite(Number(s.confidence))) ? `${(Number(s.confidence) * 100).toFixed(0)}%` : '—';
 
@@ -27145,8 +27162,9 @@ async function submitMarketControlPassword() {
                 localStorage.setItem('tradeai_admin_key', pwd);
                 localStorage.setItem('admin_api_key', pwd);
             } catch (_) {}
-            _marketControlState = data.state;
-            renderMarketControlUI(data.state);
+            _marketControlState = { ...(data.state || {}), _loaded: true };
+            renderMarketControlUI(_marketControlState);
+            fetchMarketControlStatus();
             if (typeof showToast === "function") showToast("Crypto & Forex processing successfully enabled.", "success");
         } else {
             if (err) {
@@ -27201,8 +27219,9 @@ async function executeMarketControlToggle(enabled, password) {
         }
 
         if (res.ok && data.success) {
-            _marketControlState = data.state;
-            renderMarketControlUI(data.state);
+            _marketControlState = { ...(data.state || {}), _loaded: true };
+            renderMarketControlUI(_marketControlState);
+            fetchMarketControlStatus();
             if (typeof showToast === "function") showToast(data.message, "info");
         } else {
             alert(data.message || "Failed to change market control state.");

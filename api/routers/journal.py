@@ -101,14 +101,25 @@ async def delete_journal_entry_route(entry_id: int, response: Response):
 
 @router.post("/api/journal/import-paper", dependencies=[Depends(require_admin)])
 async def import_paper_trades_to_journal(response: Response):
-    from agents.analytics.manual_journal import import_closed_paper_trades
+    from agents.analytics.manual_journal import (
+        import_closed_paper_alerts,
+        import_closed_paper_trades,
+    )
+    from agents.execution.signal_lifecycle import list_paper_alerts
 
     response.headers["Cache-Control"] = "private, no-store"
 
-    def _run_import() -> int:
+    def _run_import() -> dict:
         engine = svc._get_engine()
         history = engine.get_history(limit=200) if hasattr(engine, "get_history") else []
-        return import_closed_paper_trades(history)
+        t_count = import_closed_paper_trades(history)
+        alerts = (list_paper_alerts(limit=50) or {}).get("alerts") or []
+        a_count = import_closed_paper_alerts(alerts)
+        return {
+            "ok": True,
+            "imported_count": t_count + a_count,
+            "imported_trades": t_count,
+            "imported_alerts": a_count,
+        }
 
-    count = await asyncio.to_thread(_run_import)
-    return {"ok": True, "imported_count": count}
+    return await asyncio.to_thread(_run_import)

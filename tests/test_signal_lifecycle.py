@@ -72,7 +72,9 @@ def test_tp1_moves_sl_to_breakeven_then_tp2_books_points():
     al, ev1 = evaluate_alert_candle(al, high=47610, low=47290, close=47600)
     assert al["status"] == "TP1_HIT"
     assert al["breakeven_active"] is True
-    assert al["current_sl"] == 47276.0
+    # Fee-adjusted breakeven places SL slightly above entry (>= entry, never loosens)
+    assert al["current_sl"] >= 47276.0
+    assert al["current_sl"] == pytest.approx(47276.0 + al["cost_be_offset"], rel=1e-6)
     assert ev1[-1]["type"] == "TP1_HIT"
 
     # Next candle reaches TP2 cleanly
@@ -94,12 +96,14 @@ def test_tp1_breakeven_exit_never_loosens_sl():
     })
     al, _ = evaluate_alert_candle(al, high=1980, low=1890, close=1905)
     assert al["status"] == "TP1_HIT"
-    assert al["current_sl"] == 2000.0
+    # SHORT fee-adjusted breakeven sits slightly below entry (<= entry, never loosens)
+    assert al["current_sl"] <= 2000.0
+    assert al["current_sl"] == pytest.approx(2000.0 - al["cost_be_offset"], rel=1e-6)
 
-    # Retrace back to entry closes at breakeven
+    # Retrace back to entry closes at fee-adjusted breakeven
     al, _ = evaluate_alert_candle(al, high=2005, low=1930, close=1990)
     assert al["status"] == "BE_TRAIL_EXIT"
-    assert al["points_booked"] == 0.0
+    assert al["points_booked"] >= 0.0
 
 
 def test_telegram_helper_no_ops_honestly_when_unconfigured(monkeypatch):
@@ -323,3 +327,150 @@ def test_net_r_stats_manual_close_be_and_15m_warning():
     assert st["win_rate_pct"] == 100.0
     assert st["manual_exit"] == 1
     assert st["cancelled"] == 1
+
+
+def test_leverage_isolated_liq_math_block_and_terminal_state(monkeypatch):
+    from agents.analytics import feedback_loop as fb_mod
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # 1. Spot 1x default: no liquidation price
+    m1 = sl_mod.compute_isolated_liq_metrics("LONG", 50000, 49000, 1.0)
+    assert m1["est_liq_price"] is None
+    assert m1["liq_status"] == "SPOT_NO_LIQ"
+    assert m1["margin_mode"] == "SPOT"
+
+    # 2. Risk invariance across 1x / 5x / 10x: SL distance & R:R unchanged; fee% scales linearly
+    a1 = track_paper_signal({"symbol": "BTCUSDT", "direction": "LONG", "entry": 50000, "sl": 49000, "tp1": 52000, "leverage": 1})
+    a5 = track_paper_signal({"symbol": "BTCUSDT", "direction": "LONG", "entry": 50000, "sl": 49000, "tp1": 52000, "leverage": 5})
+    a10 = track_paper_signal({"symbol": "BTCUSDT", "direction": "LONG", "entry": 50000, "sl": 49000, "tp1": 52000, "leverage": 10})
+    assert a1["original_sl"] == a5["original_sl"] == a10["original_sl"] == 49000.0
+    assert a1["rr_tp1"] == a5["rr_tp1"] == a10["rr_tp1"] == 2.0
+    assert a5["est_liq_price"] == pytest.approx(50000 * (1 - 0.2 + 0.005), rel=1e-6)
+    assert a10["est_liq_price"] == pytest.approx(50000 * (1 - 0.1 + 0.005), rel=1e-6)
+    assert a10["fee_pct_on_margin"] == pytest.approx(a1["fee_pct_on_margin"] * 10, rel=1e-6)
+
+    # 3. SHORT isolated liq math parity
+    ms = sl_mod.compute_isolated_liq_metrics("SHORT", 50000, 51000, 10.0)
+    assert ms["est_liq_price"] == pytest.approx(50000 * (1 + 0.1 - 0.005), rel=1e-6)
+    assert ms["liq_status"] == "OK"
+
+    # 4. LIQ_BEFORE_SL hard block (direct + HTTP 400)
+    with pytest.raises(ValueError, match="LIQ_BEFORE_SL"):
+        track_paper_signal({"symbol": "BTCUSDT", "direction": "LONG", "entry": 50000, "sl": 46000, "tp1": 58000, "leverage": 20})
+
+    client = TestClient(app)
+    r_liq = client.post("/api/paper-alerts/track", json={
+        "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG",
+        "entry": 50000, "sl": 46000, "tp1": 58000, "leverage": 20, "margin_mode": "ISOLATED",
+    })
+    assert r_liq.status_code == 400
+    assert "LIQ_BEFORE_SL" in r_liq.json()["detail"]
+
+    # 5. Non-CRYPTO leverage > 1 rejected with HTTP 400
+    r_non = client.post("/api/paper-alerts/track", json={
+        "symbol": "RELIANCE", "market": "ORDERBLOCK", "direction": "LONG",
+        "entry": 2500, "sl": 2450, "tp1": 2600, "leverage": 5,
+    })
+    assert r_non.status_code == 400
+
+    # 6. LIQUIDATED terminal resolution + single feedback log + stats/Net R inclusion
+    logged = []
+
+    class _FakeLogger:
+        def log_closed_trade(self, **kwargs):
+            logged.append(kwargs)
+            return 902
+
+    monkeypatch.setattr(fb_mod, "TradeOutcomeLogger", _FakeLogger)
+    a_iso = track_paper_signal({
+        "symbol": "ETHUSDT", "market": "CRYPTO", "direction": "LONG",
+        "entry": 50000, "sl": 49000, "tp1": 52000, "tp2": 53000,
+        "leverage": 10, "margin_mode": "ISOLATED", "trigger_immediately": True,
+    })
+    # Candle gaps through both SL (49000) and est_liq (45250) -> LIQ-first wins
+    closed, evs = sl_mod.check_paper_alert(a_iso["id"], bar_override=(50100, 45000, 45100, 200))
+    assert closed["status"] == "LIQUIDATED"
+    assert closed["points_booked"] == pytest.approx(45250.0 - 50000.0, rel=1e-6)
+    assert evs and evs[-1]["type"] == "LIQUIDATED"
+    assert len(logged) == 1
+    # Re-check finalized LIQUIDATED alert must NOT double-log
+    sl_mod.check_paper_alert(a_iso["id"], bar_override=(50100, 44000, 44100, 200))
+    assert len(logged) == 1
+
+    st = client.get("/api/paper-alerts").json()["stats"]
+    assert st["liquidated"] == 1
+    assert st["closed_r_trades"] >= 1
+    assert st["net_r_booked"] < 0
+
+
+def test_fill_rr_gate_blocks_boundary_slippage_and_respects_rule_switch(monkeypatch):
+    # Exact BTC boundary case from live DB alert 43c57c8247: nominal 1.50x drops to ~1.39x after simulated fill
+    with pytest.raises(ValueError, match="FILL_RR_BELOW_MIN"):
+        track_paper_signal({
+            "symbol": "BTCUSDT",
+            "market": "CRYPTO",
+            "direction": "LONG",
+            "timeframe": "15m",
+            "entry": 49928.16,
+            "sl": 49201.19,
+            "tp1": 51018.62,
+            "tp2": 51382.10,
+        })
+
+    # HTTP /api/paper-alerts/track returns 400 with FILL_RR_BELOW_MIN
+    client = TestClient(app)
+    r_bad = client.post("/api/paper-alerts/track", json={
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 49928.16,
+        "sl": 49201.19,
+        "tp1": 51018.62,
+        "tp2": 51382.10,
+    })
+    assert r_bad.status_code == 400
+    assert "FILL_RR_BELOW_MIN" in r_bad.json()["detail"]
+
+    # SHORT parity: nominal 1.50x drops below 1.50x after adverse SHORT fill slippage
+    with pytest.raises(ValueError, match="FILL_RR_BELOW_MIN"):
+        track_paper_signal({
+            "symbol": "BTCUSDT",
+            "market": "CRYPTO",
+            "direction": "SHORT",
+            "timeframe": "1h",
+            "entry": 50000.0,
+            "sl": 50700.0,
+            "tp1": 48950.0,
+            "tp2": 48500.0,
+        })
+
+    # Valid buffer above 1.50x still tracks cleanly
+    ok = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 50000.0,
+        "sl": 49000.0,
+        "tp1": 52000.0,
+        "tp2": 53000.0,
+    })
+    assert ok["rr_at_fill"] >= 1.5
+
+    # Explicitly disabling enforce_fill_rr_gate via rule switches preserves override contract
+    monkeypatch.setattr(
+        "agents.execution.dynamic_sl_tp.get_rule_switches",
+        lambda overrides=None: {"enforce_fill_rr_gate": False, "min_fill_rr": 1.5},
+    )
+    bypassed = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 49928.16,
+        "sl": 49201.19,
+        "tp1": 51018.62,
+        "tp2": 51382.10,
+    })
+    assert bypassed["rr_at_fill"] < 1.5

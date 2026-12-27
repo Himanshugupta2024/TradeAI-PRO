@@ -35,6 +35,7 @@ _SYNC_LOCK = threading.Lock()
 _MAX_BACKUP_DIRS = 2
 
 BUNDLE_KEY = "model_bundle:v1"
+CRYPTO_BUNDLE_KEY = "model_bundle_crypto:v1"
 MARKER_NAME = ".model_bundle.json"
 
 DEFAULT_MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
@@ -251,11 +252,11 @@ def read_bundle_from_db() -> Optional[dict[str, Any]]:
     return bundle if isinstance(bundle, dict) else None
 
 
-def publish_bundle_to_db(bundle: dict[str, Any]) -> None:
+def publish_bundle_to_db(bundle: dict[str, Any], *, bundle_key: str = BUNDLE_KEY) -> None:
     """Store an encoded model bundle in Supabase / runtime_state table."""
     from db.runtime_state import set_runtime_state
 
-    set_runtime_state(BUNDLE_KEY, bundle)
+    set_runtime_state(bundle_key, bundle)
 
 
 def publish_models_dir(
@@ -264,6 +265,7 @@ def publish_models_dir(
     metrics: Optional[dict[str, Any]] = None,
     source: str = "training_pipeline",
     git_sha: str = "",
+    bundle_key: str = BUNDLE_KEY,
 ) -> dict[str, Any]:
     """
     Read all whitelisted model files from disk, encode them into a bundle,
@@ -293,9 +295,10 @@ def publish_models_dir(
     if not ok:
         raise ValueError(f"Model bundle failed validation: {reason}")
 
-    publish_bundle_to_db(bundle)
+    publish_bundle_to_db(bundle, bundle_key=bundle_key)
     return {
         "ok": True,
+        "bundle_key": bundle_key,
         "version": bundle.get("version"),
         "total_bytes": bundle.get("total_bytes"),
         "files_count": len(files),

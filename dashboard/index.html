@@ -666,9 +666,13 @@
 
             max-width: 100%;
 
-            color: var(--text-1, #f0f6fc);
+            overflow-x: clip;
 
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            padding-bottom: 3.5rem;
+
+            color: var(--text-1);
+
+            font-family: var(--font-sans);
 
         }
 
@@ -1289,6 +1293,11 @@
 
         }
 
+        #edge-top-setupsTab .ee-table th:last-child,
+        #edge-top-setupsTab .ee-table td:last-child {
+            padding-right: 1rem;
+        }
+
         .ee-score-bar-wrap {
 
             display: flex;
@@ -1375,24 +1384,73 @@
         [data-theme="light"] .ee-scanner-card,
         [data-theme="light"] .ee-table tbody,
         [data-theme="light"] .ee-table td {
+            background: var(--surface-2) !important;
+            color: var(--text-1) !important;
+        }
+        [data-theme="light"] .ee-table thead th {
             background: var(--surface-1) !important;
+            color: var(--text-3) !important;
         }
         [data-theme="light"] .ee-table tr:hover td {
-            background: var(--surface-2) !important;
+            background: var(--surface-3) !important;
         }
         [data-theme="light"] .ee-tabs-bar,
         [data-theme="light"] .ee-toolbar {
+            background: var(--surface-1) !important;
+            border-bottom-color: var(--border-subtle) !important;
+        }
+        [data-theme="light"] .ee-tab-btn {
+            color: var(--text-3) !important;
+        }
+        [data-theme="light"] .ee-tab-btn.active {
+            color: var(--accent-brand) !important;
+            background: var(--accent-brand-soft) !important;
+            border-bottom-color: var(--accent-brand) !important;
+        }
+        [data-theme="light"] .ee-filter-pill {
             background: var(--surface-2) !important;
+            color: var(--text-3) !important;
+            border-color: var(--border-subtle) !important;
+        }
+        [data-theme="light"] .ee-filter-pill.active {
+            background: var(--accent-brand-soft) !important;
+            color: var(--accent-brand) !important;
+            border-color: var(--border-accent) !important;
         }
         [data-theme="light"] .ee-action-btn {
-            background: var(--surface-1) !important;
+            background: var(--surface-2) !important;
             color: var(--text-1) !important;
             border-color: var(--border-strong) !important;
+        }
+        [data-theme="light"] .ee-action-btn:hover {
+            background: var(--surface-3) !important;
+            color: var(--text-1) !important;
+            border-color: var(--accent-brand) !important;
         }
         [data-theme="light"] .ee-action-btn.primary {
             background: var(--accent-brand) !important;
             color: var(--accent-brand-ink) !important;
             border-color: var(--accent-brand) !important;
+        }
+        [data-theme="light"] .ee-action-btn.primary:hover {
+            background: var(--accent-brand-strong) !important;
+            color: var(--accent-brand-ink) !important;
+            border-color: var(--accent-brand-strong) !important;
+        }
+        [data-theme="light"] .ee-bias-pill.bullish {
+            background: var(--bull-soft) !important;
+            color: var(--bull-text) !important;
+            border-color: var(--bull) !important;
+        }
+        [data-theme="light"] .ee-bias-pill.bearish {
+            background: var(--bear-soft) !important;
+            color: var(--bear-text) !important;
+            border-color: var(--bear) !important;
+        }
+        [data-theme="light"] .ee-bias-pill.neutral {
+            background: var(--surface-3) !important;
+            color: var(--text-3) !important;
+            border-color: var(--border-strong) !important;
         }
         [data-theme="light"] #intradayTab .intraday-command-header {
             background: var(--surface-1) !important;
@@ -1400,12 +1458,21 @@
             box-shadow: var(--shadow-sm) !important;
         }
         [data-theme="light"] #intradayTab .kpi-card {
-            background: var(--surface-1) !important;
+            background: var(--surface-2) !important;
             border-color: var(--border-subtle) !important;
+        }
+        [data-theme="light"] #intradayTab .toggle-btn {
+            color: var(--text-3);
+            border-color: var(--border-strong);
+        }
+        [data-theme="light"] #intradayTab .toggle-btn.active {
+            color: var(--text-1);
+            background: var(--accent-brand-soft);
+            border-color: var(--accent-brand);
         }
         [data-theme="light"] #intradayTab #idKpiTopScore,
         [data-theme="light"] #intradayTab #idKpiScore {
-            color: #4f46e5 !important;
+            color: var(--accent-brand) !important;
         }
         [data-theme="light"] #intradayTab #idKpiSession {
             color: var(--text-1) !important;
@@ -1416,16 +1483,24 @@
             border-color: var(--border-strong) !important;
         }
         [data-theme="light"] #intradayTab #intradayStratFilter .toggle-btn[data-strat="CPR"] {
-            color: #0369a1 !important;
+            color: var(--info) !important;
+            border-color: var(--border-accent) !important;
+            background: var(--info-soft) !important;
         }
         [data-theme="light"] #intradayTab #intradayStratFilter .toggle-btn[data-strat="SUPERTREND"] {
-            color: #15803d !important;
+            color: var(--bull-text) !important;
+            border-color: var(--bull) !important;
+            background: var(--bull-soft) !important;
         }
         [data-theme="light"] #intradayTab #intradayStratFilter .toggle-btn[data-strat="EMA"] {
-            color: #7e22ce !important;
+            color: var(--accent-brand) !important;
+            border-color: var(--border-accent) !important;
+            background: var(--accent-brand-soft) !important;
         }
         [data-theme="light"] #intradayTab #intradayStratFilter .toggle-btn[data-strat="RSI"] {
-            color: #be185d !important;
+            color: var(--bear-text) !important;
+            border-color: var(--bear) !important;
+            background: var(--bear-soft) !important;
         }
 
 
@@ -1450,9 +1525,9 @@
 
         .ee-intel-panel {
 
-            background: #0b1120;
+            background: var(--surface-1);
 
-            border: 1px solid rgba(255, 255, 255, 0.08);
+            border: 1px solid var(--border-subtle);
 
             border-radius: 10px;
 
@@ -1474,7 +1549,7 @@
 
             align-items: center;
 
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom: 1px solid var(--border-subtle);
 
             padding-bottom: 0.5rem;
 
@@ -1486,7 +1561,7 @@
 
             font-weight: 700;
 
-            color: #f1f5f9;
+            color: var(--text-1);
 
             display: flex;
 
@@ -1570,9 +1645,9 @@
 
             padding: 1rem 1.25rem;
 
-            background: #090d16;
+            background: var(--surface-2);
 
-            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            border-bottom: 1px solid var(--border-subtle);
 
             display: flex;
 
@@ -1592,9 +1667,9 @@
 
             display: flex;
 
-            background: rgba(0, 0, 0, 0.3);
+            background: var(--surface-1);
 
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom: 1px solid var(--border-subtle);
 
             padding: 0 1rem;
 
@@ -1608,7 +1683,7 @@
 
             border: none;
 
-            color: #94a3b8;
+            color: var(--text-2);
 
             padding: 0.6rem 0.8rem;
 
@@ -1626,9 +1701,9 @@
 
         .ee-drawer-tab-btn.active {
 
-            color: #38bdf8;
+            color: var(--accent-brand);
 
-            border-bottom-color: #38bdf8;
+            border-bottom-color: var(--accent-brand);
 
         }
 
@@ -1646,9 +1721,9 @@
 
         .ee-chart-container {
 
-            background: #090d16;
+            background: var(--surface-2);
 
-            border: 1px solid rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--border-subtle);
 
             border-radius: 8px;
 
@@ -3351,6 +3426,33 @@
             #bmcFloatBtn {
                 display: none !important;
             }
+            .positions-table-wrap .empty-row {
+                text-align: left;
+                padding: 1.25rem 0.9rem;
+                white-space: normal;
+                overflow-wrap: anywhere;
+                word-break: normal;
+                max-width: 100%;
+                box-sizing: border-box;
+            }
+            #portfolioTab .positions-table-wrap {
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+                width: 100%;
+                max-width: 100%;
+            }
+            #portfolioTab .positions-table:has(> tbody > tr > td.empty-row:only-child) {
+                min-width: 0 !important;
+                width: 100% !important;
+                table-layout: fixed;
+            }
+            #portfolioTab .positions-table:has(> tbody > tr > td.empty-row:only-child) thead {
+                display: none;
+            }
+            #portfolioTab .positions-table:has(> tbody > tr > td.empty-row:only-child) td.empty-row {
+                display: block;
+                width: 100% !important;
+            }
             .sidebar { display: none !important; }
             .app-shell {
                 overflow-x: clip !important;
@@ -3490,10 +3592,45 @@
                 overflow-y: auto !important;
             }
 
-            /* Header action wrap on mobile */
+            /* Header action wrap & strict mobile horizontal-scroll containment */
+            #edge-top-setupsTab, .ee-workspace, .ee-scanner-card, #intradayTab, .intraday-command-header, #intradayFilterToolbar {
+                min-width: 0 !important;
+                max-width: 100% !important;
+                box-sizing: border-box !important;
+                overflow-x: clip !important;
+            }
+            .ee-workspace, #intradayTab {
+                padding-bottom: 5.5rem !important;
+            }
+            .ee-tabs-bar, .ee-pills-row, #intradayStratFilter, #intradayFilterToolbar div[style*="inline-flex"] {
+                display: flex !important;
+                flex-wrap: nowrap !important;
+                overflow-x: auto !important;
+                -webkit-overflow-scrolling: touch !important;
+                max-width: 100% !important;
+            }
+            .ee-tabs-bar > *, .ee-pills-row > *, #intradayStratFilter > *, #intradayFilterToolbar div[style*="inline-flex"] > * {
+                flex-shrink: 0 !important;
+                white-space: nowrap !important;
+            }
+            .ee-search-wrap {
+                width: 100% !important;
+                min-width: 0 !important;
+                flex-wrap: wrap !important;
+            }
+            .ee-search-input, .ee-search-input:focus {
+                width: auto !important;
+                flex: 1 1 140px !important;
+                min-width: 0 !important;
+                max-width: 100% !important;
+            }
             .ee-header, .intraday-header {
                 padding: 0.8rem 1rem !important;
                 gap: 0.75rem !important;
+            }
+            .ee-title-group, .ee-title-group > *, .intraday-command-header > div {
+                min-width: 0 !important;
+                max-width: 100% !important;
             }
             .ee-title-group h1, .intraday-header h2 {
                 font-size: 1.25rem !important;
@@ -3560,12 +3697,13 @@
         </div>
 
         <nav class="tv-market-switcher" id="topMarketSwitcher" aria-label="Market terminals">
-            <button type="button" class="tv-mkt-btn is-active" data-mkt-tab="overview" onclick="if(window.switchTab)switchTab('overview')">NSE</button>
+            <a class="tv-mkt-btn is-active" href="/crypto">Crypto</a>
+            <button type="button" class="tv-mkt-btn" data-mkt-tab="forex" onclick="if(window.switchTab)switchTab('forex')">Forex</button>
+            <button type="button" class="tv-mkt-btn tv-mkt-label-opt" data-mkt-tab="commodity" onclick="if(window.switchTab)switchTab('commodity')">Global</button>
+            <span aria-hidden="true" style="width:1px;height:14px;background:var(--border-subtle);margin:0 2px;opacity:0.7;"></span>
+            <button type="button" class="tv-mkt-btn" data-mkt-tab="overview" onclick="if(window.switchTab)switchTab('overview')">NSE</button>
             <button type="button" class="tv-mkt-btn" data-mkt-tab="orderblock" onclick="if(window.switchTab)switchTab('orderblock')">SMC</button>
             <button type="button" class="tv-mkt-btn" data-mkt-tab="fno" onclick="if(window.switchTab)switchTab('fno')">F&amp;O</button>
-            <a class="tv-mkt-btn" href="/crypto">Crypto</a>
-            <button type="button" class="tv-mkt-btn" data-mkt-tab="forex" onclick="if(window.switchTab)switchTab('forex')">Forex</button>
-            <button type="button" class="tv-mkt-btn tv-mkt-label-opt" data-mkt-tab="commodity" onclick="if(window.switchTab)switchTab('commodity')">MCX*</button>
         </nav>
 
         <div class="mood-ticker">
@@ -3753,9 +3891,30 @@
             </button>
         </div>
 
-        <!-- Zone 2: MARKET TERMINALS -->
+        <!-- Zone 2: GLOBAL MARKET TERMINALS (PRIMARY) -->
         <div class="sidebar-group">
-            <div class="sidebar-group-label">Market Terminals</div>
+            <div class="sidebar-group-label">Global Markets</div>
+            <a class="sidebar-item" href="/crypto" id="tabCryptoMain" title="Crypto">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M10 8h3a2 2 0 0 1 0 4h-3"></path><path d="M10 12h3.5a2 2 0 0 1 0 4H10"></path><line x1="10" y1="6" x2="10" y2="18"></line><line x1="12" y1="6" x2="12" y2="8"></line><line x1="12" y1="16" x2="12" y2="18"></line></svg>
+                </span>
+                <span class="sidebar-label">Crypto</span>
+                <span class="sidebar-badge">24/7</span>
+            </a>
+            <button class="sidebar-item tab-btn" data-tab="forex" id="tabForex" title="Forex (Global Majors)">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24"><path d="M7 10h14l-4-4"></path><path d="M17 14H3l4 4"></path></svg>
+                </span>
+                <span class="sidebar-label">Forex</span>
+            </button>
+            <button class="sidebar-item tab-btn" data-tab="commodity" id="tabCommodity" title="Commodities (Global COMEX/NYMEX/Gold Proxy)">
+                <span class="sidebar-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                </span>
+                <span class="sidebar-label">Commodities</span>
+                <span class="sidebar-badge">Global</span>
+            </button>
+            <div class="sidebar-group-label" style="margin-top:8px;opacity:0.72;">India (Secondary)</div>
             <button class="sidebar-item tab-btn" data-tab="orderblock" id="tabOrderBlock" title="OrderBlock">
                 <span class="sidebar-icon">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1"></rect><rect x="3" y="14" width="12" height="6" rx="1"></rect></svg>
@@ -3769,25 +3928,6 @@
                 </span>
                 <span class="sidebar-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;">F&amp;O Desk</span>
                 <span class="sidebar-badge">OI</span>
-            </button>
-            <a class="sidebar-item" href="/crypto" id="tabCryptoMain" title="Crypto">
-                <span class="sidebar-icon">
-                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M10 8h3a2 2 0 0 1 0 4h-3"></path><path d="M10 12h3.5a2 2 0 0 1 0 4H10"></path><line x1="10" y1="6" x2="10" y2="18"></line><line x1="12" y1="6" x2="12" y2="8"></line><line x1="12" y1="16" x2="12" y2="18"></line></svg>
-                </span>
-                <span class="sidebar-label">Crypto</span>
-            </a>
-            <button class="sidebar-item tab-btn" data-tab="forex" id="tabForex" title="Forex">
-                <span class="sidebar-icon">
-                    <svg viewBox="0 0 24 24"><path d="M7 10h14l-4-4"></path><path d="M17 14H3l4 4"></path></svg>
-                </span>
-                <span class="sidebar-label">Forex</span>
-            </button>
-            <button class="sidebar-item tab-btn" data-tab="commodity" id="tabCommodity" title="Commodities (Paper-Only Proxy)">
-                <span class="sidebar-icon">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
-                </span>
-                <span class="sidebar-label">Commodities</span>
-                <span class="sidebar-badge">MCX*</span>
             </button>
             <button class="sidebar-item tab-btn" data-tab="indexmover" id="tabIndexMover" title="Index Movers">
                 <span class="sidebar-icon">
@@ -5044,229 +5184,284 @@
         <!-- ════════ PORTFOLIO TAB ════════ -->
 
         <section class="tab-content" id="portfolioTab">
+            <style>
+              #portfolioTab .pd-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;padding:12px;background:var(--surface-1);border:1px solid var(--border-subtle);border-radius:var(--radius-lg);margin-bottom:10px;}
+              #portfolioTab .pd-kpi{display:flex;flex-direction:column;gap:2px;}
+              #portfolioTab .pd-kpi-lbl{font-size:10px;color:var(--text-2);text-transform:uppercase;letter-spacing:.06em;}
+              #portfolioTab .pd-kpi-val{font-size:17px;font-weight:700;color:var(--text-1);}
+              #portfolioTab .pd-num{font-family:var(--font-num);font-variant-numeric:tabular-nums;}
+              #portfolioTab .pd-pos{color:var(--bull-text);}
+              #portfolioTab .pd-neg{color:var(--bear-text);}
+              #portfolioTab .pd-sub{font-size:11px;color:var(--text-2);font-family:var(--font-sans);}
+              #portfolioTab .pd-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;}
+              #portfolioTab .pd-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+              #portfolioTab .pd-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);font-size:10.5px;font-weight:600;border:1px solid var(--border-subtle);background:var(--surface-2);color:var(--text-2);white-space:nowrap;}
+              #portfolioTab .pd-pill[data-tone="bull"]{background:var(--bull-soft);color:var(--bull-text);border-color:rgba(22,163,74,.35);}
+              #portfolioTab .pd-pill[data-tone="bear"]{background:var(--bear-soft);color:var(--bear-text);border-color:rgba(239,68,68,.35);}
+              #portfolioTab .pd-pill[data-tone="warn"]{background:var(--warn-soft);color:var(--warn-text);border-color:rgba(245,158,11,.35);}
+              #portfolioTab .pd-pill[data-tone="info"]{background:var(--info-soft);color:var(--info);border-color:rgba(56,189,248,.35);}
+              #portfolioTab .pd-btn{padding:6px 11px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--border-subtle);background:var(--surface-2);color:var(--text-1);transition:var(--transition-fast);}
+              #portfolioTab .pd-btn:hover{background:var(--surface-3);border-color:var(--border-strong);}
+              #portfolioTab .pd-btn-primary{background:var(--accent-brand);color:var(--accent-brand-ink);border-color:var(--accent-brand);}
+              #portfolioTab .pd-btn-primary:hover{background:var(--accent-brand-strong);}
+              #portfolioTab .pd-btn[data-unlocked="1"]{background:var(--bull-soft);color:var(--bull-text);border-color:rgba(22,163,74,.35);}
+              #portfolioTab .pd-subtabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px;padding-bottom:6px;}
+              #portfolioTab .pd-subtab-btn,#portfolioTab .pd-mkt-btn{padding:5px 10px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer;border:1px solid transparent;background:transparent;color:var(--text-2);}
+              #portfolioTab .pd-subtab-btn.active{background:var(--accent-brand-soft);color:var(--text-1);border-color:var(--border-accent);}
+              #portfolioTab .pd-mkt-btn.active{background:var(--surface-3);color:var(--text-1);border-color:var(--border-strong);}
+              #portfolioTab .pd-ticket{display:none;background:var(--surface-1);border:1px solid var(--border-strong);border-radius:var(--radius-lg);padding:12px;margin-bottom:12px;}
+              #portfolioTab .pd-tk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:10px;}
+              #portfolioTab .pd-tk-field label{display:block;font-size:10px;color:var(--text-2);text-transform:uppercase;margin-bottom:3px;}
+              #portfolioTab .pd-tk-field input,#portfolioTab .pd-tk-field select{width:100%;box-sizing:border-box;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:var(--surface-input);color:var(--text-1);font-family:var(--font-num);font-size:12px;}
+              #portfolioTab .pd-prev-box{padding:10px;border-radius:var(--radius-sm);border:1px dashed var(--border-strong);background:var(--surface-2);margin-bottom:10px;}
+              #portfolioTab .pd-prev-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;}
+              #portfolioTab .pd-act-btn{padding:3px 7px;border-radius:var(--radius-xs);font-size:11px;font-weight:600;border:1px solid var(--border-subtle);background:var(--surface-2);color:var(--text-1);cursor:pointer;margin-left:3px;}
+              #portfolioTab .pd-act-btn:hover{background:var(--surface-3);}
+              #portfolioTab .pd-act-danger{color:var(--bear-text);border-color:rgba(239,68,68,.35);}
+              #portfolioTab .pd-actions-cell{white-space:nowrap;}
+              #portfolioTab .pd-toast{display:none;padding:7px 10px;border-radius:var(--radius-sm);font-size:12px;margin-bottom:8px;border:1px solid var(--border-subtle);}
+              #portfolioTab .pd-toast-ok{background:var(--bull-soft);color:var(--bull-text);border-color:rgba(22,163,74,.35);}
+              #portfolioTab .pd-toast-err{background:var(--bear-soft);color:var(--bear-text);border-color:rgba(239,68,68,.35);}
+              #portfolioTab .pd-bar-row{display:grid;grid-template-columns:110px 1fr 90px;align-items:center;gap:8px;margin-bottom:6px;font-size:11.5px;}
+              #portfolioTab .pd-bar-track{height:6px;background:var(--surface-3);border-radius:var(--radius-pill);overflow:hidden;}
+              #portfolioTab .pd-bar-fill{height:100%;border-radius:var(--radius-pill);}
+              #portfolioTab .pd-learn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:8px;margin-top:8px;}
+              #portfolioTab .pd-learn-card{padding:10px;background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);}
+              #portfolioTab .pd-learn-top{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;}
+              #portfolioTab .pd-modal{display:none;position:fixed;inset:0;background:rgba(4,7,12,.76);z-index:10020;align-items:center;justify-content:center;padding:16px;}
+              #portfolioTab .pd-modal-card{width:100%;max-width:400px;background:var(--surface-1);border:1px solid var(--border-strong);border-radius:var(--radius-lg);padding:16px;box-shadow:var(--shadow-lg);}
+              #portfolioTab .portfolio-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+              #portfolioTab .portfolio-stat{white-space:nowrap;flex-shrink:0;padding:3px 9px;font-size:12px;line-height:1.25;}
+              @media (max-width:768px){#portfolioTab .portfolio-summary{gap:5px;}#portfolioTab .portfolio-stat{padding:3px 8px;font-size:11px;}#portfolioTab .pd-pill{padding:2px 7px;font-size:10px;}}
+              @media (max-width:640px){#portfolioTab .pd-attrib-grid{grid-template-columns:1fr!important;}#portfolioTab .pd-bar-row{grid-template-columns:88px 1fr 78px;}}
+            </style>
 
-            <div class="portfolio-header">
-
-                <h2 class="section-title">Open Positions</h2>
-
-                <div class="portfolio-summary">
-
-                    <span class="portfolio-stat" id="portOpenCount">0 open</span>
-
-                    <span class="portfolio-stat" id="portUnrealized">₹0.00 unrealized</span>
-
-                </div>
-
-            </div>
-
-
-
-            <div class="perf-kpi-row" style="margin:0.9rem 0 1rem 0;">
-
-                <div class="perf-kpi-card">
-
-                    <span class="pkv" id="portSharpeVal">0.00</span>
-
-                    <span class="pkl">Sharpe</span>
-
-                </div>
-
-                <div class="perf-kpi-card">
-
-                    <span class="pkv" id="portSortinoVal">0.00</span>
-
-                    <span class="pkl">Sortino</span>
-
-                </div>
-
-                <div class="perf-kpi-card">
-
-                    <span class="pkv" id="portProfitFactorVal">0.00</span>
-
-                    <span class="pkl">Profit Factor</span>
-
-                </div>
-
-            </div>
-
-
-
-            <div class="chart-card" style="padding:0.8rem 0.9rem;margin-bottom:0.9rem;">
-
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
-
-                    <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;">Live Drawdown</div>
-
-                    <div style="display:flex;gap:0.8rem;flex-wrap:wrap;font-size:0.72rem;">
-
-                        <span>Current: <b id="portCurrentDrawdownVal">0.0%</b></span>
-
-                        <span>Max: <b id="portMaxDrawdownVal">0.0%</b></span>
-
-                        <span>Duration: <b id="portDrawdownDurationVal">0d</b></span>
-
+            <div class="portfolio-header" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+                <div>
+                    <h2 class="section-title" style="margin:0;">Paper Trading Desk</h2>
+                    <div class="portfolio-summary" style="margin-top:3px;">
+                        <span class="pd-pill" data-tone="info">PAPER ONLY</span>
+                        <span class="portfolio-stat pd-num" id="portOpenCount">0 open</span>
+                        <span class="portfolio-stat pd-num" id="portUnrealized">₹0.00 unrealized</span>
                     </div>
-
                 </div>
-
-                <div style="height:7px;background:rgba(255,255,255,0.08);border-radius:999px;margin-top:0.6rem;overflow:hidden;">
-
-                    <div id="portDrawdownBar" style="height:100%;width:0%;background:var(--green);transition:width .35s ease;"></div>
-
+                <div class="pd-group">
+                    <button type="button" class="pd-btn pd-btn-primary" onclick="window.PaperDesk.toggleTicket()">+ Order Ticket</button>
+                    <button type="button" class="pd-btn" onclick="window.PaperDesk.checkAllAlerts()">Check Alerts</button>
+                    <button type="button" class="pd-btn" onclick="window.PaperDesk.syncToJournal()">Sync → Journal</button>
+                    <button type="button" class="pd-btn" id="pdAdminBtn" data-unlocked="0" onclick="window.PaperDesk.promptAdminKey()">Unlock Key</button>
+                    <button type="button" class="pd-btn" onclick="window.PaperDesk.refresh(true)">Refresh</button>
                 </div>
-
             </div>
 
+            <div id="pdToast" class="pd-toast" role="status" aria-live="polite"></div>
 
-
-            <div id="portConcentrationWarn" style="display:none;margin-bottom:0.8rem;padding:0.65rem 0.75rem;border-radius:8px;border:1px solid rgba(245,158,11,0.35);background:rgba(245,158,11,0.09);color:#f59e0b;font-size:0.74rem;"></div>
-
-
-
-            <div class="positions-table-wrap">
-
-                <table class="positions-table" id="positionsTable">
-
-                    <thead>
-
-                        <tr>
-
-                            <th>Symbol</th>
-
-                            <th>Direction</th>
-
-                            <th>Entry</th>
-
-                            <th>Current</th>
-
-                            <th>P&L</th>
-
-                            <th>R-Multiple</th>
-
-                            <th>Heat %</th>
-
-                            <th>Time in Trade</th>
-
-                            <th>SL Dist %</th>
-
-                            <th>Status</th>
-
-                        </tr>
-
-                    </thead>
-
-                    <tbody id="positionsBody">
-
-                        <tr>
-
-                            <td colspan="10" class="empty-row">No open positions</td>
-
-                        </tr>
-
-                    </tbody>
-
-                </table>
-
+            <!-- Global Equity Strip (USD/USDT Primary + INR Base via quantize_inr) -->
+            <div class="pd-strip" id="pdEquityStrip">
+                <div class="pd-kpi">
+                    <span class="pd-kpi-lbl">Total Equity (USD eq.)</span>
+                    <span class="pd-kpi-val pd-num" id="pdEquityUsd">$—</span>
+                    <span class="pd-sub pd-num" id="pdEquityInr">₹— base</span>
+                </div>
+                <div class="pd-kpi">
+                    <span class="pd-kpi-lbl">Unrealized P&amp;L</span>
+                    <span class="pd-kpi-val pd-num" id="pdUnrealizedUsd">$0.00</span>
+                    <span class="pd-sub">Live WS for Crypto</span>
+                </div>
+                <div class="pd-kpi">
+                    <span class="pd-kpi-lbl">Realized P&amp;L</span>
+                    <span class="pd-kpi-val pd-num" id="pdRealizedUsd">$0.00</span>
+                    <span class="pd-sub">Closed PaperTrades</span>
+                </div>
+                <div class="pd-kpi">
+                    <span class="pd-kpi-lbl">Risk &amp; Feeds</span>
+                    <div class="pd-group" style="margin-top:3px;">
+                        <span class="pd-pill pd-num" id="pdOpenPill">Open 0/5</span>
+                        <span class="pd-pill pd-num" id="pdHeatPill">Heat 0.0%</span>
+                        <span class="pd-pill pd-num" id="pdLossPill">Loss 0/3</span>
+                        <span class="pd-pill" id="pdFxBadge">USD/INR —</span>
+                        <span class="pd-pill" id="pdStreamBadge">POLL 60s</span>
+                    </div>
+                </div>
             </div>
 
-
-
-            <div class="chart-card" style="margin-top:1rem;">
-
-                <div class="perf-card-header" style="margin-bottom:0.75rem;">
-
-                    <h3 class="chart-title">PnL Attribution (Today)</h3>
-
-                    <span class="auto-refresh-label" id="portAttribTotal">₹0</span>
-
+            <!-- Collapsible Interactive Order Ticket -->
+            <div id="pdOrderTicket" class="pd-ticket">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <strong style="font-size:13px;">Interactive Order Ticket (Dynamic SL/TP · Paper Only)</strong>
+                    <button type="button" class="pd-act-btn" onclick="window.PaperDesk.toggleTicket(false)">✕</button>
                 </div>
+                <div class="pd-tk-grid">
+                    <div class="pd-tk-field"><label for="pdTkMarket">Market</label>
+                        <select id="pdTkMarket" onchange="window.PaperDesk.onTicketMarketChange()">
+                            <option value="CRYPTO">Crypto (USDT)</option>
+                            <option value="FOREX">Forex (USD)</option>
+                            <option value="COMMODITY">Commodities (Global)</option>
+                            <option value="NSE">NSE Equity (INR)</option>
+                        </select>
+                    </div>
+                    <div class="pd-tk-field"><label for="pdTkSymbol">Symbol</label><input id="pdTkSymbol" type="text" value="BTCUSDT" placeholder="BTCUSDT / EUR/USD / GOLD" /></div>
+                    <div class="pd-tk-field"><label for="pdTkDir">Direction</label>
+                        <select id="pdTkDir"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select>
+                    </div>
+                    <div class="pd-tk-field"><label for="pdTkTf">Timeframe</label>
+                        <select id="pdTkTf"><option value="5m">5m</option><option value="15m">15m</option><option value="1h" selected>1h</option><option value="4h">4h</option><option value="1d">1d</option></select>
+                    </div>
+                    <div class="pd-tk-field"><label for="pdTkEntry">Entry (blank = live)</label><input id="pdTkEntry" type="number" step="any" placeholder="Auto" /></div>
+                    <div class="pd-tk-field"><label for="pdTkSlMode">SL Mode</label>
+                        <select id="pdTkSlMode"><option value="HYBRID">HYBRID (Struct+ATR)</option><option value="ATR">ATR Only</option><option value="STRUCTURE">Structure Only</option></select>
+                    </div>
+                    <div class="pd-tk-field"><label for="pdTkRiskPct">Risk %</label>
+                        <select id="pdTkRiskPct"><option value="0.25">0.25%</option><option value="0.5" selected>0.5%</option><option value="1.0">1.0%</option></select>
+                    </div>
+                    <div class="pd-tk-field"><label for="pdTkStrategy">Strategy Tag</label><input id="pdTkStrategy" type="text" value="DESK_SETUP" /></div>
+                </div>
+                <div id="pdTkPreviewBox" class="pd-prev-box"><div class="pd-sub">Click Preview SL/TP &amp; Size to compute entry/SL/TP1/TP2, net R:R, and position sizing.</div></div>
+                <div class="pd-group">
+                    <button type="button" class="pd-btn" onclick="window.PaperDesk.previewOrder()">Preview SL/TP &amp; Size</button>
+                    <button type="button" class="pd-btn pd-btn-primary" onclick="window.PaperDesk.submitPaperTrade()">Place Paper Trade (Key)</button>
+                    <button type="button" class="pd-btn" onclick="window.PaperDesk.submitPaperAlert()">Track Paper Alert (No Key)</button>
+                </div>
+            </div>
 
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.9rem;">
+            <div id="portConcentrationWarn" style="display:none;margin-bottom:0.75rem;padding:0.6rem 0.75rem;border-radius:var(--radius-md);border:1px solid rgba(245,158,11,0.35);background:var(--warn-soft);color:var(--warn-text);font-size:0.74rem;"></div>
 
-                    <div>
+            <!-- Sub-tabs + Market Filter Pills -->
+            <div class="pd-toolbar">
+                <div class="pd-subtabs" style="border:none;margin:0;padding:0;">
+                    <button type="button" class="pd-subtab-btn active" data-pd-subtab="open" onclick="window.PaperDesk.switchSubTab('open')">Open Positions (<span id="pdCntOpen">0</span>)</button>
+                    <button type="button" class="pd-subtab-btn" data-pd-subtab="alerts" onclick="window.PaperDesk.switchSubTab('alerts')">Paper Alerts (<span id="pdCntAlerts">0</span>)</button>
+                    <button type="button" class="pd-subtab-btn" data-pd-subtab="history" onclick="window.PaperDesk.switchSubTab('history')">Closed History (<span id="pdCntHistory">0</span>)</button>
+                    <button type="button" class="pd-subtab-btn" data-pd-subtab="analytics" onclick="window.PaperDesk.switchSubTab('analytics')">Analytics &amp; Learning</button>
+                </div>
+                <div class="pd-group">
+                    <button type="button" class="pd-mkt-btn active" data-pd-mkt="ALL" onclick="window.PaperDesk.setMarket('ALL')">All</button>
+                    <button type="button" class="pd-mkt-btn" data-pd-mkt="CRYPTO" onclick="window.PaperDesk.setMarket('CRYPTO')">Crypto</button>
+                    <button type="button" class="pd-mkt-btn" data-pd-mkt="FOREX" onclick="window.PaperDesk.setMarket('FOREX')">Forex</button>
+                    <button type="button" class="pd-mkt-btn" data-pd-mkt="COMMODITY" onclick="window.PaperDesk.setMarket('COMMODITY')">Commodities</button>
+                    <button type="button" class="pd-mkt-btn" data-pd-mkt="NSE" onclick="window.PaperDesk.setMarket('NSE')">NSE</button>
+                </div>
+            </div>
 
-                        <div style="font-size: 0.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem;">By Signal Type</div>
+            <!-- Open Positions Pane -->
+            <div class="pd-pane" data-pd-pane="open">
+                <div class="positions-table-wrap">
+                    <table class="positions-table" id="positionsTable">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th><th>Direction</th><th>Entry</th><th>Current</th>
+                                <th>P&amp;L</th><th>R-Multiple</th><th title="Share of total open risk across open positions">Risk Share</th><th>Time in Trade</th>
+                                <th>SL Dist %</th><th>Source / Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="positionsBody">
+                            <tr><td colspan="10" class="empty-row">No open positions</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
 
-                        <div id="portAttribSignalBars" class="perf-symbol-bars">
+            <!-- Paper Alerts Pane -->
+            <div class="pd-pane" data-pd-pane="alerts" style="display:none;">
+                <div class="positions-table-wrap">
+                    <table class="positions-table" id="pdAlertsTable">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th><th>Side</th><th>Entry / LTP</th><th>Current SL</th>
+                                <th>TP1 / TP2</th><th>R:R</th><th>Status</th><th>Journal</th><th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="pdAlertsBody">
+                            <tr><td colspan="9" class="empty-row">No active paper alerts</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
 
-                            <div class="loading-state" style="padding:.5rem 0"><p style="font-size:.75rem">No attribution data</p></div>
+            <!-- Closed History Pane -->
+            <div class="pd-pane" data-pd-pane="history" style="display:none;">
+                <div class="perf-card-header" style="margin-bottom:0.6rem;">
+                    <h3 class="chart-title" style="margin:0;">Closed Trades &amp; Alerts</h3>
+                    <span class="auto-refresh-label pd-num" id="historyTradeCount">0 trades</span>
+                </div>
+                <div class="positions-table-wrap">
+                    <table class="positions-table" id="historyTable">
+                        <thead>
+                            <tr>
+                                <th>#</th><th>Closed Time</th><th>Symbol</th><th>Side</th>
+                                <th>Qty</th><th>Entry</th><th>Exit</th><th>P&amp;L (INR / USD)</th>
+                                <th>Return</th><th>Audit</th><th>Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody id="historyBody">
+                            <tr><td colspan="11" class="empty-row">No trade history</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
 
+            <!-- Analytics & Learning Pane -->
+            <div class="pd-pane" data-pd-pane="analytics" style="display:none;">
+                <div class="perf-kpi-row" style="margin:0 0 0.9rem 0;">
+                    <div class="perf-kpi-card"><span class="pkv pd-num" id="portSharpeVal">0.00</span><span class="pkl">Sharpe</span></div>
+                    <div class="perf-kpi-card"><span class="pkv pd-num" id="portSortinoVal">0.00</span><span class="pkl">Sortino</span></div>
+                    <div class="perf-kpi-card"><span class="pkv pd-num" id="portProfitFactorVal">0.00</span><span class="pkl">Profit Factor</span></div>
+                </div>
+                <div class="chart-card" style="padding:0.8rem 0.9rem;margin-bottom:0.9rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                        <div style="font-size:0.74rem;color:var(--text-2);text-transform:uppercase;letter-spacing:0.06em;">Live Drawdown</div>
+                        <div style="display:flex;gap:0.8rem;flex-wrap:wrap;font-size:0.72rem;" class="pd-num">
+                            <span>Current: <b id="portCurrentDrawdownVal">0.0%</b></span>
+                            <span>Max: <b id="portMaxDrawdownVal">0.0%</b></span>
+                            <span>Duration: <b id="portDrawdownDurationVal">0d</b></span>
                         </div>
-
                     </div>
-
-                    <div>
-
-                        <div style="font-size: 0.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem;">By Regime</div>
-
-                        <div id="portAttribRegimeBars" class="perf-symbol-bars">
-
-                            <div class="loading-state" style="padding:.5rem 0"><p style="font-size:.75rem">No attribution data</p></div>
-
-                        </div>
-
+                    <div style="height:7px;background:var(--surface-3);border-radius:var(--radius-pill);margin-top:0.6rem;overflow:hidden;">
+                        <div id="portDrawdownBar" style="height:100%;width:0%;background:var(--bull);transition:width .35s ease;"></div>
                     </div>
-
                 </div>
-
+                <div class="chart-card" style="margin-bottom:0.9rem;">
+                    <div class="perf-card-header" style="margin-bottom:0.75rem;">
+                        <h3 class="chart-title">PnL Attribution (Today)</h3>
+                        <span class="auto-refresh-label pd-num" id="portAttribTotal">₹0</span>
+                    </div>
+                    <div class="pd-attrib-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:0.9rem;">
+                        <div>
+                            <div style="font-size:0.72rem;color:var(--text-2);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem;">By Signal Type</div>
+                            <div id="portAttribSignalBars" class="perf-symbol-bars"><div class="pd-sub">No attribution data</div></div>
+                        </div>
+                        <div>
+                            <div style="font-size:0.72rem;color:var(--text-2);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem;">By Regime</div>
+                            <div id="portAttribRegimeBars" class="perf-symbol-bars"><div class="pd-sub">No attribution data</div></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <h3 class="chart-title" style="margin:0;">Per-Market Self-Learning Progress</h3>
+                        <span class="pd-pill" id="pdMlGateBadge" data-tone="warn">ML Gated</span>
+                    </div>
+                    <div id="pdLearningGrid" class="pd-learn-grid"><div class="pd-sub">Loading learning status…</div></div>
+                </div>
             </div>
 
-            <div class="perf-card-header" style="margin-top:2rem;margin-bottom:0.75rem;">
-
-                <h2 class="section-title" style="margin:0;">Trade History</h2>
-
-                <span class="auto-refresh-label" id="historyTradeCount">0 trades</span>
-
+            <!-- Session-only X-Admin-Key Modal -->
+            <div id="pdAdminModal" class="pd-modal" onclick="if(event.target===this)this.style.display='none';">
+                <div class="pd-modal-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <strong style="font-size:14px;">Admin Key (Session Only)</strong>
+                        <button type="button" class="pd-act-btn" onclick="document.getElementById('pdAdminModal').style.display='none'">✕</button>
+                    </div>
+                    <p class="pd-sub" style="margin:0 0 10px 0;">Used only for <code>PaperTrade</code> &amp; <code>Journal</code> writes. Stored in <code>sessionStorage</code> (cleared on tab close). Paper Alerts work without a key.</p>
+                    <form onsubmit="window.PaperDesk.saveAdminKey(event);">
+                        <input id="pdAdminInput" type="password" autocomplete="off" placeholder="X-Admin-Key (leave blank to clear)" style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--surface-input);color:var(--text-1);margin-bottom:10px;" />
+                        <div style="display:flex;justify-content:flex-end;gap:6px;">
+                            <button type="button" class="pd-btn" onclick="document.getElementById('pdAdminModal').style.display='none'">Cancel</button>
+                            <button type="submit" class="pd-btn pd-btn-primary">Save for Session</button>
+                        </div>
+                    </form>
+                </div>
             </div>
-
-            <div class="positions-table-wrap">
-
-                <table class="positions-table" id="historyTable">
-
-                    <thead>
-
-                        <tr>
-
-                            <th>#</th>
-
-                            <th>Closed Time</th>
-
-                            <th>Symbol</th>
-
-                            <th>Side</th>
-
-                            <th>Qty</th>
-
-                            <th>Entry</th>
-
-                            <th>Exit</th>
-
-                            <th>P&amp;L (net)</th>
-
-                            <th>Return</th>
-
-                            <th>Duration</th>
-
-                            <th>Reason</th>
-
-                        </tr>
-
-                    </thead>
-
-                    <tbody id="historyBody">
-
-                        <tr>
-
-                            <td colspan="11" class="empty-row">No trade history</td>
-
-                        </tr>
-
-                    </tbody>
-
-                </table>
-
-            </div>
-
         </section>
 
 
@@ -6426,6 +6621,7 @@
                     <span>Click any quote tile above to switch pair · Drag pan · Scroll zoom · Double-click reset</span>
                     <span>Paper-only OHLCV (Yahoo Chart v8 fallback)</span>
                 </div>
+                <div id="fxTaIntelStrip" style="margin-top:0.55rem;padding:0.55rem 0.7rem;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);font-size:0.7rem;color:var(--text-2);font-family:var(--font-num);">Loading Forex TA, chart patterns &amp; global event intel…</div>
             </div>
 
             <!-- Top Forex Setups Banner -->
@@ -6745,7 +6941,7 @@
                     <button type="button" class="toggle-btn" id="intradayLatestBtn" onclick="loadIntradayLatest()" style="font-size:0.72rem;padding:0.32rem 0.75rem;">↻ Latest</button>
                     <button type="button" class="toggle-btn" onclick="exportIntradayCSV()" style="font-size:0.72rem;padding:0.32rem 0.75rem;display:inline-flex;align-items:center;gap:4px;" title="Export Setups to CSV">📥 CSV</button>
                     <label style="font-size:0.72rem;display:inline-flex;align-items:center;gap:4px;color:var(--text-2);cursor:pointer;background:var(--surface-2);padding:3px 8px;border-radius:4px;border:1px solid var(--border-subtle);" title="Subah market open par automatic scan trigger karega"><input type="checkbox" id="idAutoScanToggle" checked style="accent-color:#2563eb;"> ⚡ Auto-Morning</label>
-                    <button type="button" class="btn btn-primary" id="intradayScanBtn" onclick="runIntradayScan()" style="font-size:0.75rem;padding:0.35rem 0.9rem;background:#2563eb;color:#fff;border:none;border-radius:6px;font-weight:700;display:inline-flex;align-items:center;gap:5px;box-shadow:var(--shadow-sm);">⚡ Run Scan</button>
+                    <button type="button" class="btn btn-primary" id="intradayScanBtn" onclick="runIntradayScan()" style="font-size:0.75rem;padding:0.35rem 0.9rem;background:var(--accent-brand);color:var(--accent-brand-ink);border:none;border-radius:6px;font-weight:700;display:inline-flex;align-items:center;gap:5px;box-shadow:var(--shadow-sm);">⚡ Run Scan</button>
                 </div>
             </div>
 
@@ -6771,13 +6967,13 @@
                     <span class="kpi-lbl" style="font-size: 0.70rem;text-transform:uppercase;color:var(--bear, #ef4444);display:block;margin-bottom:2px;">SHORT Setups</span>
                     <span class="kpi-val" id="idKpiShort" style="font-size:1.2rem;font-weight:800;color:var(--red);">—</span>
                 </div>
-                <div class="kpi-card" style="padding:0.7rem 0.85rem;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25);border-radius:8px;">
-                    <span class="kpi-lbl" style="font-size: 0.70rem;text-transform:uppercase;color:#6366f1;display:block;margin-bottom:2px;">Top Confluence</span>
-                    <span class="kpi-val" id="idKpiTopScore" style="font-size:1.2rem;font-weight:800;color:#6366f1;">—</span>
+                <div class="kpi-card" style="padding:0.7rem 0.85rem;background:var(--accent-brand-soft);border:1px solid var(--border-accent);border-radius:8px;">
+                    <span class="kpi-lbl" style="font-size: 0.70rem;text-transform:uppercase;color:var(--accent-brand);display:block;margin-bottom:2px;">Top Confluence</span>
+                    <span class="kpi-val" id="idKpiTopScore" style="font-size:1.2rem;font-weight:800;color:var(--accent-brand);">—</span>
                 </div>
                 <div class="kpi-card" style="padding:0.7rem 0.85rem;background:var(--surface-1);border:1px solid var(--border-subtle);border-radius:8px;">
                     <span class="kpi-lbl" style="font-size: 0.70rem;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:2px;">Avg Confluence</span>
-                    <span class="kpi-val" id="idKpiScore" style="font-size:1.2rem;font-weight:800;color:#6366f1;">—</span>
+                    <span class="kpi-val" id="idKpiScore" style="font-size:1.2rem;font-weight:800;color:var(--accent-brand);">—</span>
                 </div>
                 <div class="kpi-card" style="padding:0.7rem 0.85rem;background:var(--surface-1);border:1px solid var(--border-subtle);border-radius:8px;">
                     <span class="kpi-lbl" style="font-size: 0.70rem;text-transform:uppercase;color:var(--text-muted);display:block;margin-bottom:2px;">Feed Quality</span>
@@ -6821,10 +7017,10 @@
                     <button type="button" class="toggle-btn active" data-strat="all" onclick="filterIntradayStrat('all')" style="font-size:0.7rem;padding:0.2rem 0.6rem;">All Strategies</button>
                     <button type="button" class="toggle-btn" data-strat="ORB" onclick="filterIntradayStrat('ORB')" style="font-size:0.7rem;padding:0.2rem 0.6rem;">ORB</button>
                     <button type="button" class="toggle-btn" data-strat="VWAP" onclick="filterIntradayStrat('VWAP')" style="font-size:0.7rem;padding:0.2rem 0.6rem;">VWAP</button>
-                    <button type="button" class="toggle-btn" data-strat="CPR" onclick="filterIntradayStrat('CPR')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:rgba(14,165,233,0.12);border-color:rgba(14,165,233,0.35);color:#38bdf8;">CPR (Day T-1)</button>
-                    <button type="button" class="toggle-btn" data-strat="SUPERTREND" onclick="filterIntradayStrat('SUPERTREND')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:rgba(34,197,94,0.12);border-color:rgba(34,197,94,0.35);color:#4ade80;">Supertrend</button>
-                    <button type="button" class="toggle-btn" data-strat="EMA" onclick="filterIntradayStrat('EMA')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:rgba(168,85,247,0.12);border-color:rgba(168,85,247,0.35);color:#c084fc;">EMA Flow 🆕</button>
-                    <button type="button" class="toggle-btn" data-strat="RSI" onclick="filterIntradayStrat('RSI')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:rgba(236,72,153,0.12);border-color:rgba(236,72,153,0.35);color:#f472b6;">RSI Pullback 🆕</button>
+                    <button type="button" class="toggle-btn" data-strat="CPR" onclick="filterIntradayStrat('CPR')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:var(--info-soft);border-color:var(--border-accent);color:var(--info);">CPR (Day T-1)</button>
+                    <button type="button" class="toggle-btn" data-strat="SUPERTREND" onclick="filterIntradayStrat('SUPERTREND')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:var(--bull-soft);border-color:var(--bull);color:var(--bull-text);">Supertrend</button>
+                    <button type="button" class="toggle-btn" data-strat="EMA" onclick="filterIntradayStrat('EMA')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:var(--accent-brand-soft);border-color:var(--border-accent);color:var(--accent-brand);">EMA Flow 🆕</button>
+                    <button type="button" class="toggle-btn" data-strat="RSI" onclick="filterIntradayStrat('RSI')" style="font-size:0.7rem;padding:0.2rem 0.6rem;background:var(--bear-soft);border-color:var(--bear);color:var(--bear-text);">RSI Pullback 🆕</button>
                     <button type="button" class="toggle-btn" data-strat="GAP_GO" onclick="filterIntradayStrat('GAP_GO')" style="font-size:0.7rem;padding:0.2rem 0.6rem;">Gap-Go</button>
                     <button type="button" class="toggle-btn" data-strat="MOMENTUM" onclick="filterIntradayStrat('MOMENTUM')" style="font-size:0.7rem;padding:0.2rem 0.6rem;">Momentum</button>
                 </div>
@@ -6868,25 +7064,25 @@
             </div>
 
             <!-- Setup Research Drawer (Slide-in modal / pane) -->
-            <div id="intradayDrawer" style="display:none;position:fixed;top:0;right:0;bottom:0;width:550px;max-width:95vw;background:#0b1120;border-left:1px solid rgba(255,255,255,0.12);box-shadow:-10px 0 40px rgba(0,0,0,0.7);z-index:9999;overflow-y:auto;padding:1.4rem;transition:transform 0.3s ease;">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:1rem;border-bottom:1px solid rgba(255,255,255,0.1);margin-bottom:1.2rem;">
+            <div id="intradayDrawer" style="display:none;position:fixed;top:0;right:0;bottom:0;width:550px;max-width:95vw;background:var(--surface-1);border-left:1px solid var(--border-strong);box-shadow:var(--shadow-lg);z-index:9999;overflow-y:auto;padding:1.4rem;transition:transform 0.3s ease;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:1rem;border-bottom:1px solid var(--border-subtle);margin-bottom:1.2rem;">
                     <div>
                         <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                            <h3 id="idDrawerSymbol" style="font-size:1.4rem;margin:0;font-weight:800;color:#fff;">—</h3>
+                            <h3 id="idDrawerSymbol" style="font-size:1.4rem;margin:0;font-weight:800;color:var(--text-1);">—</h3>
                             <span id="idDrawerDirection" style="font-size:0.7rem;font-weight:800;padding:2px 8px;border-radius:4px;">—</span>
                             <span id="idDrawerStrategy" style="font-size: 0.72rem;font-weight:700;padding:2px 7px;border-radius:4px;">—</span>
                         </div>
                         <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.25rem;">
-                            LTP: <strong id="idDrawerLtp" style="color:#fff;font-family:var(--font-mono);">—</strong> · Valid Until: <span id="idDrawerValidUntil" style="color:#94a3b8;font-family:var(--font-mono);">—</span>
+                            LTP: <strong id="idDrawerLtp" style="color:var(--text-1);font-family:var(--font-num);font-variant-numeric:tabular-nums;">—</strong> · Valid Until: <span id="idDrawerValidUntil" style="color:var(--text-2);font-family:var(--font-num);font-variant-numeric:tabular-nums;">—</span>
                         </div>
                     </div>
-                    <button type="button" onclick="closeIntradayDrawer()" style="background:none;border:none;color:#94a3b8;font-size:1.5rem;cursor:pointer;padding:0 0.5rem;line-height:1;" title="Close Drawer">×</button>
+                    <button type="button" onclick="closeIntradayDrawer()" style="background:none;border:none;color:var(--text-2);font-size:1.5rem;cursor:pointer;padding:0 0.5rem;line-height:1;" title="Close Drawer">×</button>
                 </div>
 
                 <!-- 5m Candlestick Chart Area -->
-                <div style="margin-bottom:1.25rem;background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:0.75rem;">
+                <div style="margin-bottom:1.25rem;background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;padding:0.75rem;">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-                        <span style="font-size:0.72rem;font-weight:700;color:#cbd5e1;text-transform:uppercase;letter-spacing:0.04em;">📈 5-Minute Execution Chart</span>
+                        <span style="font-size:0.72rem;font-weight:700;color:var(--text-1);text-transform:uppercase;letter-spacing:0.04em;">📈 5-Minute Execution Chart</span>
                         <span id="idDrawerChartStatus" style="font-size: 0.72rem;color:var(--text-muted);">Recent 45 Bars</span>
                     </div>
                     <div style="height:220px;position:relative;">
@@ -6896,7 +7092,7 @@
 
                 <!-- Confluence Factor Contribution Breakdown -->
                 <div style="margin-bottom:1.25rem;">
-                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:#cbd5e1;letter-spacing:0.05em;margin:0 0 0.65rem;">Confluence Score Breakdown (<span id="idDrawerScoreVal" style="color:#818cf8;font-family:var(--font-mono);">—</span>/100)</h4>
+                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:var(--text-2);letter-spacing:0.05em;margin:0 0 0.65rem;">Confluence Score Breakdown (<span id="idDrawerScoreVal" style="color:var(--accent-brand);font-family:var(--font-num);font-variant-numeric:tabular-nums;">—</span>/100)</h4>
                     <div id="idDrawerFactorList" style="display:flex;flex-direction:column;gap:0.45rem;">
                         <!-- Injected dynamically -->
                     </div>
@@ -6904,30 +7100,30 @@
 
                 <!-- Execution Price Structure -->
                 <div style="margin-bottom:1.25rem;">
-                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:#cbd5e1;letter-spacing:0.05em;margin:0 0 0.65rem;">Execution Matrix</h4>
+                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:var(--text-2);letter-spacing:0.05em;margin:0 0 0.65rem;">Execution Matrix</h4>
                     <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:0.6rem;">
-                        <div style="padding:0.55rem;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:6px;">
+                        <div style="padding:0.55rem;background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:6px;">
                             <div style="font-size:0.6rem;color:var(--text-muted);text-transform:uppercase;">Entry Price</div>
-                            <div id="idDrawerEntry" style="font-size:1.05rem;font-weight:700;font-family:var(--font-mono);color:#fff;">—</div>
+                            <div id="idDrawerEntry" style="font-size:1.05rem;font-weight:700;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--text-1);">—</div>
                         </div>
-                        <div style="padding:0.55rem;background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.2);border-radius:6px;">
-                            <div style="font-size:0.6rem;color:rgba(239,68,68,0.8);text-transform:uppercase;">Stop Loss</div>
-                            <div id="idDrawerSL" style="font-size:1.05rem;font-weight:700;font-family:var(--font-mono);color:var(--red);">—</div>
+                        <div style="padding:0.55rem;background:var(--bear-soft);border:1px solid var(--bear);border-radius:6px;">
+                            <div style="font-size:0.6rem;color:var(--bear-text);text-transform:uppercase;">Stop Loss</div>
+                            <div id="idDrawerSL" style="font-size:1.05rem;font-weight:700;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--bear-text);">—</div>
                         </div>
-                        <div style="padding:0.55rem;background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.2);border-radius:6px;">
-                            <div style="font-size:0.6rem;color:rgba(16,185,129,0.8);text-transform:uppercase;">Target 1 (1.5x)</div>
-                            <div id="idDrawerT1" style="font-size:1.05rem;font-weight:700;font-family:var(--font-mono);color:var(--green);">—</div>
+                        <div style="padding:0.55rem;background:var(--bull-soft);border:1px solid var(--bull);border-radius:6px;">
+                            <div style="font-size:0.6rem;color:var(--bull-text);text-transform:uppercase;">Target 1 (1.5x)</div>
+                            <div id="idDrawerT1" style="font-size:1.05rem;font-weight:700;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--bull-text);">—</div>
                         </div>
-                        <div style="padding:0.55rem;background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.2);border-radius:6px;">
-                            <div style="font-size:0.6rem;color:rgba(16,185,129,0.8);text-transform:uppercase;">Target 2 (2.5x)</div>
-                            <div id="idDrawerT2" style="font-size:1.05rem;font-weight:700;font-family:var(--font-mono);color:var(--green);">—</div>
+                        <div style="padding:0.55rem;background:var(--bull-soft);border:1px solid var(--bull);border-radius:6px;">
+                            <div style="font-size:0.6rem;color:var(--bull-text);text-transform:uppercase;">Target 2 (2.5x)</div>
+                            <div id="idDrawerT2" style="font-size:1.05rem;font-weight:700;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--bull-text);">—</div>
                         </div>
                     </div>
                 </div>
 
                 <!-- Technical Indicators Snapshot -->
                 <div style="margin-bottom:1.25rem;">
-                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:#cbd5e1;letter-spacing:0.05em;margin:0 0 0.65rem;">Technical Indicators & Levels</h4>
+                    <h4 style="font-size:0.76rem;text-transform:uppercase;color:var(--text-2);letter-spacing:0.05em;margin:0 0 0.65rem;">Technical Indicators & Levels</h4>
                     <div id="idDrawerTechSnapshot" style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.45rem;font-size:0.7rem;">
                         <!-- Injected dynamically -->
                     </div>
@@ -6935,19 +7131,19 @@
 
                 <!-- Reasons & Invalidation Risks -->
                 <div style="display:grid;grid-template-columns:1fr;gap:0.75rem;margin-bottom:1.25rem;">
-                    <div style="padding:0.75rem;background:rgba(16,185,129,0.04);border:1px solid rgba(16,185,129,0.2);border-radius:6px;">
-                        <div style="font-size: 0.72rem;font-weight:700;color:var(--green);text-transform:uppercase;margin-bottom:0.35rem;">Confluence Reasons</div>
-                        <ul id="idDrawerReasons" style="margin:0;padding-left:1.1rem;font-size:0.72rem;color:#cbd5e1;line-height:1.45;"></ul>
+                    <div style="padding:0.75rem;background:var(--bull-soft);border:1px solid var(--bull);border-radius:6px;">
+                        <div style="font-size: 0.72rem;font-weight:700;color:var(--bull-text);text-transform:uppercase;margin-bottom:0.35rem;">Confluence Reasons</div>
+                        <ul id="idDrawerReasons" style="margin:0;padding-left:1.1rem;font-size:0.72rem;color:var(--text-1);line-height:1.45;"></ul>
                     </div>
-                    <div style="padding:0.75rem;background:rgba(239,68,68,0.04);border:1px solid rgba(239,68,68,0.2);border-radius:6px;">
-                        <div style="font-size: 0.72rem;font-weight:700;color:var(--red);text-transform:uppercase;margin-bottom:0.35rem;">Invalidation Conditions & Risks</div>
-                        <ul id="idDrawerRisks" style="margin:0;padding-left:1.1rem;font-size:0.72rem;color:#cbd5e1;line-height:1.45;"></ul>
+                    <div style="padding:0.75rem;background:var(--bear-soft);border:1px solid var(--bear);border-radius:6px;">
+                        <div style="font-size: 0.72rem;font-weight:700;color:var(--bear-text);text-transform:uppercase;margin-bottom:0.35rem;">Invalidation Conditions & Risks</div>
+                        <ul id="idDrawerRisks" style="margin:0;padding-left:1.1rem;font-size:0.72rem;color:var(--text-1);line-height:1.45;"></ul>
                     </div>
                 </div>
 
                 <!-- Action Button -->
                 <div style="display:flex;gap:0.75rem;align-items:center;">
-                    <button type="button" id="idDrawerPaperTradeBtn" class="btn btn-primary" style="flex:1;padding:0.6rem;font-size:0.8rem;font-weight:700;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer;">⚡ Take Paper Trade</button>
+                    <button type="button" id="idDrawerPaperTradeBtn" class="btn btn-primary" style="flex:1;padding:0.6rem;font-size:0.8rem;font-weight:700;background:var(--accent-brand);color:var(--accent-brand-ink);border:none;border-radius:6px;cursor:pointer;">⚡ Take Paper Trade</button>
                     <button type="button" onclick="closeIntradayDrawer()" class="btn btn-secondary" style="padding:0.6rem 1rem;font-size:0.8rem;">Close</button>
                 </div>
             </div>
@@ -7245,11 +7441,11 @@
                             <span>Watchlist Breadth</span>
                             <span style="font-size:0.65rem;color:var(--text-muted);font-weight:normal;">(16 Tier-1)</span>
 
-                            <span style="font-size:0.8rem;color:#10b981;">▲</span>
+                            <span style="font-size:0.8rem;color:var(--bull-text);">▲</span>
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeBreadthVal" style="color:#10b981;">--</div>
+                        <div class="ee-metric-val" id="eeBreadthVal" style="color:var(--bull-text);">--</div>
 
                         <div class="ee-metric-sub" id="eeBreadthSub">Loading breadth...</div>
 
@@ -7267,7 +7463,7 @@
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeRegimeVal" style="font-size:0.95rem;color:#38bdf8;">--</div>
+                        <div class="ee-metric-val" id="eeRegimeVal" style="font-size:0.95rem;color:var(--info);">--</div>
 
                         <div class="ee-metric-sub" id="eeRegimeSub">Analyzing price action...</div>
 
@@ -7281,11 +7477,11 @@
 
                             <span>Bullish Candidates</span>
 
-                            <span style="font-size:0.8rem;color:#10b981;">🟢</span>
+                            <span style="font-size:0.8rem;color:var(--bull-text);">🟢</span>
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeBullishCount" style="color:#10b981;">--</div>
+                        <div class="ee-metric-val" id="eeBullishCount" style="color:var(--bull-text);">--</div>
 
                         <div class="ee-metric-sub" id="eeBullishSub">Score &gt; +20 (Long Edge)</div>
 
@@ -7299,11 +7495,11 @@
 
                             <span>Bearish Candidates</span>
 
-                            <span style="font-size:0.8rem;color:#ef4444;">🔴</span>
+                            <span style="font-size:0.8rem;color:var(--bear-text);">🔴</span>
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeBearishCount" style="color:#ef4444;">--</div>
+                        <div class="ee-metric-val" id="eeBearishCount" style="color:var(--bear-text);">--</div>
 
                         <div class="ee-metric-sub" id="eeBearishSub">Score &lt; -20 (Short Edge)</div>
 
@@ -7321,7 +7517,7 @@
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeCoverageVal" style="color:#60a5fa;">--</div>
+                        <div class="ee-metric-val" id="eeCoverageVal" style="color:var(--accent-brand-light);">--</div>
 
                         <div class="ee-metric-sub" id="eeCoverageSub">Verified data points</div>
 
@@ -7339,7 +7535,7 @@
 
                         </div>
 
-                        <div class="ee-metric-val" id="eeMacroAlertVal" style="font-size:0.88rem;color:#f59e0b;">--</div>
+                        <div class="ee-metric-val" id="eeMacroAlertVal" style="font-size:0.88rem;color:var(--warn-text);">--</div>
 
                         <div class="ee-metric-sub" id="eeMacroAlertSub">Calendar clear · 0 blocks</div>
 
@@ -7397,7 +7593,7 @@
 
                         <div class="ee-search-wrap">
 
-                            <span id="eeScannedCount" style="font-size:0.72rem;color:#94a3b8;font-family:var(--font-mono);">0 setups</span>
+                            <span id="eeScannedCount" style="font-size:0.72rem;color:var(--text-2);font-family:var(--font-num);font-variant-numeric:tabular-nums;">0 setups</span>
 
                             <input type="text" id="eeSearchInput" class="ee-search-input" aria-label="Search edge engine assets" placeholder="Search asset (/)..." oninput="onEdgeSearchInput(this.value)">
 
@@ -8004,6 +8200,7 @@
                         <span>Click any commodity card below to switch chart · Drag pan · Scroll zoom · Double-click reset</span>
                         <span>COMEX/NYMEX/ICE delayed proxy · Paper-only</span>
                     </div>
+                    <div id="commTaIntelStrip" style="margin-top:.55rem;padding:.55rem .7rem;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);font-size:.7rem;color:var(--text-2);font-family:var(--font-num);">Loading Commodity TA, chart patterns &amp; global event intel…</div>
                 </div>
 
                 <div class="ob-card" style="margin-bottom:.85rem;">
@@ -8954,7 +9151,7 @@
 
     <!-- Floating Buy Me a Coffee Trigger Button (Image 1) -->
 
-    <button id="bmcFloatBtn" class="bmc-float-btn" type="button" aria-label="Support Creator" title="Support TradeAI PRO" style="position:fixed;bottom:10px;right:10px;width:32px;height:32px;border-radius:50%;z-index:900;display:flex;align-items:center;justify-content:center;box-sizing:border-box;opacity:0.70;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--text-2);box-shadow:var(--shadow-sm);">
+    <button id="bmcFloatBtn" class="bmc-float-btn" type="button" aria-label="Support Creator" title="Support TradeAI PRO" style="position:fixed;bottom:8px;right:6px;width:28px;height:28px;border-radius:50%;z-index:900;display:flex;align-items:center;justify-content:center;box-sizing:border-box;opacity:0.70;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--text-2);box-shadow:var(--shadow-sm);">
 
         <svg id="bmcCoffeeSvg" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;max-width:20px;max-height:20px;display:block;pointer-events:none;stroke:#ffffff;stroke-width:2;fill:none;">
 
@@ -9094,13 +9291,14 @@
 
     <script src="/static/tradeflow_helper.js"></script>
 
-    <script src="/static/app.js?v=mw_50"></script>
+    <script src="/static/app.js?v=mw_52"></script>
 
     <script src="/static/orderblock.js?v=6"></script>
 
-    <script src="/static/breakout_overlay.js?v=18"></script>
+    <script src="/static/breakout_overlay.js?v=21"></script>
 <script src="/static/chart_engine.js?v=5"></script>
-<script src="/static/terminals.js?v=10"></script>
+<script src="/static/terminals.js?v=14"></script>
+<script src="/static/paper_desk.js?v=4"></script>
 
     <script src="/static/shoonya_modal.js?v=1"></script>
 

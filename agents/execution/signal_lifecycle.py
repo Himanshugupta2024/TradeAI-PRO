@@ -191,6 +191,60 @@ def _validate_geometry(direction: str, entry: float, sl: float, tp1: float, tp2:
     return t2_d, rr1, rr2, risk
 
 
+def compute_isolated_liq_metrics(
+    direction: str,
+    entry: float,
+    sl: float,
+    leverage: float = 1.0,
+    *,
+    mmr: float = 0.005,
+    roundtrip_bps: float = 34.0,
+) -> Dict[str, Any]:
+    """Compute approximate isolated-margin liquidation & safety status using Decimal math."""
+    d = str(direction or "LONG").strip().upper()
+    e_d = to_decimal(entry)
+    s_d = to_decimal(sl)
+    lev_d = to_decimal(leverage)
+    mmr_d = max(Decimal("0.001"), min(Decimal("0.10"), to_decimal(mmr)))
+    rt_d = to_decimal(roundtrip_bps) / Decimal("10000")
+    if lev_d < Decimal("1") or lev_d > Decimal("20"):
+        raise ValueError("Leverage must be between 1x and 20x (isolated paper simulator).")
+    if e_d <= 0 or s_d <= 0:
+        raise ValueError("Entry and SL must be positive numbers.")
+    sl_pct = abs(e_d - s_d) / e_d
+    denom = sl_pct * Decimal("1.25") + mmr_d + rt_d
+    max_safe = max(1, min(20, int(Decimal("1") / denom))) if denom > 0 else 1
+    fee_pct_margin = float(((to_decimal(roundtrip_bps) / Decimal("100")) * lev_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    if lev_d == Decimal("1"):
+        return {
+            "leverage": 1.0,
+            "margin_mode": "SPOT",
+            "mmr": float(mmr_d),
+            "est_liq_price": None,
+            "max_safe_leverage": max_safe,
+            "liq_status": "SPOT_NO_LIQ",
+            "fee_pct_on_margin": fee_pct_margin,
+        }
+    inv_l = Decimal("1") / lev_d
+    liq_dist_pct = inv_l - mmr_d
+    if d == "SHORT":
+        liq_d = e_d * (Decimal("1") + inv_l - mmr_d)
+        breached = (liq_d <= s_d) or (liq_dist_pct <= sl_pct)
+    else:
+        liq_d = max(Decimal("0"), e_d * (Decimal("1") - inv_l + mmr_d))
+        breached = (liq_d >= s_d) or (liq_dist_pct <= sl_pct)
+    liq_status = "LIQ_BEFORE_SL" if breached else ("LIQ_BUFFER_TIGHT" if liq_dist_pct < sl_pct * Decimal("1.25") else "OK")
+    return {
+        "leverage": float(lev_d),
+        "margin_mode": "ISOLATED",
+        "mmr": float(mmr_d),
+        "est_liq_price": float(liq_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "max_safe_leverage": max_safe,
+        "liq_status": liq_status,
+        "fee_pct_on_margin": fee_pct_margin,
+    }
+
+
 def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Register a validated paper setup into the TP1/TP2 + trailing-SL lifecycle tracker."""
     symbol = str(payload.get("symbol") or "").strip().upper()
@@ -238,6 +292,15 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
             cost_be_offset = 0.0
 
     t2_d, rr1, rr2, _ = _validate_geometry(direction, entry, sl, tp1, float(tp2_raw) if tp2_raw else None)
+    lev_raw = payload.get("leverage")
+    lev_val = float(lev_raw) if lev_raw not in (None, "") else 1.0
+    if lev_val > 1.0 and market != "CRYPTO":
+        raise ValueError("Leverage simulator currently supports CRYPTO isolated paper setups only.")
+    liq_info = compute_isolated_liq_metrics(direction, entry, sl, lev_val)
+    if liq_info["liq_status"] == "LIQ_BEFORE_SL":
+        raise ValueError(
+            f"LIQ_BEFORE_SL: est. liquidation {_fmt_px(liq_info['est_liq_price'])} triggers before SL {_fmt_px(sl)} at {lev_val:g}x (max safe: {liq_info['max_safe_leverage']}x)."
+        )
     spec_hint = "FUTURES" if market == "FNO" else ("NSE_EQUITY" if market in ("ORDERBLOCK", "INDEX_MOVERS") else market)
     spec = resolve_contract_spec(symbol, market_hint=spec_hint)
     sim_fill = simulate_realistic_fill(direction, entry, spec=spec, is_entry=True)
@@ -245,6 +308,14 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     risk_fill = (fill_px - sl) if direction == "LONG" else (sl - fill_px)
     reward_fill = (tp1 - fill_px) if direction == "LONG" else (fill_px - tp1)
     rr_at_fill = round(reward_fill / risk_fill, 2) if risk_fill > 0 else 0.0
+    from agents.execution.dynamic_sl_tp import get_rule_switches
+
+    rules = get_rule_switches()
+    min_fill_rr = float(rules.get("min_fill_rr", float(MIN_RR_TP1)))
+    if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
+        raise ValueError(
+            f"FILL_RR_BELOW_MIN: R:R at simulated fill {_fmt_px(fill_px)} is {rr_at_fill:.2f}x (< {min_fill_rr:.2f}x minimum after slippage/spread)."
+        )
     if payload.get("current_price") is not None:
         cp_guard = validate_trade_plan(
             direction, entry, sl, tp1, float(t2_d),
@@ -297,6 +368,13 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "sl_mode": sl_mode,
         "sl_basis": sl_basis,
         "cost_be_offset": cost_be_offset,
+        "leverage": liq_info["leverage"],
+        "margin_mode": liq_info["margin_mode"],
+        "mmr": liq_info["mmr"],
+        "est_liq_price": liq_info["est_liq_price"],
+        "max_safe_leverage": liq_info["max_safe_leverage"],
+        "liq_status": liq_info["liq_status"],
+        "fee_pct_on_margin": liq_info["fee_pct_on_margin"],
         "expires_at": payload.get("expires_at"),
         "breakeven_active": False,
         "status": "PENDING",
@@ -350,7 +428,7 @@ def evaluate_alert_candle(
     Returns `(updated_alert, newly_added_events)`.
     """
     st = str(alert.get("status") or "PENDING")
-    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
+    if st in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
         return alert, []
 
     ts = ts_iso or _now_iso()
@@ -404,12 +482,19 @@ def evaluate_alert_candle(
             st = "EXPIRED"
 
     if st == "ACTIVE":
+        est_liq = float(alert["est_liq_price"]) if alert.get("est_liq_price") not in (None, "", 0, 0.0) else None
+        liq_hit = est_liq is not None and ((eff_low <= est_liq) if d == "LONG" else (eff_high >= est_liq))
         sl_hit = (eff_low <= cur_sl) if d == "LONG" else (eff_high >= cur_sl)
         tp2_hit = (eff_high >= tp2) if d == "LONG" else (eff_low <= tp2)
         tp1_hit = (eff_high >= tp1) if d == "LONG" else (eff_low <= tp1)
 
-        # Conservative SL-first resolution on same-candle overlap
-        if sl_hit:
+        # Conservative LIQ-first, then SL-first resolution on same-candle overlap
+        if liq_hit:
+            alert["status"] = "LIQUIDATED"
+            alert["remaining_pct"] = 0
+            alert["points_booked"] = _pts(est_liq)
+            _emit("LIQUIDATED", est_liq, f"{sym} LIQUIDATED @ approx {_fmt_px(est_liq)} ({alert.get('leverage', 1):g}x ISO, {alert['points_booked']:+} pts, paper)")
+        elif sl_hit:
             alert["status"] = "SL_HIT"
             alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(cur_sl)
@@ -484,18 +569,19 @@ def evaluate_alert_candle(
 def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     with _LOCK:
         alerts = _load_alerts()
-    closed_final = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"}
+    closed_final = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"}
     active_cnt = sum(1 for a in alerts if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT"))
     open_risk_cnt = sum(1 for a in alerts if a.get("status") in ("ACTIVE", "TP1_HIT"))
     pending_cnt = sum(1 for a in alerts if a.get("status") == "PENDING")
     tp1_cnt = sum(1 for a in alerts if a.get("status") == "TP1_HIT")
     tp2_cnt = sum(1 for a in alerts if a.get("status") == "TP2_HIT")
     sl_cnt = sum(1 for a in alerts if a.get("status") == "SL_HIT")
+    liq_cnt = sum(1 for a in alerts if a.get("status") == "LIQUIDATED")
     be_cnt = sum(1 for a in alerts if a.get("status") == "BE_TRAIL_EXIT")
     manual_cnt = sum(1 for a in alerts if a.get("status") == "MANUAL_EXIT")
     cancel_cnt = sum(1 for a in alerts if a.get("status") == "CANCELLED")
     exp_cnt = sum(1 for a in alerts if a.get("status") == "EXPIRED")
-    closed_cnt = tp2_cnt + sl_cnt + be_cnt + manual_cnt + cancel_cnt + exp_cnt
+    closed_cnt = tp2_cnt + sl_cnt + liq_cnt + be_cnt + manual_cnt + cancel_cnt + exp_cnt
     net_pts = Decimal("0")
     net_r = Decimal("0")
     r_samples = 0
@@ -571,6 +657,7 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "tp1_open": tp1_cnt,
             "tp2_hit": tp2_cnt,
             "sl_hit": sl_cnt,
+            "liquidated": liq_cnt,
             "be_exit": be_cnt,
             "manual_exit": manual_cnt,
             "cancelled": cancel_cnt,
@@ -603,7 +690,7 @@ def delete_paper_alert(alert_id: str) -> bool:
 
 def clear_closed_paper_alerts() -> int:
     """Remove finalized alerts while keeping active ones."""
-    closed = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
+    closed = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
     with _LOCK:
         alerts = _load_alerts()
         kept = [a for a in alerts if a.get("status") not in closed]
@@ -629,7 +716,7 @@ def manual_close_paper_alert(
         alert["events"] = list(alert.get("events") or [])
 
     st = str(alert.get("status") or "PENDING")
-    if st in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
+    if st in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
         return alert, "ALREADY_CLOSED"
 
     ts = _now_iso()
@@ -676,6 +763,7 @@ def manual_close_paper_alert(
             "timestamp": ts,
         })
         _maybe_log_closed_alert_to_feedback(alert)
+        _maybe_auto_import_alert_to_journal(alert)
 
     with _LOCK:
         alerts = _load_alerts()
@@ -831,7 +919,7 @@ def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
     if alert.get("feedback_logged_id") is not None:
         return
     status = str(alert.get("status") or "")
-    if status not in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"):
+    if status not in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"):
         return
     pts = alert.get("points_booked")
     entry = float(alert.get("entry") or 0.0)
@@ -883,6 +971,44 @@ def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
         alert["feedback_status"] = "ERROR"
 
 
+def _maybe_auto_import_alert_to_journal(
+    alert: Dict[str, Any],
+    *,
+    force_journal: bool = False,
+    session_factory=None,
+    fx_service=None,
+) -> None:
+    """Auto-import finalized paper alerts into ManualJournal (`alert:<id>`); never breaks lifecycle."""
+    import os
+
+    if alert.get("journal_status") == "IMPORTED":
+        return
+    status = str(alert.get("status") or "").upper()
+    if status not in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT"):
+        alert["journal_status"] = "SKIPPED"
+        return
+    sym = str(alert.get("symbol") or "").upper()
+    if sym.startswith(("TEST", "MOCK", "DEMO", "SIM_")) and not force_journal:
+        alert["journal_status"] = "SKIPPED_TEST"
+        return
+    if os.getenv("PYTEST_CURRENT_TEST") and not force_journal:
+        alert["journal_status"] = "SKIPPED_TEST"
+        return
+    try:
+        from agents.analytics.manual_journal import import_closed_paper_alerts
+
+        kwargs: Dict[str, Any] = {}
+        if session_factory is not None:
+            kwargs["session_factory"] = session_factory
+        if fx_service is not None:
+            kwargs["fx_service"] = fx_service
+        count = import_closed_paper_alerts([alert], **kwargs)
+        alert["journal_status"] = "IMPORTED" if count >= 1 else "EXISTS_OR_SKIPPED"
+    except Exception as exc:
+        logger.debug("[SignalLifecycle] Auto journal import skipped for %s: %s", alert.get("id"), exc)
+        alert["journal_status"] = "ERROR"
+
+
 def check_paper_alert(
     alert_id: str,
     *,
@@ -896,7 +1022,7 @@ def check_paper_alert(
             return None, []
         alert = dict(alerts[target_idx])
         alert["events"] = list(alert.get("events") or [])
-    if alert.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
+    if alert.get("status") in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
         return alert, []
 
     bar = (
@@ -914,8 +1040,9 @@ def check_paper_alert(
     h, l, c, atr = bar
     updated, new_events = evaluate_alert_candle(alert, high=h, low=l, close=c, atr=atr)
     if new_events:
-        if updated.get("status") in ("TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "EXPIRED"):
+        if updated.get("status") in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"):
             _maybe_log_closed_alert_to_feedback(updated)
+            _maybe_auto_import_alert_to_journal(updated)
         with _LOCK:
             alerts = _load_alerts()
             for i, a in enumerate(alerts):

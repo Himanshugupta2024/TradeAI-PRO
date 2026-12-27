@@ -517,6 +517,70 @@
     return { valid: true, status: 'OK', reason: 'OK', signalId };
   }
 
+  function _toMs(val) {
+    if (val == null || val === '') return NaN;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val > 1e12 ? val : val * 1000;
+    }
+    const p = Date.parse(String(val));
+    return Number.isFinite(p) ? p : NaN;
+  }
+
+  function evalMissedEntry(box, livePx, ohlc) {
+    if (!box || box.source === 'LOCKED_ALERT') return null;
+    const dir = _normDir(box.direction);
+    const entry = Number(box.entry);
+    const sl = Number(box.sl);
+    const tp1 = Number(box.tp1);
+    const tp2 = box.tp2 != null && Number(box.tp2) > 0 ? Number(box.tp2) : null;
+    const atr = Number(box.atr || 0);
+    const lp = Number(livePx);
+    if ((dir !== 'LONG' && dir !== 'SHORT') || !Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1) || !Number.isFinite(lp) || entry <= 0 || sl <= 0 || tp1 <= 0 || lp <= 0) {
+      return null;
+    }
+    const risk = Math.abs(entry - sl);
+    const tp1Dist = Math.abs(tp1 - entry);
+    if (risk <= 0 || tp1Dist <= 0) return null;
+
+    const moveToTp1 = dir === 'LONG' ? (lp - entry) : (entry - lp);
+    const movePctOfTp1 = moveToTp1 / tp1Dist;
+    const remRisk = dir === 'LONG' ? (lp - sl) : (sl - lp);
+    const remRewardTp1 = dir === 'LONG' ? (tp1 - lp) : (lp - tp1);
+    const remRrTp1 = (remRisk > 0 && remRewardTp1 > 0) ? Number((remRewardTp1 / remRisk).toFixed(2)) : 0;
+    const remRewardTp2 = tp2 != null ? (dir === 'LONG' ? (tp2 - lp) : (lp - tp2)) : null;
+    const remRrTp2 = (remRisk > 0 && remRewardTp2 != null && remRewardTp2 > 0) ? Number((remRewardTp2 / remRisk).toFixed(2)) : null;
+
+    const tp1Reached = remRewardTp1 <= 0;
+    let tp1Tested = false;
+    const boxMs = _toMs(box.lastCandleTs != null ? box.lastCandleTs : box.last_candle_ts);
+    const hArr = ohlc && (ohlc.h || ohlc.highs);
+    const lArr = ohlc && (ohlc.l || ohlc.lows);
+    const tArr = ohlc && (ohlc.t || ohlc.times);
+    if (Array.isArray(hArr) && Array.isArray(lArr) && Array.isArray(tArr) && hArr.length === tArr.length && Number.isFinite(boxMs)) {
+      for (let i = Math.max(0, tArr.length - 48); i < tArr.length; i++) {
+        const bMs = _toMs(tArr[i]);
+        if (!Number.isFinite(bMs) || bMs <= boxMs) continue;
+        if (dir === 'LONG' && Number(hArr[i]) >= tp1) { tp1Tested = true; break; }
+        if (dir === 'SHORT' && Number(lArr[i]) <= tp1) { tp1Tested = true; break; }
+      }
+    }
+
+    const atrMoved = atr > 0 && moveToTp1 > atr * 1.0 && remRrTp1 < 1.5;
+    const missed = tp1Reached || tp1Tested || (movePctOfTp1 >= 0.50 && remRrTp1 < 1.5) || atrMoved;
+    const status = tp1Reached ? 'TP1_REACHED' : (tp1Tested ? 'TP1_TESTED' : (missed ? 'MISSED_ENTRY' : 'OK'));
+    return {
+      missed,
+      status,
+      movePctOfTp1: Math.round(movePctOfTp1 * 100),
+      remRrTp1,
+      remRrTp2,
+      remRisk,
+      remRewardTp1,
+      watchDir: dir === 'LONG' ? 'BELOW' : 'ABOVE',
+      watchPrice: entry,
+    };
+  }
+
   function _normSlTpMarket(market) {
     const m = String(market || 'CRYPTO').trim().toUpperCase();
     if (MARKET_SL_TP_PROFILES[m]) return m;
@@ -543,12 +607,14 @@
     return { sl: n > sl ? n : sl + off * 0.5, nudged: true };
   }
 
-  function computePositionSizeAndTax({ market = 'CRYPTO', capitalInr = 100000, riskPct = 0.5, entry = 0, sl = 0, tp1 = 0, fxToInr = null } = {}) {
+  function computePositionSizeAndTax({ market = 'CRYPTO', capitalInr = 100000, riskPct = 0.5, entry = 0, sl = 0, tp1 = 0, fxToInr = null, leverage = 1, mmr = 0.005, direction = '' } = {}) {
     const mkt = _normSlTpMarket(market);
     const prof = MARKET_SL_TP_PROFILES[mkt];
     const cap = Math.max(0, Number(capitalInr) || 0);
     const rPct = Math.max(0, Math.min(2.0, Number(riskPct) || 0));
-    const riskPerUnit = Math.abs(Number(entry) - Number(sl));
+    const entryN = Number(entry) || 0;
+    const slN = Number(sl) || 0;
+    const riskPerUnit = Math.abs(entryN - slN);
     const riskAmt = cap * (rPct / 100);
     const needsFx = mkt === 'CRYPTO' || mkt === 'COMMODITY';
     const fx = (fxToInr != null && Number(fxToInr) > 0) ? Number(fxToInr) : null;
@@ -559,10 +625,40 @@
       const rawQty = riskQuote / riskPerUnit;
       qty = mkt === 'CRYPTO' ? Number(rawQty.toFixed(6)) : Math.floor(rawQty);
     }
-    const rr1 = (riskPerUnit > 0 && Number(tp1) > 0) ? Math.abs(Number(tp1) - Number(entry)) / riskPerUnit : 0;
+    const lev = (mkt === 'CRYPTO' && Number.isFinite(Number(leverage)))
+      ? Math.max(1, Math.min(20, Number(leverage)))
+      : 1;
+    const mmrEff = Math.max(0.001, Math.min(0.10, Number(mmr) || 0.005));
+    const slPct = (entryN > 0 && riskPerUnit > 0) ? (riskPerUnit / entryN) : 0;
+    const rtFrac = (prof.roundtripBps || 0) / 10000;
+    const notionalQuote = (qty != null && entryN > 0) ? Number((qty * entryN).toFixed(4)) : null;
+    const notionalInr = (notionalQuote != null && !fxMissing) ? Number((notionalQuote * (needsFx ? fx : 1)).toFixed(2)) : null;
+    const marginQuote = notionalQuote != null ? Number((notionalQuote / lev).toFixed(4)) : null;
+    const marginInr = notionalInr != null ? Number((notionalInr / lev).toFixed(2)) : null;
+    const feePctOnMargin = Number((((prof.roundtripBps || 0) / 100) * lev).toFixed(2));
+    const maxSafeLeverage = slPct > 0 ? Math.max(1, Math.min(20, Math.floor(1 / (slPct * 1.25 + mmrEff + rtFrac)))) : 1;
+    const dirU = String(direction || (slN > 0 && entryN > 0 ? (slN < entryN ? 'LONG' : 'SHORT') : '')).toUpperCase();
+    const estLiqLong = (lev > 1 && entryN > 0) ? Number(Math.max(0, entryN * (1 - (1 / lev) + mmrEff)).toFixed(_pxDec(entryN))) : null;
+    const estLiqShort = (lev > 1 && entryN > 0) ? Number((entryN * (1 + (1 / lev) - mmrEff)).toFixed(_pxDec(entryN))) : null;
+    const estLiqPrice = lev > 1 ? (dirU === 'SHORT' ? estLiqShort : estLiqLong) : null;
+    let liqStatus = 'SPOT_NO_LIQ';
+    if (lev > 1 && entryN > 0 && slN > 0 && slPct > 0) {
+      const liqDistPct = (1 / lev) - mmrEff;
+      const breached = (dirU === 'SHORT' && estLiqPrice <= slN) || (dirU !== 'SHORT' && estLiqPrice >= slN) || liqDistPct <= slPct;
+      if (breached) liqStatus = 'LIQ_BEFORE_SL';
+      else if (liqDistPct < slPct * 1.25) liqStatus = 'LIQ_BUFFER_TIGHT';
+      else liqStatus = 'OK';
+    }
+    const rr1 = (riskPerUnit > 0 && Number(tp1) > 0) ? Math.abs(Number(tp1) - entryN) / riskPerUnit : 0;
     const bePreTax = rr1 > 0 ? Number(((1 / (1 + rr1)) * 100).toFixed(1)) : null;
     const bePostTax = (rr1 > 0 && prof.vdaTax > 0) ? Number(((1 / (1 + rr1 * (1 - prof.vdaTax))) * 100).toFixed(1)) : null;
-    return { market: mkt, capitalInr: cap, riskPct: rPct, riskAmountInr: Number(riskAmt.toFixed(2)), qty, fxMissing, fxToInr: fx, bePreTaxPct: bePreTax, bePostTaxPct: bePostTax, vdaTaxPct: prof.vdaTax * 100 };
+    return {
+      market: mkt, capitalInr: cap, riskPct: rPct, riskAmountInr: Number(riskAmt.toFixed(2)),
+      qty, fxMissing, fxToInr: fx, bePreTaxPct: bePreTax, bePostTaxPct: bePostTax, vdaTaxPct: prof.vdaTax * 100,
+      leverage: lev, marginMode: lev > 1 ? 'ISOLATED' : 'SPOT', mmr: mmrEff,
+      notionalQuote, notionalInr, marginQuote, marginInr, feePctOnMargin,
+      maxSafeLeverage, estLiqLong, estLiqShort, estLiqPrice, liqStatus,
+    };
   }
 
   function buildTradeBoxLevels(ohlc, trendline, obSetup, opts = {}) {
@@ -1695,15 +1791,30 @@
       ['NO_TRADE', 'REF_ONLY'].includes(String(rawBox.status || '').toUpperCase()) &&
       !['SL_HIT', 'INVALID_TRADE_PLAN', 'EXPIRED'].includes(String(rawBox.signalDecision || '').toUpperCase())
     ) ? rawBox : null;
+    const missedInfo = (refBoxDraw || box) ? evalMissedEntry(refBoxDraw || box, livePx, slice) : null;
     const rawDir = rawBox ? _normDir(rawBox.direction) : '';
     const tlOpposesBox = Boolean(opts.trendline && opts.trendline.broken && rawBox && rawDir && !rawBox.isReference && !boxBlocked && _normDir(opts.trendline.direction) !== rawDir);
     if (refBoxDraw) {
       const rxStart = L + Math.max(0, n - rrProjBars) * slotW;
       const rxEnd = L + plotW - 6;
-      const _refLine = (px, lbl, stroke, fg, border, dash = [5, 4]) => {
+      const _refLine = (px, lbl, stroke, fg, border, dash = [5, 4], pinIfOffscreen = false) => {
         if (px == null || !Number.isFinite(Number(px))) return;
         const y = priceY(Number(px));
-        if (y < T || y > priceBot) return;
+        if (y < T || y > priceBot) {
+          if (pinIfOffscreen) {
+            const below = y > priceBot;
+            const arrow = below ? '↓' : '↑';
+            const edgeNote = compact ? '' : (below ? ' · zoom out' : ' · zoom out');
+            rightQueue.push({
+              desiredY: below ? (priceBot - 7) : (T + 11),
+              anchorY: below ? (priceBot - 2) : (T + 2),
+              text: `${arrow} ${lbl}${edgeNote}`,
+              fg,
+              border,
+            });
+          }
+          return;
+        }
         ctx.strokeStyle = stroke;
         ctx.lineWidth = 1.05;
         ctx.setLineDash(dash);
@@ -1712,11 +1823,24 @@
         rightQueue.push({ desiredY: y + 2, anchorY: y, text: lbl, fg, border });
       };
       const refTf = String(refBoxDraw.sourceTf || tf || '').toUpperCase();
-      _refLine(refBoxDraw.tp3, compact ? `REF TP3 ${fmtPrice(refBoxDraw.tp3)}` : `REF TP3 ${fmtPrice(refBoxDraw.tp3)} (1:${refBoxDraw.rr3 || '—'})`, 'rgba(16,185,129,0.42)', isLight ? '#065F46' : '#6EE7B7', 'rgba(16,185,129,0.36)', [2, 4]);
-      _refLine(refBoxDraw.tp2, compact ? `REF TP2 ${fmtPrice(refBoxDraw.tp2)}` : `REF TP2 ${fmtPrice(refBoxDraw.tp2)} (1:${refBoxDraw.rr2 || '—'})`, 'rgba(22,163,74,0.48)', isLight ? '#14532D' : '#86EFAC', 'rgba(22,163,74,0.42)', [4, 4]);
-      _refLine(refBoxDraw.tp1, compact ? `REF TP1 ${fmtPrice(refBoxDraw.tp1)}` : `REF TP1 ${fmtPrice(refBoxDraw.tp1)} (1:${refBoxDraw.rr1 || '—'})`, 'rgba(74,222,128,0.52)', isLight ? '#14532D' : '#BBF7D0', 'rgba(74,222,128,0.44)', [4, 4]);
-      _refLine(refBoxDraw.entry, `REF ENT ${fmtPrice(refBoxDraw.entry)}`, 'rgba(91,141,239,0.55)', isLight ? '#1D4ED8' : '#93C5FD', 'rgba(91,141,239,0.48)', [2, 3]);
-      _refLine(refBoxDraw.sl, compact ? `REF SL ${fmtPrice(refBoxDraw.sl)}` : `REF SL ${fmtPrice(refBoxDraw.sl)} (${refTf})`, 'rgba(239,68,68,0.62)', isLight ? '#991B1B' : '#FCA5A5', 'rgba(239,68,68,0.48)', [5, 3]);
+      const refRawWhy = String(refBoxDraw.blockReason || '').toUpperCase();
+      const refIs15mOff = refRawWhy.includes('TIMEFRAME_15M_DISABLED') || (refTf === '15M' && String(refBoxDraw.status || '').toUpperCase() === 'NO_TRADE');
+      const refLowRr = refBoxDraw.rr1 != null && Number.isFinite(Number(refBoxDraw.rr1)) && Number(refBoxDraw.rr1) < 1.5;
+      const refEntFg = (refIs15mOff || refLowRr)
+        ? (isLight ? '#92400E' : '#FCD34D')
+        : (isLight ? '#475569' : '#94A3B8');
+      const refEntBorder = (refIs15mOff || refLowRr) ? 'rgba(245,158,11,0.45)' : 'rgba(148,163,184,0.38)';
+      const refEntStroke = (refIs15mOff || refLowRr) ? 'rgba(245,158,11,0.36)' : 'rgba(148,163,184,0.38)';
+      const refEntLbl = refIs15mOff
+        ? (compact ? `REF OFF ${fmtPrice(refBoxDraw.entry)}` : `REF (15M OFF · NO TRADE) ${fmtPrice(refBoxDraw.entry)}`)
+        : (refLowRr
+          ? (compact ? `REF <1.5R ${fmtPrice(refBoxDraw.entry)}` : `REF (R:R<1.5 · NO TRADE) ${fmtPrice(refBoxDraw.entry)}`)
+          : (compact ? `REF NT ${fmtPrice(refBoxDraw.entry)}` : `REF (NO TRADE) ${fmtPrice(refBoxDraw.entry)}`));
+      _refLine(refBoxDraw.tp3, compact ? `REF TP3 ${fmtPrice(refBoxDraw.tp3)}` : `REF TP3 ${fmtPrice(refBoxDraw.tp3)} (1:${refBoxDraw.rr3 || '—'})`, 'rgba(16,185,129,0.28)', isLight ? '#065F46' : '#6EE7B7', 'rgba(16,185,129,0.26)', [2, 4]);
+      _refLine(refBoxDraw.tp2, compact ? `REF TP2 ${fmtPrice(refBoxDraw.tp2)}` : `REF TP2 ${fmtPrice(refBoxDraw.tp2)} (1:${refBoxDraw.rr2 || '—'})`, 'rgba(22,163,74,0.32)', isLight ? '#14532D' : '#86EFAC', 'rgba(22,163,74,0.30)', [4, 4]);
+      _refLine(refBoxDraw.tp1, compact ? `REF TP1 ${fmtPrice(refBoxDraw.tp1)}` : `REF TP1 ${fmtPrice(refBoxDraw.tp1)} (1:${refBoxDraw.rr1 || '—'})`, 'rgba(74,222,128,0.34)', isLight ? '#14532D' : '#BBF7D0', 'rgba(74,222,128,0.30)', [4, 4]);
+      _refLine(refBoxDraw.entry, refEntLbl, refEntStroke, refEntFg, refEntBorder, [2, 3]);
+      _refLine(refBoxDraw.sl, compact ? `REF SL ${fmtPrice(refBoxDraw.sl)}` : `REF SL ${fmtPrice(refBoxDraw.sl)} (${refTf})`, 'rgba(239,68,68,0.42)', isLight ? '#991B1B' : '#FCA5A5', 'rgba(239,68,68,0.34)', [5, 3], true);
     }
     if (showRrBox && rawBox && boxGeo && boxGeo.status === 'SL_HIT' && Number.isFinite(Number(rawBox.sl))) {
       const yHit = priceY(Number(rawBox.sl));
@@ -1964,7 +2088,7 @@
     }
     const rightPlaced = layoutAnnotations(rightQueue, minLblY, maxLblY, 15);
     for (const it of rightPlaced) {
-      const xAnchor = it.text && it.text.startsWith('REF ENT') ? L + plotW - 4 : L + plotW - 10;
+      const xAnchor = it.text && /^(REF ENT|REF \(|REF OFF|REF <1\.5R|REF NT)/.test(it.text) ? L + plotW - 4 : L + plotW - 10;
       _drawLabelChip(ctx, it.text, xAnchor, it.y, it.anchorY, it.fg, chipBg, it.border, 'right');
     }
 
@@ -2079,16 +2203,29 @@
         tags.push({ text: `EXPIRED${idShort}`, col: '#F59E0B' });
       } else if (refBoxDraw) {
         const shortWhy = String(refBoxDraw.blockReason || 'NO_TRADE').split('(')[0].trim().slice(0, 26);
+        const missedTag = missedInfo && missedInfo.missed
+          ? (missedInfo.status === 'TP1_REACHED'
+            ? ' · TP1 HIT'
+            : (missedInfo.status === 'TP1_TESTED' ? ' · TP1 TESTED' : ` · MISSED 1:${missedInfo.remRrTp1.toFixed(2)}`))
+          : '';
+        const refLowRrTag = (refBoxDraw.rr1 != null && Number.isFinite(Number(refBoxDraw.rr1)) && Number(refBoxDraw.rr1) < 1.5)
+          ? ` · R:R ${Number(refBoxDraw.rr1).toFixed(2)}<1.5`
+          : '';
         tags.push({
-          text: `REF ${refBoxDraw.direction} · ${refBoxDraw.source === 'REF_PLAN' ? 'NO BREAK' : shortWhy}`,
+          text: `REF ${refBoxDraw.direction} · ${refBoxDraw.source === 'REF_PLAN' ? 'NO BREAK' : shortWhy}${refLowRrTag}${missedTag}`,
           col: isLight ? '#B45309' : '#FBBF24',
           badgeBg: isLight ? 'rgba(217,119,6,0.12)' : 'rgba(245,158,11,0.16)',
         });
       } else if (box) {
         const ownerLbl = box.source === 'LOCKED_ALERT' ? 'LOCKED' : (box.source === 'OB_SETUP' ? 'OB' : 'TL');
+        const missedTag = missedInfo && missedInfo.missed
+          ? (missedInfo.status === 'TP1_REACHED' ? ' · TP1 HIT' : ` · MISSED 1:${missedInfo.remRrTp1.toFixed(2)}`)
+          : '';
         tags.push({
-          text: `${ownerLbl} ${box.direction}${idShort}`,
-          col: box.direction === 'LONG' ? (isLight ? '#15803D' : '#4ADE80') : (isLight ? '#B91C1C' : '#F87171'),
+          text: `${ownerLbl} ${box.direction}${idShort}${missedTag}`,
+          col: missedInfo && missedInfo.missed
+            ? (isLight ? '#B45309' : '#FBBF24')
+            : (box.direction === 'LONG' ? (isLight ? '#15803D' : '#4ADE80') : (isLight ? '#B91C1C' : '#F87171')),
         });
       }
     }
@@ -2171,6 +2308,7 @@
     MARKET_SL_TP_PROFILES,
     computeSignalId,
     validateTradePlanGeometry,
+    evalMissedEntry,
     nudgeOffRoundNumber,
     computePositionSizeAndTax,
     buildTradeBoxLevels,

@@ -72,18 +72,19 @@ class TestCOTFetcher:
         """Test symbol to CFTC code mapping for forex pairs"""
         fetcher = COTFetcher()
 
-        # Test with slash notation
-        assert fetcher.map_symbol_to_cftc_code("EUR/USD") == "092741"
+        # Test with slash notation (verified CFTC legacy futures codes)
+        assert fetcher.map_symbol_to_cftc_code("EUR/USD") == "099741"
+        assert fetcher.map_symbol_to_cftc_code("USD/CHF") == "092741"
         assert fetcher.map_symbol_to_cftc_code("GBP/USD") == "096742"
         assert fetcher.map_symbol_to_cftc_code("USD/JPY") == "097741"
 
         # Test without slash
-        assert fetcher.map_symbol_to_cftc_code("EURUSD") == "092741"
+        assert fetcher.map_symbol_to_cftc_code("EURUSD") == "099741"
         assert fetcher.map_symbol_to_cftc_code("GBPUSD") == "096742"
 
         # Test case insensitivity
-        assert fetcher.map_symbol_to_cftc_code("eur/usd") == "092741"
-        assert fetcher.map_symbol_to_cftc_code("Eur/Usd") == "092741"
+        assert fetcher.map_symbol_to_cftc_code("eur/usd") == "099741"
+        assert fetcher.map_symbol_to_cftc_code("Eur/Usd") == "099741"
 
     def test_symbol_mapping_commodities(self):
         """Test symbol to CFTC code mapping for commodities"""
@@ -228,3 +229,49 @@ class TestCOTFetcher:
             assert loaded_eur.symbol == "EUR/USD"
             assert loaded_gold is not None
             assert loaded_gold.symbol == "GOLD"
+
+    def test_zero_row_cache_rejected_by_summary_and_socrata_parser(self, monkeypatch):
+        from agents.macro import cot_fetcher as cf
+        import io, json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = Path(tmpdir) / "zero_cot_cache.json"
+            cache_file.write_text(json.dumps({
+                "EUR/USD": {
+                    "symbol": "EUR/USD",
+                    "commercial_long": 0,
+                    "commercial_short": 0,
+                    "non_commercial_long": 0,
+                    "non_commercial_short": 0,
+                    "net_position": 0,
+                    "net_position_pct": 0.0,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            }))
+            class _TmpFetcher(COTFetcher):
+                def __init__(self, *a, **kw):
+                    super().__init__(cache_file=str(cache_file))
+
+            monkeypatch.setattr(cf, "COTFetcher", _TmpFetcher)
+            summary = cf.get_cached_cot_summary("EUR/USD")
+            assert summary["status"] == "UNAVAILABLE"
+            assert summary["reason"] == "INVALID_ZERO_CACHE"
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+
+        payload = json.dumps([{
+            "report_date_as_yyyy_mm_dd": "2026-12-21T00:00:00.000",
+            "open_interest_all": "849851",
+            "noncomm_positions_long_all": "219442",
+            "noncomm_positions_short_all": "302521",
+            "comm_positions_long_all": "501656",
+            "comm_positions_short_all": "459310",
+        }]).encode("utf-8")
+        monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=12: _FakeResp(payload))
+        parsed = COTFetcher()._fetch_from_cftc_socrata("EUR/USD", "099741")
+        assert parsed is not None
+        assert parsed.net_position == -83079
+        assert parsed.net_position_pct == -9.78
+        assert parsed.commercial_long == 501656
