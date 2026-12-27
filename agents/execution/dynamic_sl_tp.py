@@ -225,13 +225,18 @@ def calc_atr_percentile(highs: Sequence[float], lows: Sequence[float], closes: S
     start = max(period + 1, n - lookback)
     for end in range(start, n + 1):
         a = calc_atr14(highs[:end], lows[:end], closes[:end], period)
-        if a > 0:
-            series.append(a)
+        px = float(closes[end - 1])
+        if a > 0 and px > 0:
+            # Scale-free ATR% so smooth uptrends don't falsely trigger 100th percentile HIGH_VOLATILITY
+            series.append(a / px)
     if len(series) < 5:
         return None
     cur = series[-1]
-    below = sum(1 for x in series if x <= cur)
-    return round((below / len(series)) * 100.0, 1)
+    if max(series) - min(series) <= 1e-12:
+        return 50.0
+    below = sum(1 for x in series if x < cur)
+    equal = sum(1 for x in series if x == cur)
+    return round(((below + 0.5 * equal) / len(series)) * 100.0, 1)
 
 
 def calc_adx14(highs: Sequence[float], lows: Sequence[float], closes: Sequence[float], period: int = 14) -> Optional[float]:

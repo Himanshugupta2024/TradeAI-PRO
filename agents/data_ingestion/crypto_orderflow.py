@@ -102,15 +102,13 @@ def _aggregate_agg_trades(raw_trades: Any, *, num_buckets: int = 20) -> Optional
 
 
 def classify_cvd_divergence(spot_delta: Optional[float], perp_delta: Optional[float]) -> str:
-    """Classify Spot-vs-Perp aggressive orderflow leadership."""
+    """Classify Spot-vs-Perp aggressive orderflow leadership without unreachable duplicates."""
     if spot_delta is None or perp_delta is None:
         return "UNAVAILABLE"
     if spot_delta > 0 and perp_delta < 0:
         return "SPOT_LED_BUY"
-    if perp_delta > 0 and spot_delta < 0:
-        return "PERP_LED_BUY"
     if spot_delta < 0 and perp_delta > 0:
-        return "PERP_LED_BUY"
+        return "PERP_LED_BUY" if abs(perp_delta) >= abs(spot_delta) else "SPOT_LED_SELL"
     if spot_delta > 0 and perp_delta > 0:
         return "ALIGNED_BUY"
     if spot_delta < 0 and perp_delta < 0:
@@ -136,6 +134,12 @@ def fetch_crypto_orderflow_snapshot(
             "spot": None,
             "perp": None,
             "divergence": "UNAVAILABLE",
+            "availability_mask": {
+                "spot": False,
+                "perp": False,
+                "cvd": False,
+                "liquidation_zones": False,
+            },
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -168,6 +172,12 @@ def fetch_crypto_orderflow_snapshot(
             "spot": None,
             "perp": None,
             "divergence": "UNAVAILABLE",
+            "availability_mask": {
+                "spot": False,
+                "perp": False,
+                "cvd": False,
+                "liquidation_zones": False,
+            },
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -180,6 +190,12 @@ def fetch_crypto_orderflow_snapshot(
         "perp_status": "live" if perp_agg else "unavailable",
         "source": "binance_public_aggTrades",
         "divergence": classify_cvd_divergence(spot_delta, perp_delta),
+        "availability_mask": {
+            "spot": spot_agg is not None,
+            "perp": perp_agg is not None,
+            "cvd": (spot_agg is not None and perp_agg is not None),
+            "liquidation_zones": False,
+        },
         "spot": spot_agg,
         "perp": perp_agg,
         "updated_at": datetime.now(timezone.utc).isoformat(),
