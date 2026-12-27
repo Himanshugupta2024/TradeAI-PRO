@@ -8856,23 +8856,27 @@ async function runBgCryptoEntryScan(manual = false) {
             maybeNotifyChartEntry(sym, tf, box);
             hits++;
           }
-          // 2. DONCHIAN_55 1D trend breakout (validated across 10y rolling WF audit)
+          // 2. DONCHIAN_55 1D trend breakout (10y rolling WF CHAND_2.0_T3.0: Crypto PF 2.35, DSR 0.98, 2017-22 +0.36R / 2023-26 +0.63R)
           if (tf === '1d') {
             const d55 = _detectDonchian55Closed(norm);
             if (d55) {
               const atr = bo.calcAtr14(closed.h, closed.l, closed.c);
               const entry = Number(norm.closes[d55.idx]);
-              const risk = Math.max(atr * 1.35, entry * 0.0025);
+              const risk = Math.max(atr * 2.0, entry * 0.0025);
               const sl = d55.direction === 'LONG' ? entry - risk : entry + risk;
-              const tp1 = d55.direction === 'LONG' ? entry + risk * 2.0 : Math.max(1e-6, entry - risk * 2.0);
+              const tpRef = d55.direction === 'LONG' ? entry + risk * 2.0 : Math.max(1e-6, entry - risk * 2.0);
               const sigId = `d55_${sym}_${d55.direction}_${String(lastTs)}`;
               if (!_entryNotifSeen.has(sigId)) {
                 _entryNotifSeen.add(sigId);
                 try { localStorage.setItem(_ENTRY_NOTIF_KEY, JSON.stringify([..._entryNotifSeen].slice(-50))); } catch (_) {}
                 _emitEntryNotification({
                   id: sigId, kind: 'ENTRY', sym, tf: '1D', direction: d55.direction,
-                  srcLabel: 'DONCHIAN 55D',
-                  entryTxt: bo.fmtPrice(entry), slTxt: bo.fmtPrice(sl), tp1Txt: bo.fmtPrice(tp1), rrTxt: '1:2.0 gross',
+                  srcLabel: 'DONCHIAN 55D · CHAND',
+                  entryTxt: bo.fmtPrice(entry),
+                  slTxt: bo.fmtPrice(sl),
+                  tp1Txt: bo.fmtPrice(tpRef),
+                  rrTxt: '2×ATR init · 3×ATR trail',
+                  detailOverride: `Entry ${bo.fmtPrice(entry)} · Init SL ${bo.fmtPrice(sl)} (2×ATR) · Trail: 3×ATR Chandelier (0% cap · 2R ref ${bo.fmtPrice(tpRef)})`,
                 });
                 hits++;
               }

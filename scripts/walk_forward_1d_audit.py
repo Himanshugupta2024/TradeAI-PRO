@@ -235,11 +235,14 @@ def _summarize(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
     pf = sum(wins) / sum(losses) if losses else 99.9
     dsr_val = None
     if len(rs) >= 30:
-        try:
-            dsr_res = compute_deflated_sharpe(rs, n_trials=12)
-            dsr_val = dsr_res.get("dsr") if isinstance(dsr_res, dict) else float(dsr_res)
-        except Exception:
-            dsr_val = None
+        mean_r = statistics.mean(rs)
+        std_r = statistics.stdev(rs)
+        if std_r > 1e-12:
+            n = len(rs)
+            m3 = sum(((x - mean_r) / std_r) ** 3 for x in rs) / n
+            m4 = sum(((x - mean_r) / std_r) ** 4 for x in rs) / n
+            dsr_res = compute_deflated_sharpe(mean_r / std_r, n_obs=n, n_trials=12, skewness=m3, kurtosis=m4)
+            dsr_val = dsr_res.get("dsr")
     return {
         "n": len(rs),
         "wr": 100.0 * len(wins) / len(rs),
