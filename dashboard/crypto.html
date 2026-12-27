@@ -4542,7 +4542,7 @@ function drawDetailChart(canvas, kd) {
   const oscTop = oscBot - oscH;
   const volBot = hasOsc ? oscTop - 3 : H - Btm;
   const volTop = volBot - VH;
-  const priceBot = showVol ? volTop - 4 : volBot;
+  const priceBot = showVol ? volTop - 6 : volBot;
   const plotW = W - L - R;
   const rightMargin = _chartPanOffset <= 0
     ? clamp(Number(_chartPrefs.rightMargin || 0) - _chartPanOffset, 0, 52)
@@ -4730,8 +4730,10 @@ function drawDetailChart(canvas, kd) {
     }
   }
 
-  // Subtle divider between price pane and volume sub-pane + volume labels
+  // Subtle divider between price pane and volume sub-pane + clean pane background + labels
   if (showVol) {
+    ctx.fillStyle = isLightTheme ? '#F8FAFC' : '#090F1B';
+    ctx.fillRect(L, volTop, plotW, Math.max(0, volBot - volTop));
     ctx.strokeStyle = isLightTheme ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.20)';
     ctx.beginPath();
     ctx.moveTo(L, volTop - 1.5);
@@ -4739,7 +4741,7 @@ function drawDetailChart(canvas, kd) {
     ctx.stroke();
     ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'left';
-    ctx.fillStyle = isLightTheme ? 'rgba(71,85,105,0.72)' : 'rgba(148,163,184,0.58)';
+    ctx.fillStyle = isLightTheme ? 'rgba(71,85,105,0.78)' : 'rgba(148,163,184,0.62)';
     ctx.fillText('VOL', L + 5, volTop + 9);
     ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText(fmtVolBase(vmax), W - R + 6, volTop + 10);
@@ -4754,6 +4756,11 @@ function drawDetailChart(canvas, kd) {
   const halfBody = rawBodyW >= 3 ? Math.floor((rawBodyW - 1) / 2) : 0;
   const bodyW = halfBody * 2 + 1;
 
+  // Clip candles strictly to the price plot pane so Y-pan/zoom never bleeds into VOL or timestamps.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(L, T, plotW, Math.max(0, priceBot - T));
+  ctx.clip();
   for (let i = 0; i < n; i++) {
     const cx = L + (i + 0.5) * slotW;
     const snapX = Math.round(cx);
@@ -4761,7 +4768,6 @@ function drawDetailChart(canvas, kd) {
     const bx = snapX - halfBody;
     const bull = c[i] >= o[i];
     const col = bull ? TV_UP : TV_DN;
-    const isHov = detailChartHoverIx === i;
 
     const yHi = Math.round(priceY(h[i]));
     const yLo = Math.round(priceY(l[i]));
@@ -4780,13 +4786,26 @@ function drawDetailChart(canvas, kd) {
 
     ctx.fillStyle = col;
     ctx.fillRect(bx, top, bodyW, bodyH);
+  }
+  ctx.restore();
 
-    if (showVol) {
+  if (showVol) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(L, volTop, plotW, Math.max(0, volBot - volTop));
+    ctx.clip();
+    for (let i = 0; i < n; i++) {
+      const cx = L + (i + 0.5) * slotW;
+      const snapX = Math.round(cx);
+      const bx = snapX - halfBody;
+      const bull = c[i] >= o[i];
+      const isHov = detailChartHoverIx === i;
       const vh = volBarH(v[i]);
       const volAlpha = isHov ? 0.72 : (isLightTheme ? 0.34 : 0.42);
       ctx.fillStyle = bull ? `rgba(8,153,129,${volAlpha})` : `rgba(242,54,69,${volAlpha})`;
       ctx.fillRect(bx, Math.round(volBot - vh), bodyW, Math.max(1, Math.round(vh)));
     }
+    ctx.restore();
   }
 
   ctx.fillStyle = isLightTheme ? '#475569' : 'rgba(148,163,184,0.78)';
@@ -4814,11 +4833,14 @@ function drawDetailChart(canvas, kd) {
     ctx.lineTo(cx, volBot);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.strokeStyle = 'rgba(99,102,241,0.35)';
-    ctx.beginPath();
-    ctx.moveTo(L, priceY(c[hi]));
-    ctx.lineTo(L + plotW, priceY(c[hi]));
-    ctx.stroke();
+    const yHov = priceY(c[hi]);
+    if (yHov >= T && yHov <= priceBot) {
+      ctx.strokeStyle = 'rgba(99,102,241,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(L, yHov);
+      ctx.lineTo(L + plotW, yHov);
+      ctx.stroke();
+    }
     updateDetailChartHud(slice, hi, tf);
   } else {
     updateDetailChartHud(slice, -1, tf);
@@ -5064,6 +5086,8 @@ async function selectCoinFromUI(symbol, scroll = true) {
   }
   selectedCoinSymbol = normalized;
   detailChartHoverIx = null;
+  _chartYScale = 1.0;
+  _chartYOffset = 0.0;
   refreshActiveCoinHighlights();
   await renderSelectedCoinChart();
   initBinanceKlineStream(selectedCoinSymbol, signalTimeframe);
@@ -7949,6 +7973,8 @@ let _activeAlertCount = 0;
 
 function setDetailChartTf(tf, skipSave) {
   signalTimeframe = String(tf || '1h').toLowerCase();
+  _chartYScale = 1.0;
+  _chartYOffset = 0.0;
   const primary = ['5m', '15m', '1h', '4h', '1d'];
   document.querySelectorAll('[data-chart-tf]').forEach((b) => {
     b.classList.toggle('active', b.getAttribute('data-chart-tf') === signalTimeframe);

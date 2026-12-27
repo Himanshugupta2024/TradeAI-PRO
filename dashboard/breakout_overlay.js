@@ -1578,20 +1578,23 @@
       });
     }
 
-    // 0b. Order Block Zones (SMC) — subtle shaded zone + left-lane label
+    // 0b. Order Block Zones (SMC) — subtle shaded zone + left-lane label (skip fully off-range zones)
     const obZones = showOb ? detectOrderBlockZones(slice) : [];
     for (const z of obZones) {
       const x1 = L + z.startIx * slotW;
       const yTop = priceY(z.high);
       const yBot = priceY(z.low);
       const zh = Math.max(4, yBot - yTop);
+      if (yTop + zh < T || yTop > priceBot) continue;
       const isBull = z.kind === 'BULL_OB';
       ctx.fillStyle = isBull ? (isLight ? 'rgba(22,163,74,0.10)' : 'rgba(22,163,74,0.14)') : (isLight ? 'rgba(220,38,38,0.10)' : 'rgba(239,68,68,0.14)');
       ctx.fillRect(x1, yTop, L + plotW - x1, zh);
       ctx.strokeStyle = isBull ? 'rgba(22,163,74,0.52)' : 'rgba(239,68,68,0.52)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x1 + 0.5, yTop + 0.5, Math.max(1, L + plotW - x1 - 1), Math.max(2, zh - 1));
-      const midY = Math.max(T + 4, Math.min(priceBot - 4, yTop + zh / 2 + 2));
+      const visTop = Math.max(T, yTop);
+      const visBot = Math.min(priceBot, yTop + zh);
+      const midY = Math.max(T + 4, Math.min(priceBot - 4, (visTop + visBot) / 2 + 2));
       leftQueue.push({
         desiredY: midY,
         anchorY: midY,
@@ -1601,13 +1604,14 @@
       });
     }
 
-    // 0c. Fair Value Gaps (FVG) — subtle unmitigated imbalance bands
+    // 0c. Fair Value Gaps (FVG) — subtle unmitigated imbalance bands (skip fully off-range bands)
     const fvgZones = showFvg ? detectFairValueGaps(slice) : [];
     for (const fg of fvgZones) {
       const x1 = L + fg.startIx * slotW;
       const yTop = priceY(fg.high);
       const yBot = priceY(fg.low);
       const zh = Math.max(3, yBot - yTop);
+      if (yTop + zh < T || yTop > priceBot) continue;
       const isBull = fg.kind === 'BULL_FVG';
       ctx.fillStyle = isBull ? 'rgba(56,189,248,0.10)' : 'rgba(251,191,36,0.10)';
       ctx.fillRect(x1, yTop, L + plotW - x1, zh);
@@ -1615,9 +1619,12 @@
       ctx.setLineDash([2, 2]);
       ctx.strokeRect(x1 + 0.5, yTop + 0.5, Math.max(1, L + plotW - x1 - 1), Math.max(2, zh - 1));
       ctx.setLineDash([]);
+      const visTop = Math.max(T, yTop);
+      const visBot = Math.min(priceBot, yTop + zh);
+      const midY = Math.max(T + 4, Math.min(priceBot - 4, (visTop + visBot) / 2 + 2));
       leftQueue.push({
-        desiredY: Math.max(T + 4, Math.min(priceBot - 4, yTop + zh / 2 + 2)),
-        anchorY: yTop + zh / 2,
+        desiredY: midY,
+        anchorY: midY,
         text: isBull ? `FVG+ ${fmtPrice(fg.low)}` : `FVG− ${fmtPrice(fg.high)}`,
         fg: isBull ? (isLight ? '#0369A1' : '#7DD3FC') : (isLight ? '#92400E' : '#FDE68A'),
         border: isBull ? 'rgba(56,189,248,0.45)' : 'rgba(251,191,36,0.45)',
@@ -1652,9 +1659,11 @@
         const ratio = vp.buckets[i] / vp.maxVol;
         const pMid = vp.minP + (i + 0.5) * vp.step;
         const py = priceY(pMid);
+        const bh = Math.max(1, binH - 1);
+        if (py + bh / 2 < T || py - bh / 2 > priceBot) continue;
         const inVa = pMid >= vp.val && pMid <= vp.vah;
         ctx.fillStyle = inVa ? (isLight ? 'rgba(41,98,255,0.16)' : 'rgba(91,141,239,0.22)') : (isLight ? 'rgba(100,116,139,0.11)' : 'rgba(148,163,184,0.12)');
-        ctx.fillRect(L + 1, py - Math.max(1, binH / 2), Math.max(1, ratio * vpW), Math.max(1, binH - 1));
+        ctx.fillRect(L + 1, py - Math.max(1, binH / 2), Math.max(1, ratio * vpW), bh);
       }
       const _vpLine = (px, lbl, col, dash = [3, 3]) => {
         const y = priceY(px);
@@ -1687,7 +1696,7 @@
       !['SL_HIT', 'INVALID_TRADE_PLAN', 'EXPIRED'].includes(String(rawBox.signalDecision || '').toUpperCase())
     ) ? rawBox : null;
     const rawDir = rawBox ? _normDir(rawBox.direction) : '';
-    const tlOpposesBox = Boolean(opts.trendline && opts.trendline.broken && rawBox && rawDir && !rawBox.isReference && _normDir(opts.trendline.direction) !== rawDir);
+    const tlOpposesBox = Boolean(opts.trendline && opts.trendline.broken && rawBox && rawDir && !rawBox.isReference && !boxBlocked && _normDir(opts.trendline.direction) !== rawDir);
     if (refBoxDraw) {
       const rxStart = L + Math.max(0, n - rrProjBars) * slotW;
       const rxEnd = Math.min(L + plotW - 2, rxStart + Math.max(46, rrProjBars * slotW));
@@ -1942,8 +1951,8 @@
 
     ctx.restore();
 
-    // Collision-free Right-Axis Callout Pills (only show indicator pills when in-range)
-    const inPane = (yVal) => Number.isFinite(yVal) && yVal >= T - 2 && yVal <= priceBot + 2;
+    // Collision-free Right-Axis Callout Pills (only show indicator pills clearly inside price pane)
+    const inPane = (yVal) => Number.isFinite(yVal) && yVal >= T + 4 && yVal <= priceBot - 4;
     const pillSpecs = [
       { desiredY: yLtp, text: fmtPrice(lastC), bg: ltpBull ? '#089981' : '#F23645', fg: '#FFFFFF', subText: formatCountdown(tf) },
     ];
