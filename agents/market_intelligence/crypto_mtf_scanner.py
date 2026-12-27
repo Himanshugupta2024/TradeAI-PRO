@@ -270,13 +270,16 @@ def evaluate_crypto_mtf_symbol(
             news_ctx = get_market_news_intelligence(market="CRYPTO", symbol=sym)
         except Exception as exc:
             logger.debug("[CryptoMTF] News context skipped for %s: %s", sym, exc)
+    from agents.execution.dynamic_sl_tp import default_max_signal_age_sec
     ob = analyze_orderblock_setup(
         sym,
         cleaned_15m,
         preferred_direction=pref_dir,
         drop_incomplete=False,
+        now_utc=ref_now,
         timeframe="15m",
         news_context=news_ctx,
+        max_signal_age_sec=default_max_signal_age_sec("15m"),
     )
     active = ob.get("active_setup")
     open_fvgs = [f for f in (ob.get("fvg_zones") or []) if not f.get("filled")]

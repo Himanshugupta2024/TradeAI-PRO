@@ -8,7 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agents.execution.direction_guard import make_signal_id, validate_trade_plan
-from agents.execution.dynamic_sl_tp import analyze_regime_details, build_dynamic_sl_tp_plan
+from agents.execution.dynamic_sl_tp import (
+    analyze_regime_details,
+    build_dynamic_sl_tp_plan,
+    default_max_signal_age_sec,
+)
 from agents.execution.signal_lifecycle import (
     evaluate_alert_candle,
     reset_lifecycle_memory,
@@ -299,3 +303,63 @@ def test_checklist_dynamic_sl_tp_api_accepts_new_fields_no_store():
     assert body["sizing"]["qty"] == 0.0  # WAIT_FOR_PULLBACK is not APPROVED_PAPER
     assert body["sizing"]["theoretical_qty"] > 0
     assert body["paper_only"] is True
+
+
+def test_signal_age_ttl_expiry_blocks_stale_plans_and_obs():
+    assert default_max_signal_age_sec("5m") == 1200.0
+    assert default_max_signal_age_sec("15m") == 2700.0
+    assert default_max_signal_age_sec("1h") == 10800.0
+    assert default_max_signal_age_sec("4h") == 43200.0
+    assert default_max_signal_age_sec("1d") == 345600.0
+    assert default_max_signal_age_sec("unknown_tf") == 10800.0
+
+    ref_now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    stale_ts = (ref_now - timedelta(days=56)).isoformat()
+    fresh_ts = (ref_now - timedelta(minutes=30)).isoformat()
+
+    stale = build_dynamic_sl_tp_plan(
+        market="CRYPTO", symbol="BTCUSDT", direction="LONG",
+        entry=50000.0, atr_override=1200.0, regime_override="TRENDING",
+        timeframe="1h", last_candle_ts=stale_ts, enforce_expiry=True,
+        now_utc=ref_now, fx_rate_to_inr=85.0,
+    )
+    assert stale["verdict"] == "NO_TRADE"
+    assert stale["block_reason"] == "EXPIRED"
+    assert stale["signal_decision"] == "EXPIRED"
+    assert stale["max_age_sec"] == 10800.0
+    assert stale["sizing"]["qty"] == 0.0
+    assert stale["sizing"]["theoretical_qty"] > 0
+
+    fresh = build_dynamic_sl_tp_plan(
+        market="CRYPTO", symbol="BTCUSDT", direction="LONG",
+        entry=50000.0, atr_override=1200.0, regime_override="TRENDING",
+        timeframe="1h", last_candle_ts=fresh_ts, enforce_expiry=True,
+        now_utc=ref_now, fx_rate_to_inr=85.0,
+    )
+    assert fresh["verdict"] == "APPROVED_PAPER"
+    assert fresh["max_age_sec"] == 10800.0
+    assert fresh["sizing"]["qty"] > 0
+
+    # OB engine enforces TTL automatically when now_utc is supplied
+    start = datetime(2026, 10, 31, 4, 0, tzinfo=timezone.utc)
+    rows = []
+    px = 100.0
+    for i in range(16):
+        o = px
+        c = px + (0.25 if i % 2 == 0 else -0.25)
+        rows.append({"timestamp": start + timedelta(minutes=5 * i), "open": o, "high": max(o, c) + 0.15, "low": min(o, c) - 0.15, "close": c, "volume": 10000.0})
+        px = c
+    rows.append({"timestamp": start + timedelta(minutes=5 * 16), "open": 100.1, "high": 100.2, "low": 99.6, "close": 99.7, "volume": 18000.0})
+    rows.append({"timestamp": start + timedelta(minutes=5 * 17), "open": 99.7, "high": 102.2, "low": 99.65, "close": 102.0, "volume": 50000.0})
+    rows.append({"timestamp": start + timedelta(minutes=5 * 18), "open": 102.0, "high": 103.0, "low": 101.8, "close": 102.6, "volume": 20000.0})
+    df_old = pd.DataFrame(rows)
+
+    res_replay = analyze_orderblock_setup("RELIANCE", df_old, preferred_direction="BULLISH", drop_incomplete=False)
+    assert res_replay["status"] == "CONFIRMED"
+
+    res_live_stale = analyze_orderblock_setup(
+        "RELIANCE", df_old, preferred_direction="BULLISH", drop_incomplete=False, now_utc=ref_now,
+    )
+    assert res_live_stale["status"] == "NO_SETUP"
+    assert res_live_stale["reason"] == "EXPIRED"
+    assert res_live_stale["active_setup"] is None

@@ -421,6 +421,7 @@ def analyze_orderblock_setup(
     timeframe: str = "5m",
     news_context: Optional[Dict[str, Any]] = None,
     event_risk: Optional[str] = None,
+    max_signal_age_sec: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Analyze completed bars for SMC Order Block zones, Liquidity levels,
@@ -539,7 +540,16 @@ def analyze_orderblock_setup(
 
     if active_zone is not None:
         from agents.execution.direction_guard import normalize_direction, validate_trade_plan
-        from agents.execution.dynamic_sl_tp import build_dynamic_sl_tp_plan
+        from agents.execution.dynamic_sl_tp import (
+            build_dynamic_sl_tp_plan,
+            default_max_signal_age_sec,
+        )
+
+        eff_max_age_sec: Optional[float] = None
+        if max_signal_age_sec is not None and float(max_signal_age_sec) > 0:
+            eff_max_age_sec = float(max_signal_age_sec)
+        elif now_utc is not None:
+            eff_max_age_sec = default_max_signal_age_sec(tf_clean)
 
         entry_z = active_zone.z_level
         latest_bar_ts = _norm_ts_iso(work_df["timestamp"].iloc[-1])
@@ -588,6 +598,8 @@ def analyze_orderblock_setup(
             timeframe=tf_clean,
             current_price=ltp,
             last_candle_ts=latest_bar_ts,
+            max_age_sec=eff_max_age_sec,
+            now_utc=now_utc,
             event_risk=event_risk,
             news_context=news_context,
         )
@@ -602,6 +614,8 @@ def analyze_orderblock_setup(
             signal_direction=active_zone.direction,
             current_price=ltp,
             last_candle_ts=latest_bar_ts,
+            max_age_sec=eff_max_age_sec,
+            now_utc=now_utc,
             symbol=sym,
             timeframe=tf_clean,
         )

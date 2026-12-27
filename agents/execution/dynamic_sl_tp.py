@@ -157,6 +157,25 @@ MARKET_PROFILES: Dict[str, MarketSlTpProfile] = {
 }
 
 
+_DEFAULT_MAX_SIGNAL_AGE_SEC: Dict[str, float] = {
+    "1m": 300.0,
+    "3m": 900.0,
+    "5m": 1200.0,
+    "15m": 2700.0,
+    "30m": 5400.0,
+    "1h": 10800.0,
+    "2h": 21600.0,
+    "4h": 43200.0,
+    "1d": 345600.0,
+    "1w": 1209600.0,
+}
+
+
+def default_max_signal_age_sec(timeframe: str) -> float:
+    """Return timeframe-scoped maximum allowed age (seconds) for a signal candle."""
+    return _DEFAULT_MAX_SIGNAL_AGE_SEC.get(str(timeframe or "1h").strip().lower(), 10800.0)
+
+
 def normalize_market(market: str) -> str:
     m = str(market or "CRYPTO").strip().upper()
     if m in MARKET_PROFILES:
@@ -579,6 +598,8 @@ def build_dynamic_sl_tp_plan(
     current_price: Optional[float] = None,
     last_candle_ts: Optional[str] = None,
     max_age_sec: Optional[float] = None,
+    enforce_expiry: bool = False,
+    now_utc: Optional[Any] = None,
     max_sl_atr: Optional[float] = None,
     max_entry_ext_atr: Optional[float] = 1.0,
     require_retest: bool = False,
@@ -1017,6 +1038,12 @@ def build_dynamic_sl_tp_plan(
         valid_qs=not bool(rules.get("disable_quality_score_gating", True)),
     )
 
+    eff_max_age_sec: Optional[float] = None
+    if max_age_sec is not None and float(max_age_sec) > 0:
+        eff_max_age_sec = float(max_age_sec)
+    elif enforce_expiry:
+        eff_max_age_sec = default_max_signal_age_sec(tf_clean)
+
     guard = validate_trade_plan(
         dir_u,
         entry_f,
@@ -1027,7 +1054,8 @@ def build_dynamic_sl_tp_plan(
         signal_direction=signal_direction,
         current_price=current_price,
         last_candle_ts=last_candle_ts,
-        max_age_sec=max_age_sec,
+        max_age_sec=eff_max_age_sec,
+        now_utc=now_utc,
         symbol=symbol,
         timeframe=timeframe,
     )
@@ -1126,6 +1154,7 @@ def build_dynamic_sl_tp_plan(
         "signal_id": guard["signal_id"],
         "calculated_at": calculated_at,
         "last_candle_ts": last_candle_ts,
+        "max_age_sec": eff_max_age_sec,
         "calculation_version": CALCULATION_VERSION,
         "market": mkt,
         "symbol": str(symbol or "").upper(),
