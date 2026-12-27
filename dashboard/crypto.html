@@ -1923,8 +1923,8 @@ body {
 .cx-ca-helpers { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 6px 0 4px; }
 .cx-ca-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px 8px;
   margin-top: 6px;
   align-items: end;
 }
@@ -1941,12 +1941,13 @@ body {
 }
 .cx-ca-field input, .cx-ca-field select {
   width: 100%;
+  height: 30px;
   box-sizing: border-box;
   background: var(--surface-input);
   color: var(--text-1);
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
-  padding: 5px 7px;
+  padding: 4px 7px;
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-size: 0.72rem;
@@ -2004,7 +2005,7 @@ body {
 .cx-pa-tl { margin-top: 4px; font-size: 0.63rem; color: var(--text-2); }
 .cx-pa-tl summary { cursor: pointer; color: var(--accent-brand); }
 .cx-pa-tl-list { margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border-subtle); display: flex; flex-direction: column; gap: 2px; }
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .cx-ca-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -3786,8 +3787,8 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                   <div class="cx-ca-field">
                     <label for="caScale">TP1 Scale-out</label>
                     <select id="caScale" onchange="updateCustomFormPreview()">
-                      <option value="0" selected>0% Full Runner</option>
-                      <option value="50">50% Partial TP1</option>
+                      <option value="0" selected>0% Runner</option>
+                      <option value="50">50% Half</option>
                     </select>
                   </div>
                   <div class="cx-ca-field">
@@ -3800,7 +3801,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                   </div>
                   <div class="cx-ca-field">
                     <label for="caAddBtn">&nbsp;</label>
-                    <button id="caAddBtn" type="submit" class="mtf-btn active" style="height:29px;width:100%;font-weight:700;">Add Paper Trade</button>
+                    <button id="caAddBtn" type="submit" class="mtf-btn active" style="height:30px;width:100%;font-weight:700;white-space:nowrap;">Add Paper Trade</button>
                   </div>
                 </div>
                 <div id="caLivePreview" class="cx-ca-preview">Enter Symbol, Entry, Stop Loss, and TP1 to preview Risk, R:R, and fee drag.</div>
@@ -9817,8 +9818,9 @@ function _validateCustomFormInputs() {
       rr2 = tp2 !== null ? (Math.abs(tp2 - entry) / risk) : 3.0;
       riskPct = (risk / entry) * 100;
       estCostR = (0.0020 * entry) / risk; // 20 bps conservative crypto round-trip estimate
-      if (rr1 < 1.5) {
-        errors.push(`TP1 R:R ${rr1.toFixed(2)}x is below 1.50x minimum.`);
+      if (rr1 + 1e-4 < 1.5) {
+        const rrMsg = rr1.toFixed(2) === '1.50' ? rr1.toFixed(3) : rr1.toFixed(2);
+        errors.push(`TP1 R:R ${rrMsg}x is below 1.50x minimum.`);
         badIds.add('caTp1');
       }
     }

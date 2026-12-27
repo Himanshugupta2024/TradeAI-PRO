@@ -190,8 +190,9 @@ def validate_trade_plan(
 
     rr_exact = reward / risk
     rr1 = round(rr_exact, 2)
-    if min_rr > 0.0 and rr_exact + 1e-9 < float(min_rr):
-        return _fail("INVALID_TRADE_PLAN", f"TP1 Risk:Reward {rr1:.2f}x is below minimum {float(min_rr):.2f}x.", rr1)
+    if min_rr > 0.0 and rr_exact + 1e-4 < float(min_rr):
+        rr_txt = f"{rr_exact:.3f}" if rr1 >= round(float(min_rr), 2) else f"{rr1:.2f}"
+        return _fail("INVALID_TRADE_PLAN", f"TP1 Risk:Reward {rr_txt}x is below minimum {float(min_rr):.2f}x.", rr1)
 
     if current_price is not None and current_price != "":
         cp = _pos_float(current_price)
