@@ -11350,10 +11350,18 @@ function _renderPaperAlertsList(alerts, stObj) {
       ? stObj.pending
       : alerts.filter((a) => String(a.status || '') === 'PENDING').length;
     const activeTotal = stObj.active != null ? stObj.active : (openRiskCnt + pendCnt);
+    const netAfterCostR = stObj.net_r_after_cost_booked;
+    const netAfterCol = netAfterCostR == null ? 'var(--text-2)' : (netAfterCostR > 0 ? 'var(--bull-text,#4ade80)' : (netAfterCostR < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)'));
+    const netAfterHtml = netAfterCostR != null
+      ? ` · <span title="After recorded cost_be_offset or config/risk_profiles.json default RT bps (source: ${escapeHtml(stObj.cost_model_source || 'MARKET_DEFAULT')}). Paper estimate only.">Net R*: <b style="color:${netAfterCol}">${netAfterCostR >= 0 ? '+' : ''}${Number(netAfterCostR).toFixed(2)}R</b>${stObj.total_cost_r != null ? ` (cost ${Number(stObj.total_cost_r).toFixed(2)}R${(stObj.high_cost_trades || 0) > 0 ? ` · <span style="color:var(--warn-text,#f59e0b);">${stObj.high_cost_trades} high-cost</span>` : ''})` : ''}</span>`
+      : '';
+    const netPfHtml = (!pfMasked && stObj.net_profit_factor != null)
+      ? ` · Net PF*: <b>${Number(stObj.net_profit_factor).toFixed(2)}</b>`
+      : '';
     statsEl.innerHTML =
       `Open: <b>${activeTotal}</b> (Live: <b>${openRiskCnt}</b> · Pend: <b>${pendCnt}</b>) · ` +
       `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b>${liqStatHtml} · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
-      `<span title="Pre-fee gross price-move R; fees/slippage are NOT deducted from Booked R">Gross R (N=${closedCount})</span>: <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · ${pfHtml}${feeTxt}${stratTxt}`;
+      `<span title="Pre-fee gross price-move R">Gross R (N=${closedCount})</span>: <b style="color:${rCol}">${netRTxt}</b>${netAfterHtml} · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · ${pfHtml}${netPfHtml}${feeTxt}${stratTxt}`;
   }
   if (!box) return;
   const openSet = new Set(['PENDING', 'ACTIVE', 'TP1_HIT']);
@@ -11397,17 +11405,28 @@ function _renderPaperAlertsList(alerts, stObj) {
     } else if (a.points_booked != null && entry > 0) {
       const pts = Number(a.points_booked);
       const pct = (pts / entry) * 100;
-      const rTxt = a.r_multiple != null ? `${Number(a.r_multiple) >= 0 ? '+' : ''}${Number(a.r_multiple).toFixed(2)}R ` : '';
+      const rGross = a.gross_r != null ? Number(a.gross_r) : (a.r_multiple != null ? Number(a.r_multiple) : null);
+      const rTxt = rGross != null ? `${rGross >= 0 ? '+' : ''}${rGross.toFixed(2)}R ` : '';
       const col = pts > 0 ? 'var(--bull-text,#4ade80)' : (pts < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)');
+      const netRowVal = a.net_r_after_cost != null ? Number(a.net_r_after_cost) : null;
+      const costRowVal = a.cost_r != null ? Number(a.cost_r) : null;
+      const srcTag = a.cost_source === 'RECORDED_OFFSET' ? 'rec' : (a.cost_bps_used != null ? `est ${a.cost_bps_used}bps` : 'est');
+      const netCol = netRowVal == null ? 'var(--text-2)' : (netRowVal > 0 ? 'var(--bull-text,#4ade80)' : (netRowVal < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)'));
+      const netRowHtml = netRowVal != null
+        ? ` · Net*: <b style="color:${netCol}">${netRowVal >= 0 ? '+' : ''}${netRowVal.toFixed(2)}R</b>${costRowVal != null ? ` (-${costRowVal.toFixed(2)}R ${escapeHtml(srcTag)})` : ''}`
+        : '';
+      const highCostBadge = a.high_cost_flag
+        ? ` <span class="cx-ca-warn" title="Round-trip fee/slippage > 0.20R (blocked by cost filter on new auto setups)">· HIGH COST &gt;0.2R</span>`
+        : '';
       const costOff = Number(a.cost_be_offset || 0);
       const tightSl = (risk > 0 && (risk / entry) < 0.005);
-      const costRTxt = (costOff > 0 && risk > 0)
-        ? ` · Est Cost_R ${(costOff / risk).toFixed(2)}R`
-        : (tightSl ? ` · <span style="color:var(--warn-text,#f59e0b);">tight SL ${(risk / entry * 100).toFixed(2)}%</span>` : '');
+      const tightWarn = (tightSl && !a.high_cost_flag)
+        ? ` · <span style="color:var(--warn-text,#f59e0b);">tight SL ${(risk / entry * 100).toFixed(2)}%</span>`
+        : (!netRowHtml && costOff > 0 && risk > 0 ? ` · Est Cost_R ${(costOff / risk).toFixed(2)}R` : '');
       const bookedTitle = tightSl
-        ? 'Pre-fee gross price-move R; tight stop (<0.5%) magnifies exchange fee/slippage drag in R terms'
-        : 'Pre-fee gross price-move R';
-      pnlHtml = `<span title="${bookedTitle}">Booked (gross): <b style="color:${col}">${rTxt}(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</b>${costRTxt}</span>`;
+        ? 'Gross = pre-fee price move; Net* deducts recorded cost_be_offset or risk_profiles.json default RT bps. Tight stop (<0.5%) magnifies fee drag.'
+        : 'Gross = pre-fee price move; Net* deducts recorded cost_be_offset or risk_profiles.json default RT bps.';
+      pnlHtml = `<span title="${bookedTitle}">Booked: <b style="color:${col}">${rTxt}gross</b> (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)${netRowHtml}${tightWarn}${highCostBadge}</span>`;
     }
     const evs = Array.isArray(a.events) ? a.events : [];
     const tfU = String(a.timeframe || '1h').toUpperCase();

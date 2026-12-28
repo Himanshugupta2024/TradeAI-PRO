@@ -675,3 +675,62 @@ def test_fetch_crypto_completed_bars_for_replay_drops_forming_and_handles_failur
 
     monkeypatch.setattr("agents.data_ingestion.binance_http.fetch_binance_spot_json", _boom)
     assert sl_mod.fetch_crypto_completed_bars_for_replay("BTCUSDT", "15m", limit=5) == []
+
+
+def test_net_after_cost_r_accounting_and_legacy_market_default():
+    """Verify additive Net-after-cost R math, legacy MARKET_DEFAULT fallback, and ORDERBLOCK->NSE_EQUITY bps."""
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # Inject legacy alerts matching screenshot math (cost_be_offset missing/0) + 1 ORDERBLOCK alert
+    sl_mod._save_alerts([
+        {
+            "id": "leg_tp2", "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "1h",
+            "entry": 49250.85, "original_sl": 49169.02, "current_sl": 49169.02, "tp1": 49468.00, "tp2": 49576.58,
+            "status": "TP2_HIT", "points_booked": 325.73, "cost_be_offset": 0.0, "strategy_variant": "MANUAL",
+        },
+        {
+            "id": "leg_sl", "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "15m",
+            "entry": 49928.16, "original_sl": 49201.19, "current_sl": 49201.19, "tp1": 51018.62, "tp2": 51382.10,
+            "status": "SL_HIT", "points_booked": -726.97, "cost_be_offset": 0.0, "strategy_variant": "MANUAL",
+        },
+        {
+            "id": "ob_rec", "symbol": "RELIANCE", "market": "ORDERBLOCK", "direction": "LONG", "timeframe": "1h",
+            "entry": 1000.0, "original_sl": 980.0, "current_sl": 980.0, "tp1": 1030.0, "tp2": 1050.0,
+            "status": "PENDING", "points_booked": None, "cost_be_offset": 0.0, "strategy_variant": "OB",
+        },
+        {
+            "id": "rec_off", "symbol": "ETHUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "1h",
+            "entry": 2000.0, "original_sl": 2050.0, "current_sl": 2050.0, "tp1": 1925.0, "tp2": 1900.0,
+            "status": "PENDING", "points_booked": None, "cost_be_offset": 5.0, "strategy_variant": "MANUAL",
+        },
+    ])
+    res = sl_mod.list_paper_alerts(limit=10)
+    by_id = {a["id"]: a for a in res["alerts"]}
+
+    # Backward compatibility: net_r_booked stays gross (+2.98R)
+    st = res["stats"]
+    assert st["net_r_booked"] == 2.98
+    assert st["gross_r_booked"] == 2.98
+    # Crypto default RT = 20 bps -> TP2 cost_r = (49250.85*0.002)/81.83 = 1.204R -> net = +2.78R
+    assert by_id["leg_tp2"]["gross_r"] == 3.98
+    assert by_id["leg_tp2"]["cost_r"] == pytest.approx(1.204, abs=0.005)
+    assert by_id["leg_tp2"]["net_r_after_cost"] == pytest.approx(2.78, abs=0.01)
+    assert by_id["leg_tp2"]["cost_source"] == "MARKET_DEFAULT"
+    assert by_id["leg_tp2"]["cost_bps_used"] == 20.0
+    assert by_id["leg_tp2"]["high_cost_flag"] is True
+    # SL cost_r = (49928.16*0.002)/726.97 = 0.137R -> net = -1.14R
+    assert by_id["leg_sl"]["gross_r"] == -1.0
+    assert by_id["leg_sl"]["cost_r"] == pytest.approx(0.137, abs=0.005)
+    assert by_id["leg_sl"]["net_r_after_cost"] == pytest.approx(-1.14, abs=0.01)
+    assert by_id["leg_sl"]["high_cost_flag"] is False
+    # Combined stats
+    assert st["total_cost_r"] == pytest.approx(1.34, abs=0.01)
+    assert st["net_r_after_cost_booked"] == pytest.approx(1.64, abs=0.01)
+    assert st["high_cost_trades"] == 1
+    assert st["cost_model_source"] == "MARKET_DEFAULT"
+    # ORDERBLOCK maps to NSE_EQUITY (39 bps), NOT CRYPTO (20 bps): (1000*0.0039)/20 = 0.195R
+    assert by_id["ob_rec"]["cost_bps_used"] == 39.0
+    assert by_id["ob_rec"]["cost_r"] == pytest.approx(0.195, abs=0.002)
+    # Recorded cost_be_offset overrides profile default: 5 / 50 = 0.10R
+    assert by_id["rec_off"]["cost_source"] == "RECORDED_OFFSET"
+    assert by_id["rec_off"]["cost_r"] == pytest.approx(0.1, abs=0.001)

@@ -608,6 +608,38 @@ def evaluate_alert_candle(
     return alert, new_events
 
 
+def _resolve_alert_cost_r(alert: Dict[str, Any]) -> Tuple[Optional[Decimal], str, Optional[float]]:
+    """Return (cost_r_decimal, source, roundtrip_bps) using recorded offset or config/risk_profiles.json default."""
+    entry_d = to_decimal(alert.get("entry") or 0)
+    orig_sl_d = to_decimal(alert.get("original_sl") or alert.get("current_sl") or 0)
+    risk_d = abs(entry_d - orig_sl_d)
+    if entry_d <= 0 or risk_d <= 0:
+        return None, "UNAVAILABLE", None
+
+    be_off = float(alert.get("cost_be_offset") or 0.0)
+    if be_off > 0:
+        be_off_d = to_decimal(be_off)
+        rt_bps = float((be_off_d * Decimal("10000") / entry_d).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        return be_off_d / risk_d, "RECORDED_OFFSET", rt_bps
+
+    try:
+        from agents.execution.dynamic_sl_tp import MARKET_PROFILES, normalize_market
+
+        raw_mkt = str(alert.get("market") or "CRYPTO").strip().upper()
+        if raw_mkt in ("ORDERBLOCK", "INDEX_MOVERS"):
+            norm_mkt = "NSE_EQUITY"
+        else:
+            norm_mkt = normalize_market(raw_mkt)
+        prof = MARKET_PROFILES.get(norm_mkt)
+        bps_f = float(prof.roundtrip_cost_bps or 0.0) if prof else 0.0
+        if bps_f > 0:
+            cost_pts_d = entry_d * to_decimal(bps_f) / Decimal("10000")
+            return cost_pts_d / risk_d, "MARKET_DEFAULT", round(bps_f, 1)
+    except Exception as exc:
+        logger.debug("[SignalLifecycle] default cost profile lookup failed: %s", exc)
+    return None, "UNAVAILABLE", None
+
+
 def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     with _LOCK:
         alerts = _load_alerts()
@@ -626,11 +658,18 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     closed_cnt = tp2_cnt + sl_cnt + liq_cnt + be_cnt + manual_cnt + cancel_cnt + exp_cnt
     net_pts = Decimal("0")
     net_r = Decimal("0")
+    net_r_after_cost = Decimal("0")
+    total_cost_r_dec = Decimal("0")
+    net_cost_samples = 0
+    high_cost_trades = 0
+    cost_sources_seen: set[str] = set()
     r_samples = 0
     wins_all = 0
     losses_all = 0
     gross_win_r_all = Decimal("0")
     gross_loss_r_all = Decimal("0")
+    net_win_r_all = Decimal("0")
+    net_loss_r_all = Decimal("0")
     total_fee_drag_r = 0.0
     fee_drag_samples = 0
     by_strategy: Dict[str, Dict[str, Any]] = {}
@@ -642,18 +681,41 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
         if risk_a > 0 and be_off_a > 0:
             total_fee_drag_r += be_off_a / risk_a
             fee_drag_samples += 1
+        cost_r_d, cost_src, rt_bps = _resolve_alert_cost_r(a)
+        a["cost_r"] = round(float(cost_r_d), 3) if cost_r_d is not None else None
+        a["cost_source"] = cost_src
+        a["cost_bps_used"] = rt_bps
+        a["high_cost_flag"] = bool(cost_r_d is not None and cost_r_d > Decimal("0.2"))
         r_mult_val: Optional[float] = None
+        net_r_row: Optional[float] = None
         if a.get("points_booked") is not None and a.get("status") in ({"TP1_HIT"} | closed_final):
             net_pts += to_decimal(a["points_booked"])
             if risk_a > 0:
-                r_dec = (to_decimal(a["points_booked"]) / to_decimal(risk_a)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                r_exact = to_decimal(a["points_booked"]) / to_decimal(risk_a)
+                r_dec = r_exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 r_mult_val = float(r_dec)
+                if cost_r_d is not None:
+                    net_r_row = float((r_exact - cost_r_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         a["r_multiple"] = r_mult_val
+        a["gross_r"] = r_mult_val
+        a["net_r_after_cost"] = net_r_row
         enriched.append(a)
         if a.get("status") in closed_final and a.get("points_booked") is not None and risk_a > 0:
             r_d = to_decimal(a["points_booked"]) / to_decimal(risk_a)
             net_r += r_d
             r_samples += 1
+            if cost_r_d is not None:
+                nr_d = r_d - cost_r_d
+                net_r_after_cost += nr_d
+                total_cost_r_dec += cost_r_d
+                net_cost_samples += 1
+                cost_sources_seen.add(cost_src)
+                if cost_r_d > Decimal("0.2"):
+                    high_cost_trades += 1
+                if nr_d > 0:
+                    net_win_r_all += nr_d
+                elif nr_d < 0:
+                    net_loss_r_all += abs(nr_d)
             pts = float(a.get("points_booked") or 0)
             if pts > 0:
                 wins_all += 1
@@ -688,6 +750,12 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "sample_ok": n_tr >= 30,
         }
     pf_all = float((gross_win_r_all / gross_loss_r_all).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if gross_loss_r_all > 0 else None
+    net_pf_all = float((net_win_r_all / net_loss_r_all).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_loss_r_all > 0 else None
+    gross_r_out = float(net_r.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None
+    cost_model_label = (
+        "RECORDED_OFFSET" if cost_sources_seen == {"RECORDED_OFFSET"}
+        else ("MARKET_DEFAULT" if cost_sources_seen == {"MARKET_DEFAULT"} else ("MIXED" if cost_sources_seen else "UNAVAILABLE"))
+    )
     return {
         "status": "ok",
         "total": len(alerts),
@@ -706,10 +774,18 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "expired": exp_cnt,
             "closed": closed_cnt,
             "closed_r_trades": r_samples,
-            "net_r_booked": float(net_r.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None,
+            "net_r_booked": gross_r_out,
+            "gross_r_booked": gross_r_out,
+            "total_cost_r": float(total_cost_r_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
+            "avg_cost_r": float((total_cost_r_dec / to_decimal(net_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
+            "net_r_after_cost_booked": float(net_r_after_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
+            "avg_net_r_after_cost": float((net_r_after_cost / to_decimal(net_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
+            "high_cost_trades": high_cost_trades,
+            "cost_model_source": cost_model_label,
             "avg_r": float((net_r / to_decimal(r_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None,
             "win_rate_pct": round((wins_all / r_samples) * 100.0, 1) if r_samples else None,
             "profit_factor": pf_all,
+            "net_profit_factor": net_pf_all,
             "net_points_booked": float(net_pts.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
             "avg_fee_drag_r": round(total_fee_drag_r / fee_drag_samples, 3) if fee_drag_samples else None,
             "by_strategy": scorecard,
