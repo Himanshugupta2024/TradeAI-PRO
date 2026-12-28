@@ -429,6 +429,121 @@
     }
   }
 
+  // ── 7. AI Learning Intelligence Panel (6 Markets, Calibration, Drift, CC, Audit) ──
+  function _reliabilitySvg(bins) {
+    const arr = Array.isArray(bins) ? bins : [];
+    if (!arr.length) {
+      return '<div style="font-size:.66rem;color:var(--text-3);padding:8px 0;">Reliability bins unavailable until next retrain with diagnostics enabled.</div>';
+    }
+    const W = 220, H = 120, P = 18;
+    const xOf = (p) => P + Math.max(0, Math.min(1, Number(p) || 0)) * (W - 2 * P);
+    const yOf = (r) => (H - P) - Math.max(0, Math.min(1, Number(r) || 0)) * (H - 2 * P);
+    const pts = arr.map((b) => `${xOf(b.mean_pred).toFixed(1)},${yOf(b.observed_rate).toFixed(1)}`).join(' ');
+    const dots = arr.map((b) => `<circle cx="${xOf(b.mean_pred).toFixed(1)}" cy="${yOf(b.observed_rate).toFixed(1)}" r="3.2" fill="var(--accent-brand,#3b82f6)"><title>${_esc(b.bin)}: pred ${b.mean_pred}, obs ${b.observed_rate} (n=${b.count})</title></circle>`).join('');
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:240px;height:auto;display:block;" role="img" aria-label="Calibration reliability diagram">
+      <line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${P}" stroke="var(--text-3,#64748b)" stroke-dasharray="3,3" stroke-width="1"/>
+      <line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="var(--border-subtle,#334155)" stroke-width="1"/>
+      <line x1="${P}" y1="${P}" x2="${P}" y2="${H - P}" stroke="var(--border-subtle,#334155)" stroke-width="1"/>
+      <polyline points="${pts}" fill="none" stroke="var(--accent-brand,#3b82f6)" stroke-width="1.8"/>
+      ${dots}
+    </svg>`;
+  }
+
+  async function loadLearningIntelligencePanel(hostId = 'vlLearningIntelHost') {
+    const host = document.getElementById(hostId);
+    if (!host) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/learning-status`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      const mkts = Array.isArray(d.markets) ? d.markets : [];
+      const diag = d.model_diagnostics || {};
+      const drift = d.drift_report || {};
+      const cc = d.champion_challenger || {};
+      const exp = d.experience_store || {};
+      const hist = Array.isArray(d.weight_history) ? d.weight_history : [];
+
+      const mktRows = mkts.map((m) => `
+        <tr>
+          <td><strong>${_esc(m.label || m.bucket)}</strong></td>
+          <td><span class="ob-badge ${m.learning_state === 'COLD_START' ? 'warn' : 'bull'}">${_esc(m.learning_state)}</span></td>
+          <td class="r ob-num">${m.paper_forward_trades}/${m.unlock_min_trades}</td>
+          <td class="r ob-num">${m.win_rate_pct != null ? m.win_rate_pct + '%' : '—'}</td>
+          <td class="ob-num" style="font-size:.66rem;color:var(--text-2);">${_esc(m.store_key || 'learned_weights:v1')}</td>
+          <td><span class="ob-badge ${m.ml_gate_approved ? 'bull' : 'warn'}">${m.ml_gate_approved ? 'ACTIVE' : 'GATED'}</span></td>
+        </tr>`).join('') || '<tr><td colspan="6" class="ob-empty">No market learning rows yet.</td></tr>';
+
+      const calCard = (label, m) => {
+        if (!m) return `<div class="ob-metric-box"><span>${label} Model</span><strong>Not trained</strong></div>`;
+        const bssVal = m.brier_skill_score != null ? Number(m.brier_skill_score).toFixed(4) : '—';
+        const deg = (m.meta_degenerate || m.calibrator_degenerate) ? ' <span class="ob-badge bear">DEGENERATE</span>' : '';
+        return `<div style="padding:8px 10px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-1);font-size:.7rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><strong>${_esc(label)} ML Diagnostics</strong>${deg}</div>
+          <div class="ob-num" style="display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--text-2);">
+            <span>n=<b>${m.oos_samples ?? '—'}</b></span>
+            <span>Brier=<b>${m.brier_score ?? '—'}</b></span>
+            <span>BSS=<b style="color:${Number(m.brier_skill_score) > 0 ? 'var(--bull-text,#4ade80)' : 'var(--bear-text,#f87171)'}">${bssVal}</b></span>
+            <span>LogLoss=<b>${m.log_loss ?? '—'}</b></span>
+            <span>ECE=<b>${m.ece ?? '—'}</b></span>
+          </div>
+          ${_reliabilitySvg(m.reliability_bins)}
+        </div>`;
+      };
+
+      const ccRows = Object.entries(cc).map(([fam, info]) => `
+        <tr>
+          <td><strong>${_esc(fam)}</strong></td>
+          <td>${_esc(info.active || 'champion')}</td>
+          <td class="r ob-num">${info.observations ?? 0}</td>
+          <td><span class="ob-badge ${info.rollback_available ? 'warn' : 'muted'}">${info.rollback_available ? 'ROLLBACK READY' : 'INCUMBENT'}</span></td>
+        </tr>`).join('') || '<tr><td colspan="4" class="ob-empty">No ledgers initialized.</td></tr>';
+
+      const driftState = String(drift.action || drift.status || 'INSUFFICIENT_DATA');
+      const driftCls = driftState === 'RETRAIN_RECOMMENDED' ? 'bear' : (driftState === 'WATCH' ? 'warn' : (driftState === 'HEALTHY' ? 'bull' : 'muted'));
+
+      const tagEntries = Object.entries(exp.failure_tags || {});
+      const tagsHtml = tagEntries.length
+        ? tagEntries.map(([k, v]) => `<span class="ob-badge muted">${_esc(k)}: ${v}</span>`).join(' ')
+        : '<span style="font-size:.68rem;color:var(--text-3);">No tagged outcomes yet.</span>';
+
+      const histHtml = hist.length
+        ? hist.slice(0, 8).map((r) => `<tr><td class="ob-num">${_esc(String(r.ts || '').slice(0, 16))}</td><td>${_esc(r.market)}</td><td>${_esc(r.regime)}</td><td>${_esc(r.signal_type)}</td><td class="r ob-num">${r.old_w} → <b>${r.new_w}</b></td><td class="r ob-num">n=${r.sample_n} (${r.win_rate}%)</td></tr>`).join('')
+        : '<tr><td colspan="6" class="ob-empty">Weights remain at cold-start prior until 30 genuine PAPER_FORWARD trades close per market.</td></tr>';
+
+      host.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <strong style="font-size:.84rem;">Adaptive Learning Intelligence · 6-Market Hierarchy &amp; Governance</strong>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <span class="ob-badge ${driftCls}">DRIFT: ${_esc(driftState)}</span>
+            <span class="ob-badge muted">ACTUAL: ${exp.actual_paper ?? 0} · SHADOW: ${exp.shadow_replay ?? 0}</span>
+          </div>
+        </div>
+        <div style="overflow:auto;margin-bottom:10px;">
+          <table class="ob-table"><thead><tr><th>Market Module</th><th>State</th><th class="r">Trades</th><th class="r">WR%</th><th>Isolated Store</th><th>ML Gate</th></tr></thead><tbody>${mktRows}</tbody></table>
+        </div>
+        <div class="ob-grid-2" style="gap:8px;margin-bottom:10px;">
+          ${calCard('NSE', diag.nse)}
+          ${calCard('Crypto', diag.crypto)}
+        </div>
+        <div class="ob-grid-2" style="gap:8px;margin-bottom:10px;">
+          <div style="overflow:auto;">
+            <strong style="font-size:.72rem;display:block;margin-bottom:4px;">Champion–Challenger Ledgers</strong>
+            <table class="ob-table"><thead><tr><th>Family</th><th>Active</th><th class="r">Resolved</th><th>Rollback</th></tr></thead><tbody>${ccRows}</tbody></table>
+          </div>
+          <div>
+            <strong style="font-size:.72rem;display:block;margin-bottom:4px;">Experience Store Failure Taxonomy</strong>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;">${tagsHtml}</div>
+            <div style="font-size:.63rem;color:var(--text-3);margin-top:6px;">Shadow replay of rejected signals stays quarantined from PAPER_FORWARD actual trades.</div>
+          </div>
+        </div>
+        <div style="overflow:auto;">
+          <strong style="font-size:.72rem;display:block;margin-bottom:4px;">Weight-Change Audit Log</strong>
+          <table class="ob-table"><thead><tr><th>Time</th><th>Market</th><th>Regime</th><th>Signal</th><th class="r">Old → New</th><th class="r">Evidence</th></tr></thead><tbody>${histHtml}</tbody></table>
+        </div>`;
+    } catch (err) {
+      host.innerHTML = `<div class="ob-empty">Learning Intelligence unavailable: ${_esc(err.message)}</div>`;
+    }
+  }
+
   window.VibeLab = {
     buildTrustStripHtml,
     mountAiResearchTrustStrips,
@@ -440,6 +555,7 @@
     loadRiskXRayPanel,
     loadShadowReplayPanel,
     loadValidationSummaryPanel,
+    loadLearningIntelligencePanel,
   };
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -469,6 +585,7 @@
     });
     document.getElementById('tabLearning')?.addEventListener('click', () => {
       setTimeout(() => {
+        void loadLearningIntelligencePanel('vlLearningIntelHost');
         void loadShadowReplayPanel('vlLearnShadowHost');
         void loadValidationSummaryPanel('vlLearnValidationHost');
       }, 200);

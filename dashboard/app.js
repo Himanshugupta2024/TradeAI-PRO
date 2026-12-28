@@ -13102,6 +13102,7 @@ async function loadPerformance() {
 
 
         const hasTrades = Number(m.total_trades || 0) > 0;
+        const isInsufficientSample = (m.sample_status === 'INSUFFICIENT_SAMPLE') || (Number(m.total_trades || 0) < 30);
 
 
 
@@ -13129,15 +13130,19 @@ async function loadPerformance() {
 
 
 
-        _setKpi('pkSharpeVal',  hasTrades ? sharpe.toFixed(2) : '—', hasTrades ? (sharpe >= 1 ? 'positive' : sharpe >= 0 ? 'neutral' : 'negative') : 'neutral');
+        _setKpi('pkSharpeVal',  (hasTrades && !isInsufficientSample && m.sharpe_ratio != null) ? sharpe.toFixed(2) : '—', (hasTrades && !isInsufficientSample) ? (sharpe >= 1 ? 'positive' : sharpe >= 0 ? 'neutral' : 'negative') : 'neutral');
 
 
 
-        _setKpi('pkDrawdownVal',hasTrades ? `${dd.toFixed(1)}%` : '—', hasTrades ? (dd > 20 ? 'negative' : dd > 10 ? 'neutral' : 'positive') : 'neutral');
+        _setKpi('pkDrawdownVal',hasTrades ? `${dd.toFixed(2)}%` : '—', hasTrades ? (dd > 20 ? 'negative' : dd > 10 ? 'neutral' : 'positive') : 'neutral');
 
 
 
-        _setKpi('pkPFVal',      hasTrades ? pf.toFixed(2) : '—', hasTrades ? (pf >= 1.5 ? 'positive' : pf >= 1 ? 'neutral' : 'negative') : 'neutral');
+        _setKpi('pkPFVal',      (hasTrades && !isInsufficientSample && m.profit_factor != null) ? pf.toFixed(2) : '—', (hasTrades && !isInsufficientSample) ? (pf >= 1.5 ? 'positive' : pf >= 1 ? 'neutral' : 'negative') : 'neutral');
+
+        if (window.PerformanceIntel && typeof window.PerformanceIntel.refreshAll === 'function') {
+            window.PerformanceIntel.refreshAll(data);
+        }
 
 
 

@@ -149,7 +149,7 @@ async def get_trades(
 
 async def get_track_record(limit: int = Query(1000, le=2000)):
 
-    """Public, unfiltered paper-trading record — wins and losses together."""
+    """Public, unfiltered PAPER_FORWARD record — unified with canonical Performance engine."""
 
     from api.track_record import build_track_record
 
@@ -162,6 +162,9 @@ async def get_track_record(limit: int = Query(1000, le=2000)):
         record = build_track_record(
             history,
             initial_capital=getattr(engine, "initial_capital", None),
+            persisted_capital=getattr(engine, "capital", None),
+            persisted_equity_history=engine.get_equity_curve() if hasattr(engine, "get_equity_curve") else None,
+            persisted_daily_pnl=getattr(engine, "_daily_pnl", None),
         )
 
         record["status"] = "ok"
@@ -179,6 +182,45 @@ async def get_track_record(limit: int = Query(1000, le=2000)):
         fallback["error"] = str(exc)
 
         return fallback
+
+
+@router.get("/api/track-record/export", dependencies=[Depends(require_admin)])
+async def export_track_record(format: str = Query("json", pattern="^(json|csv)$"), limit: int = Query(1000, le=2000)):
+    """Admin-only export of verified PAPER_FORWARD closed trade records (CSV or JSON)."""
+    import csv
+    import io
+    from fastapi.responses import PlainTextResponse
+    from api.track_record import build_track_record
+
+    engine = await _get_default_engine()
+    history = await asyncio.to_thread(engine.get_history, limit)
+    record = build_track_record(
+        history,
+        initial_capital=getattr(engine, "initial_capital", None),
+        persisted_capital=getattr(engine, "capital", None),
+        persisted_equity_history=engine.get_equity_curve() if hasattr(engine, "get_equity_curve") else None,
+        persisted_daily_pnl=getattr(engine, "_daily_pnl", None),
+    )
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["# PAPER_TRADING_ONLY", "calculation_version=" + str(record.get("calculation_version")), "reconciliation=" + str(record.get("reconciliation_status"))])
+        cols = ["trade_id", "signal_id", "symbol", "market", "direction", "strategy", "entry_time", "exit_time", "quantity", "entry_price", "exit_price", "gross_pnl", "estimated_costs", "net_pnl", "cost_basis", "classification", "data_source"]
+        writer.writerow(cols)
+        for tr in record.get("trades", []):
+            writer.writerow([tr.get(c, "") for c in cols])
+        return PlainTextResponse(
+            content=buf.getvalue(),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="tradeai_paper_track_record.csv"',
+                "Cache-Control": "private, no-cache, no-store, must-revalidate",
+            },
+        )
+    return JSONResponse(
+        content=record,
+        headers={"Cache-Control": "private, no-cache, no-store, must-revalidate"},
+    )
 
 @router.get("/api/risk/state", response_model=RiskStateResponse)
 async def get_risk_state():
@@ -1407,118 +1449,87 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
     }
 
 @router.get("/api/performance")
-
 async def get_performance():
-
-    """Get detailed performance metrics and equity curve from real trading engine."""
-
-    from collections import Counter, defaultdict
-
-    def _trade_total_pnl(trade: dict) -> float:
-        if trade.get("cost_profile") and trade.get("cost_profile") != "UNAVAILABLE":
-            net = _safe_float(trade.get("net_pnl"))
-            if abs(net) > 1e-9:
-                return net
-        for key in ("total_pnl", "pnl_inr", "realized_pnl"):
-            val = trade.get(key)
-            if val is not None and abs(_safe_float(val)) > 1e-9:
-                return _safe_float(val)
-        if trade.get("net_pnl") is not None and abs(_safe_float(trade.get("net_pnl"))) > 1e-9:
-            return _safe_float(trade.get("net_pnl"))
-        total = trade.get("total_pnl")
-        if total is not None:
-            return _safe_float(total, 0.0)
-        return _safe_float(trade.get("pnl"), 0.0) * _safe_float(trade.get("quantity"), 1.0)
+    """Get canonical Net-of-Costs trading performance, equity ledger, drawdown, and sample quality."""
+    from agents.analytics.performance_calculator import aggregate_trades_pnl
+    from agents.analytics.equity_ledger import build_equity_ledger
+    from agents.analytics.drawdown_analyzer import analyze_drawdown
+    from agents.analytics.sample_quality import evaluate_sample_quality
+    from agents.analytics.performance_reconciliation import reconcile_equity_state
 
     engine = await _get_default_engine()
     stats = await asyncio.to_thread(engine.get_stats)
-    equity_curve = engine.get_equity_curve()
     closed_trades = engine.get_history(limit=1000)
+    persisted_equity = engine.get_equity_curve()
+    unrealized_inr = float(stats.get("unrealized_pnl", 0.0) or 0.0)
 
-    # Quarantine unconverted non-INR trades from INR ledger calculations (F05)
-    inr_closed_trades = [
-        t for t in closed_trades
-        if not (t.get("fx_status") == "LEGACY_UNCONVERTED" and (t.get("quote_currency") or ("USDT" if "/" in str(t.get("symbol", "")) else "INR")) != "INR")
-    ]
-    wins = [t for t in inr_closed_trades if _trade_total_pnl(t) > 1e-6]
-    losses = [t for t in inr_closed_trades if _trade_total_pnl(t) < -1e-6]
-    breakevens = [t for t in inr_closed_trades if abs(_trade_total_pnl(t)) <= 1e-6]
+    agg = aggregate_trades_pnl(closed_trades, open_unrealized_inr=unrealized_inr)
+    ledger = build_equity_ledger(
+        initial_capital=engine.initial_capital,
+        closed_trades=closed_trades,
+        capital_events=getattr(engine, "capital_events", None),
+        unrealized_pnl=unrealized_inr,
+    )
+    dd_info = analyze_drawdown(ledger["curve"])
+    sq = evaluate_sample_quality(
+        net_pnls=agg["net_pnls"],
+        win_pnls=agg["win_pnls"],
+        loss_pnls=agg["loss_pnls"],
+        daily_pnl_map=agg["daily_pnl"],
+        initial_capital=engine.initial_capital,
+        unmodeled_cost_count=len(agg["unmodeled_cost_trade_ids"]),
+    )
+    recon = reconcile_equity_state(
+        ledger=ledger,
+        persisted_capital=engine.capital,
+        persisted_equity_history=persisted_equity,
+        persisted_daily_pnl=getattr(engine, "_daily_pnl", {}) or {},
+        canonical_daily_pnl=agg["daily_pnl"],
+        unmodeled_cost_trade_ids=agg["unmodeled_cost_trade_ids"],
+    )
 
-    # ── Monthly P&L breakdown ──────────────────────────
-    monthly: dict[str, float] = defaultdict(float)
-    for t in inr_closed_trades:
-        key = (t.get("exit_time") or "")[:7]  # "2026-03"
-        if key:
-            monthly[key] += _trade_total_pnl(t)
-    monthly_pnl = [{"month": k, "pnl": round(v, 2)} for k, v in sorted(monthly.items())]
-
-    # ── Exit reason breakdown ──────────────────────────
-    exit_counts = Counter(t.get("status", "UNKNOWN") for t in closed_trades)
-
-    exit_reasons = [{"reason": r, "count": c} for r, c in exit_counts.most_common()]
-
-    # ── P&L by symbol (top 10) ─────────────────────────
-
-    sym_pnl: dict[str, float] = defaultdict(float)
-
-    sym_trades: dict[str, int] = defaultdict(int)
-
-    for t in inr_closed_trades:
-
-        sym = t.get("symbol", "?")
-
-        sym_pnl[sym] += _trade_total_pnl(t)
-
-        sym_trades[sym] += 1
-
-    symbol_breakdown = sorted(
-
-        [
-
-            {"symbol": k, "pnl": round(v, 2), "trades": sym_trades[k]}
-
-            for k, v in sym_pnl.items()
-
-        ],
-
-        key=lambda x: abs(x["pnl"]),
-
-        reverse=True,
-
-    )[:10]
-
-    # ── Return % ───────────────────────────────────────
-
-    initial = engine.initial_capital
-
-    current = stats.get("capital", initial)
-
-    total_return_pct = round((current - initial) / initial * 100, 2) if initial else 0
+    initial = ledger["initial_capital"]
+    auth_equity = ledger["ledger_equity"]
+    total_return_pct = round(((auth_equity - initial) / initial) * 100.0, 2) if initial else 0.0
 
     return {
-
+        "accounting_basis": agg["accounting_basis"],
         "metrics": {
-            "total_trades": stats.get("total_trades", 0),
-            "winning_trades": stats.get("winning_trades", 0),
-            "losing_trades": stats.get("losing_trades", 0),
-            "breakeven_trades": stats.get("breakeven_trades", len(breakevens)),
-            "eligible_trades": stats.get("eligible_trades", stats.get("total_trades", 0)),
-            "excluded_legacy_trades": stats.get("excluded_legacy_trades_count", len(stats.get("unconverted_legacy_trades", []))),
-            "win_rate": stats.get("win_rate", 0),
-            "total_pnl": stats.get("total_pnl", 0),
+            "total_trades": agg["eligible_count"],
+            "winning_trades": agg["wins"],
+            "losing_trades": agg["losses"],
+            "breakeven_trades": agg["breakevens"],
+            "eligible_trades": agg["eligible_count"],
+            "excluded_legacy_trades": agg["excluded_count"],
+            "win_rate": round(sq["win_rate_pct"], 1) if sq["win_rate_pct"] is not None else 0.0,
+            "gross_pnl": agg["gross_pnl"],
+            "total_fees": agg["total_fees"],
+            "total_funding": agg["total_funding"],
+            "total_other_costs": agg["total_other_costs"],
+            "total_costs": agg["total_costs"],
+            "net_pnl": agg["net_realized_pnl"],
+            "total_pnl": agg["net_realized_pnl"],
+            "unrealized_pnl": agg["unrealized_pnl"],
             "total_return_pct": total_return_pct,
-            "avg_pnl": stats.get("avg_pnl", 0),
-            "avg_win": stats.get("avg_win", 0),
-            "avg_loss": stats.get("avg_loss", 0),
-            "best_trade": stats.get("best_trade", 0),
-            "worst_trade": stats.get("worst_trade", 0),
-            "sharpe_ratio": stats.get("sharpe_ratio", 0),
-            "max_drawdown": stats.get("max_drawdown", 0),
-            "max_drawdown_pct": stats.get("max_drawdown_pct", 0),
-            "profit_factor": stats.get("profit_factor", 0),
-            "capital": current,
+            "avg_pnl": sq["net_expectancy_inr"],
+            "avg_win": sq["avg_win_inr"],
+            "avg_loss": sq["avg_loss_inr"],
+            "median_trade_pnl": sq["median_trade_pnl_inr"],
+            "best_trade": sq["best_trade_inr"],
+            "worst_trade": sq["worst_trade_inr"],
+            "sharpe_ratio": sq["sharpe_ratio"],
+            "sortino_ratio": sq["sortino_ratio"],
+            "sharpe_basis": sq["sharpe_basis"],
+            "return_observations_count": sq["return_observations_count"],
+            "max_drawdown": dd_info["max_drawdown_inr"],
+            "max_drawdown_pct": dd_info["max_drawdown_pct"],
+            "profit_factor": sq["profit_factor"],
+            "capital": auth_equity,
+            "persisted_capital": round(float(engine.capital), 2),
             "initial_capital": initial,
-            "daily_pnl": stats.get("daily_pnl", 0),
+            "daily_pnl": stats.get("daily_pnl", 0.0),
+            "sample_status": sq["sample_status"],
+            "cost_coverage": agg["cost_coverage"],
             "unconverted_legacy_trades": stats.get("unconverted_legacy_trades", []),
         },
         "status": {
@@ -1526,12 +1537,31 @@ async def get_performance():
             "symbols_loaded": len(svc._market_data),
             "signals_cached": len(svc._signal_cache) or len(getattr(svc, "_persisted_signals_snapshot", None) or []),
         },
-        "equity_curve": equity_curve,
-        "trade_distribution": {"wins": len(wins), "losses": len(losses), "breakevens": len(breakevens)},
+        "equity_curve": ledger["curve"],
+        "persisted_equity_curve": persisted_equity,
+        "equity_reconciliation": recon,
+        "drawdown": dd_info,
+        "sample_quality": sq,
+        "cost_summary": {
+            "gross_pnl": agg["gross_pnl"],
+            "total_fees": agg["total_fees"],
+            "total_funding": agg["total_funding"],
+            "total_other_costs": agg["total_other_costs"],
+            "total_costs": agg["total_costs"],
+            "net_realized_pnl": agg["net_realized_pnl"],
+            "cost_coverage": agg["cost_coverage"],
+            "unmodeled_cost_trade_ids": agg["unmodeled_cost_trade_ids"],
+        },
+        "trade_distribution": {
+            "wins": agg["wins"],
+            "losses": agg["losses"],
+            "breakevens": agg["breakevens"],
+        },
         "unconverted_legacy_trades": stats.get("unconverted_legacy_trades", []),
-        "monthly_pnl": monthly_pnl,
-        "exit_reasons": exit_reasons,
-        "symbol_breakdown": symbol_breakdown,
+        "monthly_pnl": agg["monthly_pnl"],
+        "exit_reasons": agg["exit_reasons"],
+        "symbol_breakdown": agg["symbol_breakdown"][:10],
+        "strategy_breakdown": agg["strategy_breakdown"],
         "recent_trades": list(reversed(closed_trades[-50:])),
     }
 

@@ -656,3 +656,51 @@ def champion_challenger_status() -> dict[str, Any]:
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("[Challenger] status unavailable: %s", exc)
         return {"error": str(exc), "active": "champion", "state_key": STATE_KEY}
+
+
+MODEL_LEDGER_KEYS: dict[str, tuple[str, str, str]] = {
+    "kronos": (STATE_KEY, "incumbent", "kronos"),
+    "nse_ml": ("cc_nse_ml:v1", "rules_nse", "nse_ml_bundle"),
+    "crypto_ml": ("cc_crypto_ml:v1", "rules_crypto", "crypto_ml_bundle"),
+    "barrier_outcome": ("cc_barrier_outcome:v1", "direction_up", "barrier_tp_before_sl"),
+}
+_MODEL_LEDGERS: dict[str, ChampionChallengerLedger] = {}
+
+
+def get_model_ledger(model_family: str, policy: Optional[PromotionPolicy] = None) -> ChampionChallengerLedger:
+    """Return a state-isolated ChampionChallengerLedger for any supported model family."""
+    fam = str(model_family or "kronos").strip().lower()
+    if fam == "kronos":
+        return get_ledger(policy=policy)
+    if fam not in MODEL_LEDGER_KEYS:
+        raise ValueError(f"Unknown model family: {model_family}")
+    if fam not in _MODEL_LEDGERS:
+        s_key, champ, chall = MODEL_LEDGER_KEYS[fam]
+        _MODEL_LEDGERS[fam] = ChampionChallengerLedger(
+            policy=policy,
+            champion=champ,
+            challenger=chall,
+            state_key=s_key,
+            auto_load=True,
+        )
+    return _MODEL_LEDGERS[fam]
+
+
+def all_model_ledgers_status() -> dict[str, Any]:
+    """Compact status map across Kronos + NSE ML + Crypto ML + Barrier Outcome ledgers."""
+    out: dict[str, Any] = {}
+    for fam in MODEL_LEDGER_KEYS:
+        try:
+            st = get_model_ledger(fam).status()
+            out[fam] = {
+                "active": st.get("active", "champion"),
+                "champion": st.get("champion"),
+                "challenger": st.get("challenger"),
+                "observations": int((st.get("metrics") or {}).get("n_resolved", 0) or 0),
+                "last_evaluated_at": st.get("last_evaluated_at"),
+                "promoted_at": st.get("promoted_at"),
+                "rollback_available": st.get("active") == "challenger",
+            }
+        except Exception as exc:
+            out[fam] = {"active": "champion", "error": str(exc), "observations": 0, "rollback_available": False}
+    return out

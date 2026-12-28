@@ -160,3 +160,158 @@ def analyze_false_positives(
         "false_positive_rate_pct": round((fp_hc / total_hc) * 100.0, 1) if total_hc else None,
         "breakdown": breakdown,
     }
+
+
+def sample_skew_kurt(values: Iterable[float]) -> Dict[str, Any]:
+    """
+    Compute sample skewness and Pearson kurtosis (normal = 3.0) for DSR adjustment.
+    Falls back to Gaussian (0.0, 3.0) only when n < 4 or variance == 0, flagged explicitly.
+    """
+    xs = [float(x) for x in values if x is not None and math.isfinite(float(x))]
+    n = len(xs)
+    if n < 4:
+        return {"skewness": 0.0, "kurtosis": 3.0, "moments_basis": "GAUSSIAN_FALLBACK", "n": n}
+    mean = sum(xs) / n
+    diffs = [x - mean for x in xs]
+    m2 = sum(d * d for d in diffs) / n
+    if m2 <= 1e-18:
+        return {"skewness": 0.0, "kurtosis": 3.0, "moments_basis": "ZERO_VARIANCE", "n": n}
+    m3 = sum(d * d * d for d in diffs) / n
+    m4 = sum(d * d * d * d for d in diffs) / n
+    skew = m3 / (m2 ** 1.5)
+    kurt = max(1.0, m4 / (m2 * m2))
+    return {
+        "skewness": round(float(skew), 4),
+        "kurtosis": round(float(kurt), 4),
+        "moments_basis": "SAMPLE_MOMENTS",
+        "n": n,
+    }
+
+
+def resolve_trial_count(
+    *,
+    variants_in_run: int,
+    param_combos: int = 1,
+    recorded_prior_trials: int = 0,
+    explicit_override: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Single authoritative research-trial accounting helper for DSR across
+    full summaries, chronological IS/Val/OOS splits, and walk-forward windows.
+    """
+    if explicit_override is not None and int(explicit_override) >= 1:
+        n_tr = int(explicit_override)
+        return {
+            "n_trials": n_tr,
+            "trial_source": "USER_OVERRIDE",
+            "variants_in_run": max(1, int(variants_in_run or 1)),
+            "param_combos": max(1, int(param_combos or 1)),
+            "recorded_prior_trials": max(0, int(recorded_prior_trials or 0)),
+        }
+    v_run = max(1, int(variants_in_run or 1))
+    p_comb = max(1, int(param_combos or 1))
+    prior = max(0, int(recorded_prior_trials or 0))
+    run_trials = v_run * p_comb
+    total = max(run_trials, prior)
+    source = "RUN_PLUS_DB_REGISTRY" if prior > run_trials else "RUN_VARIANTS"
+    return {
+        "n_trials": total,
+        "trial_source": source,
+        "variants_in_run": v_run,
+        "param_combos": p_comb,
+        "recorded_prior_trials": prior,
+    }
+
+
+def purged_chronological_splits(
+    trades: List[Dict[str, Any]],
+    *,
+    n_trials: int,
+    purge_bars: int = 0,
+    summarize_fn,
+) -> Dict[str, Any]:
+    """
+    Chronological 60% IS / 20% Validation / 20% OOS split with overlap purging.
+    Any trade in IS (or Val) whose [entry_idx, exit_idx] overlaps the boundary
+    of the next fold (or falls inside `purge_bars`) is removed from the earlier fold
+    so overlapping trade horizons cannot leak future outcomes across boundaries.
+    """
+    ordered = sorted(trades, key=lambda x: str(x.get("decision_ts", "")))
+    n = len(ordered)
+    if n < 15:
+        return {
+            "status": "INSUFFICIENT_VALIDATION",
+            "n_trials": int(n_trials),
+            "purge_bars": int(purge_bars),
+            "purged_trades_count": 0,
+            "is": summarize_fn(ordered, n_trials=n_trials),
+            "val": None,
+            "oos": None,
+            "note": "Need >= 15 trades for 60/20/20 purged validation split.",
+        }
+
+    i1 = int(n * 0.60)
+    i2 = int(n * 0.80)
+    raw_is = ordered[:i1]
+    raw_val = ordered[i1:i2]
+    oos_trades = ordered[i2:]
+
+    purged = 0
+
+    def _purge_against(prev_fold: List[Dict[str, Any]], next_fold: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        nonlocal purged
+        if not prev_fold or not next_fold:
+            return prev_fold
+        next_start_idx = next_fold[0].get("entry_idx", next_fold[0].get("idx"))
+        next_start_ts = str(next_fold[0].get("decision_ts", ""))
+        kept: List[Dict[str, Any]] = []
+        for t in prev_fold:
+            t_exit_idx = t.get("exit_idx")
+            if isinstance(next_start_idx, (int, float)) and isinstance(t_exit_idx, (int, float)):
+                if t_exit_idx >= (next_start_idx - max(0, int(purge_bars))):
+                    purged += 1
+                    continue
+            elif t.get("exit_ts") and next_start_ts and str(t["exit_ts"]) >= next_start_ts:
+                purged += 1
+                continue
+            kept.append(t)
+        return kept
+
+    is_trades = _purge_against(raw_is, raw_val)
+    val_trades = _purge_against(raw_val, oos_trades)
+
+    status = "SPLIT_60_20_20"
+    if len(is_trades) < 3 or len(val_trades) < 3 or len(oos_trades) < 3:
+        status = "INSUFFICIENT_VALIDATION"
+
+    return {
+        "status": status,
+        "purge_enabled": True,
+        "n_trials": int(n_trials),
+        "purge_bars": int(purge_bars),
+        "purged_trades_count": purged,
+        "is": summarize_fn(is_trades, n_trials=n_trials),
+        "val": summarize_fn(val_trades, n_trials=n_trials),
+        "oos": summarize_fn(oos_trades, n_trials=n_trials),
+        "note": "Single purged chronological split — not proof of robustness without multi-window WF.",
+    }
+
+
+def evaluate_wf_stability(windows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Summarize walk-forward window stability and flag single-split fragility."""
+    valid = [w for w in (windows or []) if w and int(w.get("trades", 0)) > 0]
+    if not valid:
+        return {"status": "INSUFFICIENT_VALIDATION", "windows": 0, "positive_window_ratio": None, "median_oos_expr": None, "warning": "NO_VALID_WINDOWS"}
+    pos = sum(1 for w in valid if float(w.get("expectancy_r", 0.0)) > 0)
+    exps = sorted(float(w.get("expectancy_r", 0.0)) for w in valid)
+    mid = len(exps) // 2
+    med = exps[mid] if len(exps) % 2 == 1 else (exps[mid - 1] + exps[mid]) / 2.0
+    warn = "SINGLE_SPLIT_NOT_SUFFICIENT" if len(valid) < 2 else None
+    return {
+        "status": "COMPUTED" if len(valid) >= 2 else "INSUFFICIENT_VALIDATION",
+        "windows": len(valid),
+        "positive_windows": pos,
+        "positive_window_ratio": round(pos / len(valid), 3),
+        "median_oos_expr": round(med, 3),
+        "warning": warn,
+    }

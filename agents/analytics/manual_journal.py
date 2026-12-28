@@ -19,6 +19,53 @@ from db.models import JournalEntry
 
 logger = logging.getLogger(__name__)
 _BACKUP_STATE_KEY = "journal_entries_backup:v1"
+_META_STATE_KEY = "journal_meta:v1"
+_META_MEM: Dict[str, Dict[str, Any]] = {}
+_META_FIELDS = (
+    "signal_id",
+    "trade_id",
+    "strategy_version",
+    "market",
+    "timeframe",
+    "regime",
+    "planned_sl",
+    "planned_tp1",
+    "planned_r",
+    "realized_r",
+    "entry_hour_ist",
+    "pre_trade_review",
+    "post_trade_review",
+)
+
+
+def _load_meta_store() -> Dict[str, Dict[str, Any]]:
+    try:
+        from db.runtime_state import get_runtime_state
+        raw = get_runtime_state(_META_STATE_KEY)
+        if isinstance(raw, dict):
+            return dict(raw)
+    except Exception:
+        pass
+    return dict(_META_MEM)
+
+
+def _save_meta_store(store: Dict[str, Dict[str, Any]]) -> None:
+    copy_store = dict(store)
+    _META_MEM.clear()
+    _META_MEM.update(copy_store)
+    try:
+        from db.runtime_state import set_runtime_state
+        set_runtime_state(_META_STATE_KEY, copy_store)
+    except Exception as exc:
+        logger.debug("[ManualJournal] Meta snapshot persist skipped: %s", exc)
+
+
+def _extract_meta_patch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    patch: Dict[str, Any] = {}
+    for k in _META_FIELDS:
+        if k in payload and payload[k] is not None:
+            patch[k] = payload[k]
+    return patch
 
 
 def compute_pnl_inr(direction: str, quantity: float, entry_price: float, exit_price: float) -> float:
@@ -91,6 +138,8 @@ def _row_to_dict(row: JournalEntry) -> Dict[str, Any]:
         "external_ref": row.external_ref,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        **({k: v for k, v in (_load_meta_store().get(str(row.id)) or {}).items() if k != "edit_history"}),
+        "edit_history": list((_load_meta_store().get(str(row.id)) or {}).get("edit_history") or []),
     }
 
 
@@ -148,6 +197,11 @@ def create_journal_entry(payload: Dict[str, Any], *, session_factory=SessionLoca
         db.add(row)
         db.commit()
         db.refresh(row)
+        meta_patch = _extract_meta_patch(payload)
+        if meta_patch:
+            store = _load_meta_store()
+            store[str(row.id)] = {**meta_patch, "edit_history": []}
+            _save_meta_store(store)
         _sync_backup_snapshot(db)
         return _row_to_dict(row)
 
@@ -157,6 +211,15 @@ def update_journal_entry(entry_id: int, payload: Dict[str, Any], *, session_fact
         row = db.query(JournalEntry).filter(JournalEntry.id == int(entry_id)).first()
         if not row:
             return None
+        prev_snapshot = {
+            "setup_tag": row.setup_tag,
+            "habit_tag": row.habit_tag,
+            "mistake_tag": row.mistake_tag,
+            "notes": row.notes,
+            "exit_price": row.exit_price,
+            "fees_inr": row.fees_inr,
+            "slippage_inr": row.slippage_inr,
+        }
         if "symbol" in payload and payload["symbol"]:
             row.symbol = str(payload["symbol"]).strip().upper().replace(".NS", "")
         if "direction" in payload and payload["direction"]:
@@ -192,6 +255,28 @@ def update_journal_entry(entry_id: int, payload: Dict[str, Any], *, session_fact
         row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
         db.refresh(row)
+
+        # Append-only audit trail in runtime_state['journal_meta:v1']
+        changed: Dict[str, Any] = {}
+        for k, old_val in prev_snapshot.items():
+            new_val = getattr(row, k)
+            if old_val != new_val:
+                changed[k] = {"old": old_val, "new": new_val}
+        meta_patch = _extract_meta_patch(payload)
+        if changed or meta_patch:
+            store = _load_meta_store()
+            cur = dict(store.get(str(row.id)) or {})
+            hist = list(cur.get("edit_history") or [])
+            cur.update(meta_patch)
+            hist.append({
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "changed_fields": sorted(set(changed.keys()) | set(meta_patch.keys())),
+                "previous_values": {k: v["old"] for k, v in changed.items()},
+            })
+            cur["edit_history"] = hist[-25:]
+            store[str(row.id)] = cur
+            _save_meta_store(store)
+
         _sync_backup_snapshot(db)
         return _row_to_dict(row)
 
@@ -213,6 +298,12 @@ def build_journal_analytics(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_setup: Dict[str, List[float]] = defaultdict(list)
     by_habit: Dict[str, List[float]] = defaultdict(list)
     by_mistake: Dict[str, List[float]] = defaultdict(list)
+    by_regime: Dict[str, List[float]] = defaultdict(list)
+    by_hour: Dict[str, List[float]] = defaultdict(list)
+    mistake_freq: Dict[str, int] = defaultdict(int)
+    rule_violation_count = 0
+    planned_rs: List[float] = []
+    realized_rs: List[float] = []
     total_gross = Decimal("0.00")
     total_fees = Decimal("0.00")
     total_slippage = Decimal("0.00")
@@ -250,7 +341,25 @@ def build_journal_analytics(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         by_setup[str(e.get("setup_tag") or "GENERAL")].append(pnl_f)
         by_habit[str(e.get("habit_tag") or "DISCIPLINED")].append(pnl_f)
-        by_mistake[str(e.get("mistake_tag") or "NONE")].append(pnl_f)
+        m_tag = str(e.get("mistake_tag") or "NONE").upper()
+        by_mistake[m_tag].append(pnl_f)
+        if m_tag not in ("NONE", ""):
+            mistake_freq[m_tag] += 1
+            rule_violation_count += 1
+        if e.get("regime"):
+            by_regime[str(e["regime"]).upper()].append(pnl_f)
+        if e.get("entry_hour_ist") is not None:
+            by_hour[str(e["entry_hour_ist"])].append(pnl_f)
+        if e.get("planned_r") is not None:
+            try:
+                planned_rs.append(float(e["planned_r"]))
+            except (TypeError, ValueError):
+                pass
+        if e.get("realized_r") is not None:
+            try:
+                realized_rs.append(float(e["realized_r"]))
+            except (TypeError, ValueError):
+                pass
 
     def _agg_bucket(bucket: Dict[str, List[float]], key_name: str) -> List[Dict[str, Any]]:
         rows: List[Dict[str, Any]] = []
@@ -285,6 +394,13 @@ def build_journal_analytics(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
         "pnl_by_setup": _agg_bucket(by_setup, "setup_tag"),
         "pnl_by_habit": _agg_bucket(by_habit, "habit_tag"),
         "pnl_by_mistake": _agg_bucket(by_mistake, "mistake_tag"),
+        "pnl_by_regime": _agg_bucket(by_regime, "regime"),
+        "pnl_by_hour_ist": _agg_bucket(by_hour, "hour_ist"),
+        "mistake_frequency": dict(sorted(mistake_freq.items(), key=lambda kv: -kv[1])),
+        "rule_violation_count": rule_violation_count,
+        "rule_violation_rate_pct": round((rule_violation_count / total_trades) * 100.0, 1) if total_trades else 0.0,
+        "avg_planned_r": round(sum(planned_rs) / len(planned_rs), 2) if planned_rs else None,
+        "avg_realized_r": round(sum(realized_rs) / len(realized_rs), 2) if realized_rs else None,
     }
 
 
@@ -317,13 +433,16 @@ def list_journal_entries(
 
 
 def import_closed_paper_trades(closed_trades: List[Dict[str, Any]], *, session_factory=SessionLocal) -> int:
-    """Idempotently import closed PaperTrade records into manual journal."""
+    """Idempotently import closed PaperTrade records using canonical Net P&L parity."""
+    from agents.analytics.performance_calculator import compute_trade_pnl, infer_trade_market
+
     imported = 0
     with session_factory() as db:
         existing_refs = {
             r[0]
             for r in db.query(JournalEntry.external_ref).filter(JournalEntry.external_ref.isnot(None)).all()
         }
+        new_meta: List[tuple[JournalEntry, Dict[str, Any]]] = []
         for t in closed_trades or []:
             tid = str(t.get("id") or t.get("trade_id") or "").strip()
             if not tid:
@@ -331,33 +450,52 @@ def import_closed_paper_trades(closed_trades: List[Dict[str, Any]], *, session_f
             ref = f"paper:{tid}"
             if ref in existing_refs:
                 continue
+            b = compute_trade_pnl(t)
+            if b.classification == "EXCLUDED":
+                continue
             entry_ts = str(t.get("entry_time") or t.get("timestamp") or "")[:10]
             exit_ts = str(t.get("exit_time") or entry_ts)[:10]
             if not entry_ts:
                 entry_ts = datetime.now(timezone.utc).date().isoformat()
             if not exit_ts:
                 exit_ts = entry_ts
-            pnl_raw = t.get("pnl_inr") if t.get("pnl_inr") is not None else t.get("pnl", 0.0)
+            fees_opt = b.fees_inr if b.cost_basis == "NET_MODELED" else None
+            slip_opt = b.other_costs_inr if (b.cost_basis == "NET_MODELED" and b.other_costs_inr > 0) else None
             row = JournalEntry(
                 symbol=str(t.get("symbol") or "").strip().upper().replace(".NS", ""),
                 direction=str(t.get("direction") or "LONG").strip().upper(),
                 quantity=float(t.get("quantity") or 1.0),
                 entry_price=float(t.get("entry_price") or 0.0),
                 exit_price=float(t.get("exit_price") or t.get("entry_price") or 0.0),
-                pnl_inr=round(float(pnl_raw or 0.0), 2),
+                pnl_inr=b.gross_pnl_inr,
+                fees_inr=fees_opt,
+                slippage_inr=slip_opt,
                 entry_date=entry_ts,
                 exit_date=exit_ts if exit_ts >= entry_ts else entry_ts,
-                setup_tag=str(t.get("signal_type") or "PAPER_AUTO").strip().upper()[:64],
+                setup_tag=str(b.strategy or "PAPER_AUTO").strip().upper()[:64],
                 habit_tag="AUTOMATED",
-                notes=str(t.get("exit_reason") or "Imported closed paper trade")[:2000],
+                notes=str(t.get("exit_reason") or t.get("status") or "Imported closed paper trade")[:2000],
                 source="PAPER_IMPORT",
                 external_ref=ref,
             )
             db.add(row)
+            new_meta.append((row, {
+                "trade_id": tid,
+                "signal_id": str(t.get("signal_id") or ""),
+                "market": infer_trade_market(t),
+                "timeframe": str(t.get("timeframe") or ""),
+                "regime": str(t.get("regime") or ""),
+                "edit_history": [],
+            }))
             existing_refs.add(ref)
             imported += 1
         if imported > 0:
             db.commit()
+            store = _load_meta_store()
+            for r, m in new_meta:
+                db.refresh(r)
+                store[str(r.id)] = m
+            _save_meta_store(store)
             _sync_backup_snapshot(db)
     return imported
 

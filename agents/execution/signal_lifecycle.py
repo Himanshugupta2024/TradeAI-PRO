@@ -509,6 +509,20 @@ def evaluate_alert_candle(
             _emit("EXPIRED", float(close), f"{sym} {d} setup expired before entry (paper)")
             st = "EXPIRED"
 
+    if st in ("ACTIVE", "TP1_HIT"):
+        # Track running MAE / MFE in R-units for honest failure-mode diagnosis
+        orig_sl = float(alert.get("original_sl") or cur_sl)
+        risk_u = abs(entry - orig_sl)
+        if risk_u > 0:
+            fav_px = eff_high if d == "LONG" else eff_low
+            adv_px = eff_low if d == "LONG" else eff_high
+            bar_mfe_r = ((fav_px - entry) if d == "LONG" else (entry - fav_px)) / risk_u
+            bar_mae_r = ((adv_px - entry) if d == "LONG" else (entry - adv_px)) / risk_u
+            prev_mfe = alert.get("mfe_r")
+            prev_mae = alert.get("mae_r")
+            alert["mfe_r"] = round(max(float(prev_mfe) if prev_mfe is not None else bar_mfe_r, bar_mfe_r), 3)
+            alert["mae_r"] = round(min(float(prev_mae) if prev_mae is not None else bar_mae_r, bar_mae_r), 3)
+
     if st == "ACTIVE":
         est_liq = float(alert["est_liq_price"]) if alert.get("est_liq_price") not in (None, "", 0, 0.0) else None
         liq_hit = est_liq is not None and ((eff_low <= est_liq) if d == "LONG" else (eff_high >= est_liq))
@@ -1037,6 +1051,38 @@ def fetch_latest_market_bar(
     return None
 
 
+def classify_failure_tag(alert: Dict[str, Any]) -> str:
+    """Deterministic post-trade diagnosis tag using status, MAE/MFE, cost_R, and event risk."""
+    st = str(alert.get("status") or "").upper()
+    entry = float(alert.get("entry") or 0.0)
+    orig_sl = float(alert.get("original_sl") or alert.get("current_sl") or 0.0)
+    risk = abs(entry - orig_sl)
+    be_off = float(alert.get("cost_be_offset") or 0.0)
+    cost_r = (be_off / risk) if (risk > 0 and be_off > 0) else 0.0
+    pts = alert.get("points_booked")
+    r_mult = (float(pts) / risk) if (pts is not None and risk > 0) else 0.0
+    mfe_r = float(alert.get("mfe_r") or 0.0)
+    ev_risk = str(alert.get("event_risk") or "").upper()
+
+    if st in ("TP2_HIT", "TP1_HIT"):
+        return "TP_HIT_CLEAN"
+    if ev_risk == "EVENT_RISK_SKIP":
+        return "EVENT_VOLATILITY_SHOCK"
+    if st in ("SL_HIT", "LIQUIDATED"):
+        if mfe_r >= 1.0:
+            return "SL_STOP_TOO_TIGHT"
+        if cost_r > 0.20:
+            return "EXECUTION_COST_DRAG"
+        return "SL_INVALID_SETUP"
+    if st in ("BE_TRAIL_EXIT", "MANUAL_EXIT") and r_mult <= 0 and cost_r > 0.20:
+        return "EXECUTION_COST_DRAG"
+    if st == "EXPIRED":
+        return "TIMEOUT_NO_FOLLOW"
+    if st == "CANCELLED":
+        return "NO_FILL"
+    return "OK" if r_mult > 0 else "SL_INVALID_SETUP"
+
+
 def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
     """Persist closed paper alert outcome to TradeOutcomeLogger, bucketed by market terminal."""
     if not alert.get("auto_log_feedback", True):
@@ -1085,6 +1131,38 @@ def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
             environment="PAPER_FORWARD",
         )
         alert["feedback_logged_id"] = out_id
+        alert["failure_tag"] = classify_failure_tag(alert)
+        try:
+            from agents.ai_engine.shadow_evaluator import get_shadow_evaluator
+            outcome_label = {
+                "TP2_HIT": "TP2_FIRST", "SL_HIT": "SL_FIRST", "LIQUIDATED": "LIQUIDATED",
+                "BE_TRAIL_EXIT": "TP1_FIRST", "EXPIRED": "TIMEOUT", "CANCELLED": "NO_FILL",
+            }.get(status, status)
+            get_shadow_evaluator().record_candidate_signal({
+                "symbol": sym,
+                "market_bucket": bucket,
+                "dataset_split": "actual_paper",
+                "direction": direction,
+                "decision": direction,
+                "timeframe": alert.get("timeframe"),
+                "strategy": alert.get("strategy_variant"),
+                "regime": regime,
+                "entry_price": entry,
+                "sl_price": float(alert.get("original_sl") or 0.0) or None,
+                "tp1_price": float(alert.get("tp1") or 0.0) or None,
+                "tp2_price": float(alert.get("tp2") or 0.0) or None,
+                "atr": float(alert.get("atr") or 0.0) or None,
+                "quality_score": conf_val,
+                "event_risk": alert.get("event_risk"),
+                "realized_net_r": round(float(pts) / abs(entry - float(alert.get("original_sl") or entry)), 3) if (entry != float(alert.get("original_sl") or entry)) else None,
+                "mae_r": alert.get("mae_r"),
+                "mfe_r": alert.get("mfe_r"),
+                "failure_tag": alert["failure_tag"],
+                "outcome_label": outcome_label,
+                "p_source": "paper_lifecycle_actual",
+            })
+        except Exception:
+            pass
         if out_id is None:
             alert["feedback_status"] = "SKIPPED_OR_DUP"
         elif regime in ("UNKNOWN", "", None) or conf_val <= 0.0:

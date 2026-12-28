@@ -38,6 +38,19 @@ class JournalEntryRequest(BaseModel):
     habit_tag: Optional[str] = "DISCIPLINED"
     mistake_tag: Optional[str] = "NONE"
     notes: Optional[str] = ""
+    signal_id: Optional[str] = None
+    trade_id: Optional[str] = None
+    strategy_version: Optional[str] = None
+    market: Optional[str] = None
+    timeframe: Optional[str] = None
+    regime: Optional[str] = None
+    planned_sl: Optional[float] = None
+    planned_tp1: Optional[float] = None
+    planned_r: Optional[float] = None
+    realized_r: Optional[float] = None
+    entry_hour_ist: Optional[int] = None
+    pre_trade_review: Optional[dict] = None
+    post_trade_review: Optional[dict] = None
 
 
 @router.get("/api/journal")

@@ -46,6 +46,16 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 _WEIGHTS_PATH = Path("config/learned_weights.json")
 _CRYPTO_WEIGHTS_PATH = Path("config/learned_weights_crypto.json")
 CRYPTO_WEIGHTS_STATE_KEY = "learned_weights_crypto:v1"
+MARKET_WEIGHTS_STORES: dict[str, tuple[str, Path]] = {
+    "CRYPTO": (CRYPTO_WEIGHTS_STATE_KEY, _CRYPTO_WEIGHTS_PATH),
+    "FOREX": ("learned_weights_forex:v1", Path("config/learned_weights_forex.json")),
+    "COMMODITY": ("learned_weights_commodity:v1", Path("config/learned_weights_commodity.json")),
+    "FNO": ("learned_weights_fno:v1", Path("config/learned_weights_fno.json")),
+    "INDEX_MOVERS": ("learned_weights_index:v1", Path("config/learned_weights_index.json")),
+    "ORDERBLOCK": ("learned_weights:v1", _WEIGHTS_PATH),
+}
+WEIGHT_HISTORY_STATE_KEY = "learning_weight_history:v1"
+MAX_WEIGHT_HISTORY_ROWS = 50
 INGEST_HEALTH_STATE_KEY = "learning_ingest_health:v1"
 _INSIGHTS_CACHE_LOCK = threading.Lock()
 _INSIGHTS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "data": None}
@@ -655,16 +665,21 @@ class TradeOutcomeLogger:
                         adapter = WeightAdapter()
                         adapter.update_weights(insights)
 
-                    # Also run isolated per-market Crypto analysis so Crypto never mixes with NSE
-                    if asset_class == "CRYPTO":
+                    # Isolated per-market weight adaptation (all 6 canonical buckets; never mix markets)
+                    m_bucket = classify_market_bucket(
+                        asset_class=asset_class,
+                        symbol=symbol,
+                        signal_type=signal_type,
+                    )
+                    if m_bucket != "ORDERBLOCK":
                         try:
-                            c_analyser = FeedbackAnalyser()
-                            c_insights = c_analyser.run(asset_class="CRYPTO")
-                            c_total = int(c_insights.get("overall", {}).get("total_trades", 0) or 0)
-                            if c_total >= ANALYSE_EVERY_N_TRADES and (c_total % ANALYSE_EVERY_N_TRADES == 0):
-                                WeightAdapter().update_market_weights("CRYPTO", c_insights)
-                        except Exception as c_exc:
-                            log.debug("Per-market CRYPTO weight update skipped: %s", c_exc)
+                            m_analyser = FeedbackAnalyser()
+                            m_insights = m_analyser.run(asset_class=m_bucket)
+                            m_total = int(m_insights.get("overall", {}).get("total_trades", 0) or 0)
+                            if m_total >= ANALYSE_EVERY_N_TRADES and (m_total % ANALYSE_EVERY_N_TRADES == 0):
+                                WeightAdapter().update_market_weights(m_bucket, m_insights)
+                        except Exception as m_exc:
+                            log.debug("Per-market %s weight update skipped: %s", m_bucket, m_exc)
                 else:
                     log.info("📝 Logged %s outcome #%d for %s (excluded from active learning)",
                              environment, out_id, symbol)
@@ -1181,9 +1196,152 @@ class WeightAdapter:
 
     def _market_store(self, asset_class: str) -> tuple[str, Path]:
         ac = str(asset_class or "").strip().upper()
-        if ac == "CRYPTO":
-            return CRYPTO_WEIGHTS_STATE_KEY, _CRYPTO_WEIGHTS_PATH
+        if ac in MARKET_WEIGHTS_STORES:
+            return MARKET_WEIGHTS_STORES[ac]
+        if ac in ("FX", "CURRENCY"):
+            return MARKET_WEIGHTS_STORES["FOREX"]
+        if ac in ("MCX", "COMMODITIES", "METAL", "ENERGY"):
+            return MARKET_WEIGHTS_STORES["COMMODITY"]
+        if ac in ("FUTURES", "OPTIONS", "F&O", "NSE_FUTURES", "INDEX_FUTURES"):
+            return MARKET_WEIGHTS_STORES["FNO"]
+        if ac in ("INDEX", "INDICES", "NSE_INDEX"):
+            return MARKET_WEIGHTS_STORES["INDEX_MOVERS"]
         return "learned_weights:v1", _WEIGHTS_PATH
+
+    def _record_weight_audit(self, entries: list[dict[str, Any]]) -> None:
+        if not entries:
+            return
+        try:
+            from db.runtime_state import get_runtime_state, set_runtime_state
+            cur = get_runtime_state(WEIGHT_HISTORY_STATE_KEY)
+            rows = list(cur.get("entries") or []) if isinstance(cur, dict) else []
+            merged = (entries + rows)[:MAX_WEIGHT_HISTORY_ROWS]
+            set_runtime_state(WEIGHT_HISTORY_STATE_KEY, {"entries": merged, "updated_at": datetime.now(tz=_IST).isoformat()})
+        except Exception as exc:
+            log.debug("Weight audit history persist skipped: %s", exc)
+
+    def _adapt_weights_and_2d(
+        self,
+        *,
+        asset_class: str,
+        existing: dict[str, Any],
+        parent_prior: dict[str, Any],
+        insights: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, dict[str, float]], list[dict[str, Any]]]:
+        """Hierarchical Bayesian shrinkage adapter for BOTH flat & 2D regime weights."""
+        stats = insights.get("signal_type_stats", {}) or {}
+        regime_matrix_stats = insights.get("regime_matrix_stats", {}) or {}
+        total_sample = int(insights.get("overall", {}).get("total_trades", 0) or 0)
+        parent_2d = parent_prior.get("regime_weights") or parent_prior.get("weights_2d") or DEFAULT_REGIME_WEIGHTS_2D
+        now_iso = datetime.now(tz=_IST).isoformat()
+        audit_rows: list[dict[str, Any]] = []
+
+        new_weights: dict[str, Any] = {
+            k: float(existing.get(k, parent_prior.get(k, v)))
+            for k, v in DEFAULT_WEIGHTS.items()
+        }
+
+        if total_sample < PAPER_TRADING_UNLOCK_MIN_TRADES:
+            new_2d = {
+                r: {k: round(float((parent_2d.get(r) or {}).get(k, d.get(k, 1.0))), 3) for k in DEFAULT_WEIGHTS}
+                for r, d in DEFAULT_REGIME_WEIGHTS_2D.items()
+            }
+            new_weights.update({
+                "regime_weights": new_2d,
+                "weights_2d": new_2d,
+                "_asset_class": asset_class,
+                "_parent_source": "GLOBAL_PRIOR" if asset_class != "ORDERBLOCK" else "DEFAULT_PRIOR",
+                "_updated_at": now_iso,
+                "_total_trades": total_sample,
+                "_learning_state": "COLD_START",
+                "_bounds": [1.0, 1.0],
+            })
+            return new_weights, new_2d, audit_rows
+
+        bound_lo, bound_hi = (
+            (0.75, 1.25) if total_sample < 100
+            else ((0.50, 1.75) if total_sample < 250 else (0.30, 2.50))
+        )
+
+        # Flat weights shrink toward parent prior (not naive 1.0 if parent has validated signal)
+        for sig_type, data in stats.items():
+            if sig_type not in new_weights:
+                continue
+            nt = int(data.get("trades", 0) or 0)
+            if nt < WEIGHT_MIN_SAMPLE_TRADES:
+                continue
+            wr = float(data.get("win_rate", 50.0))
+            ev = float(data.get("expectancy", 0.0) or 0.0)
+            weighted_nt = float(data.get("weighted_trades", nt))
+            sample_str = max(0.0, min(250.0, weighted_nt))
+            parent_w = float(parent_prior.get(sig_type, 1.0) or 1.0)
+            # Shrunk target blends empirical win-rate/EV sigmoid with hierarchical parent weight
+            shrunk_wr = _safe_div((wr * sample_str) + (50.0 * WEIGHT_PRIOR_STRENGTH), sample_str + WEIGHT_PRIOR_STRENGTH)
+            ev_boost = min(1.5, max(-1.5, ev)) * 0.20
+            x = (shrunk_wr - 50.0) / 18.0 + ev_boost
+            raw_target = bound_lo + (1.0 / (1.0 + math.exp(-x))) * (bound_hi - bound_lo)
+            shrink_frac = WEIGHT_PRIOR_STRENGTH / (sample_str + WEIGHT_PRIOR_STRENGTH)
+            target = (1.0 - shrink_frac) * raw_target + shrink_frac * min(bound_hi, max(bound_lo, parent_w))
+            old = float(new_weights[sig_type])
+            alpha = min(0.25, 0.08 + min(1.0, sample_str / 180.0) * 0.17)
+            proposed = min(old + WEIGHT_MAX_STEP_PER_UPDATE, max(old - WEIGHT_MAX_STEP_PER_UPDATE, old * (1.0 - alpha) + target * alpha))
+            nxt = round(min(bound_hi, max(bound_lo, proposed)), 3)
+            new_weights[sig_type] = nxt
+            if abs(nxt - old) >= 0.005:
+                audit_rows.append({
+                    "ts": now_iso, "market": asset_class, "regime": "ALL",
+                    "signal_type": sig_type, "old_w": round(old, 3), "new_w": nxt,
+                    "sample_n": nt, "win_rate": round(wr, 1), "expectancy": round(ev, 3),
+                    "reason": "HIERARCHICAL_BAYESIAN_UPDATE",
+                })
+
+        # Full 2D Regime × Signal adaptation (fixes frozen Crypto 2D matrix bug!)
+        existing_2d = existing.get("regime_weights") or existing.get("weights_2d") or {}
+        new_2d = {}
+        for regime_name, default_sub in DEFAULT_REGIME_WEIGHTS_2D.items():
+            new_2d[regime_name] = {}
+            existing_sub = existing_2d.get(regime_name) or {}
+            parent_sub = parent_2d.get(regime_name) or default_sub
+            for sig_type in DEFAULT_WEIGHTS:
+                base_prior = float(parent_sub.get(sig_type, default_sub.get(sig_type, 1.0)))
+                old_val = float(existing_sub.get(sig_type, base_prior))
+                cell_stat = (regime_matrix_stats.get(regime_name) or {}).get(sig_type) or {}
+                nt = int(cell_stat.get("trades", 0) or 0)
+                if nt < WEIGHT_MIN_SAMPLE_TRADES:
+                    new_2d[regime_name][sig_type] = round(old_val, 3)
+                    continue
+                wr = float(cell_stat.get("win_rate", 50.0))
+                ev = float(cell_stat.get("expectancy", 0.0) or 0.0)
+                sample_str = max(0.0, min(250.0, float(cell_stat.get("weighted_trades", nt))))
+                shrunk_wr = _safe_div((wr * sample_str) + (50.0 * WEIGHT_PRIOR_STRENGTH), sample_str + WEIGHT_PRIOR_STRENGTH)
+                ev_boost = min(1.5, max(-1.5, ev)) * 0.20
+                raw_target = bound_lo + (1.0 / (1.0 + math.exp(-((shrunk_wr - 50.0) / 18.0 + ev_boost)))) * (bound_hi - bound_lo)
+                shrink_frac = WEIGHT_PRIOR_STRENGTH / (sample_str + WEIGHT_PRIOR_STRENGTH)
+                target = (1.0 - shrink_frac) * raw_target + shrink_frac * min(bound_hi, max(bound_lo, base_prior))
+                alpha = min(0.25, 0.08 + min(1.0, sample_str / 180.0) * 0.17)
+                proposed = min(old_val + WEIGHT_MAX_STEP_PER_UPDATE, max(old_val - WEIGHT_MAX_STEP_PER_UPDATE, old_val * (1.0 - alpha) + target * alpha))
+                nxt = round(min(bound_hi, max(bound_lo, proposed)), 3)
+                new_2d[regime_name][sig_type] = nxt
+                if abs(nxt - old_val) >= 0.005:
+                    audit_rows.append({
+                        "ts": now_iso, "market": asset_class, "regime": regime_name,
+                        "signal_type": sig_type, "old_w": round(old_val, 3), "new_w": nxt,
+                        "sample_n": nt, "win_rate": round(wr, 1), "expectancy": round(ev, 3),
+                        "reason": "REGIME_2D_UPDATE",
+                    })
+
+        new_weights.update({
+            "regime_weights": new_2d,
+            "weights_2d": new_2d,
+            "_asset_class": asset_class,
+            "_parent_source": "GLOBAL_WEIGHTS" if asset_class != "ORDERBLOCK" else "DEFAULT_PRIOR",
+            "_updated_at": now_iso,
+            "_total_trades": total_sample,
+            "_learning_state": _learning_state_label(total_sample),
+            "_bounds": [bound_lo, bound_hi],
+            "_learning_version": 3,
+        })
+        return new_weights, new_2d, audit_rows
 
     def load_market_weights(self, asset_class: str) -> dict:
         state_key, path = self._market_store(asset_class)
@@ -1206,71 +1364,64 @@ class WeightAdapter:
             "regime_weights": dict(DEFAULT_REGIME_WEIGHTS_2D),
             "weights_2d": dict(DEFAULT_REGIME_WEIGHTS_2D),
             "_asset_class": str(asset_class or "").upper(),
+            "_parent_source": "GLOBAL_PRIOR",
             "_learning_state": "COLD_START",
             "_total_trades": 0,
             "_bounds": [1.0, 1.0],
             "_updated_at": None,
         }
 
+    def get_market_regime_weights(self, asset_class: str, regime: str = "UNKNOWN") -> dict[str, float]:
+        """Resolve effective weights with hierarchical fallback: market 2D -> market flat/global 2D -> priors."""
+        regime_key = str(regime or "UNKNOWN").upper().strip()
+        m_data = self.load_market_weights(asset_class)
+        m_state = str(m_data.get("_learning_state") or "COLD_START")
+        m_2d = m_data.get("regime_weights") or m_data.get("weights_2d")
+        if m_state != "COLD_START" and isinstance(m_2d, dict) and isinstance(m_2d.get(regime_key), dict):
+            return {k: float(m_2d[regime_key].get(k, m_data.get(k, 1.0))) for k in DEFAULT_WEIGHTS}
+        if m_state != "COLD_START":
+            base_r = dict(DEFAULT_REGIME_WEIGHTS_2D.get(regime_key, DEFAULT_WEIGHTS))
+            return {k: round(float(base_r.get(k, 1.0)) * 0.5 + float(m_data.get(k, 1.0)) * 0.5, 3) for k in DEFAULT_WEIGHTS}
+        # During COLD_START return neutral 1.0 flat priors so predictions stay reproducible until 30 trades
+        return {k: 1.0 for k in DEFAULT_WEIGHTS}
+
     def get_market_snapshot(self, asset_class: str) -> dict[str, Any]:
-        w = self.load_market_weights(asset_class)
+        ac = str(asset_class or "").upper()
+        state_key, _ = self._market_store(ac)
+        w = self.load_market_weights(ac)
         return {
-            "asset_class": str(asset_class or "").upper(),
+            "asset_class": ac,
+            "store_key": state_key,
             "learning_state": w.get("_learning_state", "COLD_START"),
+            "parent_source": w.get("_parent_source", "DEFAULT_PRIOR"),
             "total_trades": int(w.get("_total_trades", 0) or 0),
             "updated_at": w.get("_updated_at"),
             "bounds": w.get("_bounds", [1.0, 1.0]),
         }
 
     def update_market_weights(self, asset_class: str, insights: dict) -> dict:
-        """Isolated per-market weight adaptation (e.g. CRYPTO never mixes with NSE)."""
+        """Isolated per-market hierarchical flat + 2D regime adaptation."""
         ac = str(asset_class or "").strip().upper()
         state_key, path = self._market_store(ac)
         if state_key == "learned_weights:v1":
             return self.update_weights(insights)
 
-        stats = insights.get("signal_type_stats", {})
-        total_sample = int(insights.get("overall", {}).get("total_trades", 0) or 0)
         existing = self.load_market_weights(ac)
-        new_weights: dict[str, Any] = {k: float(existing.get(k, v)) for k, v in DEFAULT_WEIGHTS.items()}
-
-        if total_sample < PAPER_TRADING_UNLOCK_MIN_TRADES:
-            new_weights["regime_weights"] = dict(DEFAULT_REGIME_WEIGHTS_2D)
-            new_weights["weights_2d"] = dict(DEFAULT_REGIME_WEIGHTS_2D)
-            new_weights["_asset_class"] = ac
-            new_weights["_updated_at"] = datetime.now(tz=_IST).isoformat()
-            new_weights["_total_trades"] = total_sample
-            new_weights["_learning_state"] = "COLD_START"
-            new_weights["_bounds"] = [1.0, 1.0]
-        else:
-            bound_lo, bound_hi = (0.75, 1.25) if total_sample < 100 else ((0.50, 1.75) if total_sample < 250 else (0.30, 2.50))
-            for sig_type, data in stats.items():
-                if sig_type not in new_weights:
-                    continue
-                nt = int(data.get("trades", 0) or 0)
-                if nt < WEIGHT_MIN_SAMPLE_TRADES:
-                    continue
-                wr = float(data.get("win_rate", 50.0))
-                sample_str = max(0.0, min(250.0, float(data.get("weighted_trades", nt))))
-                shrunk_wr = _safe_div((wr * sample_str) + (50.0 * WEIGHT_PRIOR_STRENGTH), sample_str + WEIGHT_PRIOR_STRENGTH)
-                target = bound_lo + (1.0 / (1.0 + math.exp(-((shrunk_wr - 50.0) / 18.0)))) * (bound_hi - bound_lo)
-                old = float(new_weights[sig_type])
-                alpha = min(0.25, 0.08 + min(1.0, sample_str / 180.0) * 0.17)
-                proposed = min(old + WEIGHT_MAX_STEP_PER_UPDATE, max(old - WEIGHT_MAX_STEP_PER_UPDATE, old * (1.0 - alpha) + target * alpha))
-                new_weights[sig_type] = round(min(bound_hi, max(bound_lo, proposed)), 3)
-            new_weights["regime_weights"] = existing.get("regime_weights") or dict(DEFAULT_REGIME_WEIGHTS_2D)
-            new_weights["weights_2d"] = new_weights["regime_weights"]
-            new_weights["_asset_class"] = ac
-            new_weights["_updated_at"] = datetime.now(tz=_IST).isoformat()
-            new_weights["_total_trades"] = total_sample
-            new_weights["_learning_state"] = _learning_state_label(total_sample)
-            new_weights["_bounds"] = [bound_lo, bound_hi]
+        global_prior = self._load()
+        new_weights, _, audit_rows = self._adapt_weights_and_2d(
+            asset_class=ac,
+            existing=existing,
+            parent_prior=global_prior,
+            insights=insights,
+        )
 
         try:
             from db.runtime_state import set_runtime_state
             set_runtime_state(state_key, new_weights)
         except Exception as exc:
             log.debug("WeightAdapter %s DB persist failed: %s", ac, exc)
+
+        self._record_weight_audit(audit_rows[:12])
 
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
@@ -2339,6 +2490,7 @@ def get_multi_market_learning_status() -> dict[str, Any]:
         total_pf += n
         wins = sum(1 for p in pnls if p > 0)
         b_gate = crypto_ml_gate if b == "CRYPTO" else ml_gate
+        b_snap = WeightAdapter().get_market_snapshot(b)
         markets.append({
             "bucket": b,
             "label": MARKET_BUCKET_LABELS[b],
@@ -2354,7 +2506,62 @@ def get_multi_market_learning_status() -> dict[str, Any]:
             "bar_feed": feed_map[b],
             "ml_gate_approved": bool(b_gate.get("approved")),
             "ml_gate_badge": str(b_gate.get("badge") or "ML Gated"),
+            "store_key": b_snap.get("store_key"),
+            "weights_updated_at": b_snap.get("updated_at"),
+            "weights_bounds": b_snap.get("bounds"),
         })
+
+    # Attach optional weight history, drift report, champion-challenger & experience store summary
+    weight_history: list[dict[str, Any]] = []
+    try:
+        from db.runtime_state import get_runtime_state
+        wh = get_runtime_state(WEIGHT_HISTORY_STATE_KEY)
+        if isinstance(wh, dict) and isinstance(wh.get("entries"), list):
+            weight_history = list(wh["entries"])[:12]
+    except Exception:
+        weight_history = []
+
+    drift_report: dict[str, Any] = {"status": "INSUFFICIENT_DATA", "action": "INSUFFICIENT_DATA", "markets": {}}
+    try:
+        from agents.analytics.drift_monitor import build_drift_report
+        drift_report = build_drift_report("ALL")
+    except Exception as exc:
+        drift_report = {"status": "UNAVAILABLE", "error": str(exc), "markets": {}}
+
+    cc_status: dict[str, Any] = {}
+    try:
+        from agents.ai_engine.champion_challenger import all_model_ledgers_status
+        cc_status = all_model_ledgers_status()
+    except Exception as exc:
+        cc_status = {"error": str(exc)}
+
+    exp_summary: dict[str, Any] = {"available": False, "actual_paper": 0, "shadow_replay": 0, "failure_tags": {}}
+    try:
+        from agents.ai_engine.shadow_evaluator import get_shadow_evaluator
+        exp_summary = get_shadow_evaluator().get_experience_summary()
+    except Exception:
+        pass
+
+    model_diagnostics: dict[str, Any] = {}
+    for label, meta_p in (("nse", Path("models/model_meta.json")), ("crypto", Path("crypto_models/model_meta.json"))):
+        try:
+            if meta_p.exists():
+                md = json.loads(meta_p.read_text(encoding="utf-8"))
+                model_diagnostics[label] = {
+                    "brier_score": md.get("brier_score"),
+                    "brier_skill_score": md.get("brier_skill_score"),
+                    "log_loss": md.get("log_loss"),
+                    "ece": md.get("expected_calibration_error"),
+                    "oos_samples": md.get("oos_sample_count"),
+                    "oos_accuracy": md.get("oos_accuracy"),
+                    "oos_base_rate": md.get("oos_base_rate"),
+                    "meta_degenerate": bool(md.get("meta_degenerate")),
+                    "calibrator_degenerate": bool(md.get("calibrator_degenerate")),
+                    "trained_at": md.get("trained_at"),
+                    "reliability_bins": md.get("reliability_bins") or [],
+                }
+        except Exception:
+            pass
 
     return {
         "status": "ok" if db_error is None else "degraded",
@@ -2371,6 +2578,11 @@ def get_multi_market_learning_status() -> dict[str, Any]:
         "crypto_weights_snapshot": crypto_weights_snapshot,
         "ml_gate": ml_gate,
         "crypto_ml_gate": crypto_ml_gate,
+        "model_diagnostics": model_diagnostics,
+        "drift_report": drift_report,
+        "champion_challenger": cc_status,
+        "experience_store": exp_summary,
+        "weight_history": weight_history,
         "markets": markets,
         "updated_at": datetime.now(tz=_IST).isoformat(),
     }

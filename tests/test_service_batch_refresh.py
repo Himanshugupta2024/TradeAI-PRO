@@ -57,6 +57,7 @@ async def test_service_batch_refresh_uses_router_data():
          patch("api.service._htf_daily_cache", {"ts": 0.0, "dfs": {}}), \
          patch("api.service._daily_data_cache", {"SEED": df_1d}), \
          patch("api.service._swing_cache", {"setups": [{"symbol": "SEED"}]}), \
+         patch("agents.execution.market_control.is_market_enabled", return_value=True), \
          patch("agents.execution.market_control.is_crypto_forex_enabled", return_value=False), \
          patch("api.service._refresh_crypto_futures_context", new_callable=AsyncMock), \
          patch("api.service._build_swing_symbol_universe", return_value=[]), \

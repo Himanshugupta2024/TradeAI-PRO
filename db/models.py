@@ -718,4 +718,86 @@ class JournalEntry(Base):
         )
 
 
+# ── Backtest Lab V2 Run History & Trade Logs (Additive, Paper-Only) ──────────
+class BacktestRun(Base):
+    """Persists complete reproducible backtest metadata, config, and metrics."""
+    __tablename__ = "backtest_runs"
+
+    run_id = Column(String(64), primary_key=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    account_id = Column(String(64), nullable=False, default="default", index=True)
+    run_kind = Column(String(20), nullable=False, default="SINGLE")  # SINGLE | PORTFOLIO
+    market = Column(String(32), nullable=False, index=True)
+    exchange = Column(String(32), nullable=False, default="")
+    symbol = Column(String(120), nullable=False, index=True)
+    requested_tf = Column(String(16), nullable=False, default="1h")
+    effective_tf = Column(String(16), nullable=True)
+    date_start = Column(String(40), nullable=True)
+    date_end = Column(String(40), nullable=True)
+    bars_loaded = Column(Integer, nullable=False, default=0)
+    source = Column(String(64), nullable=False, default="UNKNOWN")
+    data_hash = Column(String(64), nullable=True, index=True)
+    dq_score = Column(Float, nullable=True)
+    dq_tag = Column(String(32), nullable=True)
+    exec_scenario = Column(String(24), nullable=False, default="BASE")
+    cost_model_json = Column(Text, nullable=True)
+    params_json = Column(Text, nullable=True)
+    params_hash = Column(String(32), nullable=True, index=True)
+    code_sha = Column(String(40), nullable=True)
+    strategy_version = Column(String(40), nullable=False, default="bt_v2")
+    model_version = Column(String(40), nullable=False, default="rule_only")
+    n_trials = Column(Integer, nullable=False, default=1)
+    trial_source = Column(String(40), nullable=False, default="RUN_VARIANTS")
+    status = Column(String(32), nullable=False, default="OK")
+    rejection_reason = Column(Text, nullable=True)
+    metrics_json = Column(Text, nullable=True)
+    splits_json = Column(Text, nullable=True)
+    variants_json = Column(Text, nullable=True)
+    trade_count = Column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        Index("idx_bt_runs_mkt_sym_created", "market", "symbol", "created_at"),
+    )
+
+
+class BacktestTrade(Base):
+    """Persists individual simulated trade rows for reproducible Backtest Lab runs."""
+    __tablename__ = "backtest_trades"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String(64), ForeignKey("backtest_runs.run_id", ondelete="CASCADE"), nullable=False, index=True)
+    variant = Column(String(48), nullable=False, index=True)
+    symbol = Column(String(40), nullable=False)
+    market = Column(String(32), nullable=False, default="")
+    direction = Column(String(12), nullable=False)
+    regime = Column(String(32), nullable=True)
+    split_bucket = Column(String(12), nullable=False, default="FULL")  # IS | VAL | OOS | FULL
+    decision_ts = Column(String(40), nullable=True)
+    entry_ts = Column(String(40), nullable=True)
+    exit_ts = Column(String(40), nullable=True)
+    planned_entry = Column(Float, nullable=True)
+    entry_fill = Column(Float, nullable=True)
+    exit_fill = Column(Float, nullable=True)
+    sl = Column(Float, nullable=True)
+    tp1 = Column(Float, nullable=True)
+    tp2 = Column(Float, nullable=True)
+    qty = Column(Float, nullable=True)
+    fees_bps = Column(Float, nullable=True)
+    spread_slip_bps = Column(Float, nullable=True)
+    funding_cost = Column(Float, nullable=True)
+    gross_r = Column(Float, nullable=True)
+    cost_r = Column(Float, nullable=True)
+    net_r = Column(Float, nullable=True)
+    net_pnl_inr = Column(Float, nullable=True)
+    mae_r = Column(Float, nullable=True)
+    mfe_r = Column(Float, nullable=True)
+    hold_bars = Column(Integer, nullable=True)
+    exit_reason = Column(String(40), nullable=True)
+    fill_status = Column(String(32), nullable=True)
+
+    __table_args__ = (
+        Index("idx_bt_trades_run_var", "run_id", "variant"),
+    )
+
+
 

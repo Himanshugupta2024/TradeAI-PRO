@@ -7,13 +7,24 @@ conservative same-bar stop/target arbitration, transaction cost modeling (slippa
 brokerage, STT/taxes), and sample-size statistical qualification.
 """
 
+import math
+import statistics
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
 import numpy as np
 import pandas as pd
-from dataclasses import dataclass, field
-from typing import Optional
 
 from config import settings
-from agents.backtester.costs import CostModel, FlatCostModel, get_profile
+from agents.backtester.costs import CostModel, FlatCostModel, build_cost_model_for_market, get_profile
+from agents.backtester.execution_simulator import (
+    compute_funding_cost_r,
+    resolve_execution_scenario,
+    simulate_order_fill,
+)
+from agents.backtester.validation_stats import compute_deflated_sharpe, sample_skew_kurt
+from agents.execution.contract_specs import resolve_contract_spec
 
 
 @dataclass
@@ -34,6 +45,21 @@ class TradeResult:
     net_pnl_inr: float = 0.0
     shares: int = 1
     exit_reason: str = "END_OF_DATA"  # "TARGET", "STOP_LOSS", "END_OF_DATA"
+    # Unified V2 execution-aware accounting fields (backward-compatible defaults)
+    planned_entry: float = 0.0
+    fees_inr: float = 0.0
+    spread_slip_inr: float = 0.0
+    funding_inr: float = 0.0
+    gross_r: float = 0.0
+    fee_r: float = 0.0
+    spread_slip_r: float = 0.0
+    funding_r: float = 0.0
+    cost_r: float = 0.0
+    net_r: float = 0.0
+    mae_r: float = 0.0
+    mfe_r: float = 0.0
+    bars_held: int = 1
+    fill_status: str = "FILLED"
 
 
 @dataclass
@@ -58,13 +84,25 @@ class BacktestResult:
     max_drawdown: float = 0.0
     max_drawdown_pct: float = 0.0
     profit_factor: float = 0.0
+    profit_factor_exact: Optional[float] = None
+    pf_note: str = ""
     sharpe_ratio: float = 0.0
+    dsr: Optional[float] = None
+    overfit_risk: str = "UNKNOWN"
+    n_trials: int = 1
+    skewness: float = 0.0
+    kurtosis: float = 3.0
+    moments_basis: str = "GAUSSIAN_FALLBACK"
     avg_win: float = 0.0
     avg_loss: float = 0.0
     max_consecutive_losses: int = 0
     sample_status: str = "INSUFFICIENT_SAMPLE"  # "INSUFFICIENT_SAMPLE" (<30) or "VALID"
     sample_badge: str = "0 trades • Insufficient sample"
+    execution_scenario: str = "LEGACY"
     cost_assumptions: dict = field(default_factory=dict)
+    monthly_returns: dict = field(default_factory=dict)
+    equity_curve: list = field(default_factory=list)
+    dd_curve: list = field(default_factory=list)
     trades: list[TradeResult] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -90,14 +128,193 @@ class BacktestResult:
         )
 
 
+def compute_trade_metrics(
+    trades: list[dict[str, Any]],
+    *,
+    n_trials: int = 1,
+    bucket_fn=None,
+) -> dict[str, Any]:
+    """
+    Single authoritative R-multiple performance metric calculator shared by
+    Backtest Lab (`evaluate_signal_edge.py`) and Symbol Modal (`Backtester`).
+    Never fabricates `inf` or caps Profit Factor arbitrarily.
+    """
+    n = len(trades)
+    if n == 0:
+        return {
+            "trades": 0, "status": "INSUFFICIENT_SAMPLE", "win_rate_pct": 0.0, "expectancy_r": 0.0,
+            "gross_total_r": 0.0, "total_cost_r": 0.0, "total_r": 0.0,
+            "avg_cost_r": 0.0, "avg_fee_r": 0.0, "avg_spread_slip_r": 0.0, "avg_funding_r": 0.0,
+            "profit_factor": None, "pf_note": "NO_TRADES", "max_dd_r": 0.0, "avg_dd_r": 0.0,
+            "sharpe": None, "sortino": None, "calmar": None, "dsr": None, "overfit_risk": "UNKNOWN",
+            "n_trials": max(1, int(n_trials)), "skewness": 0.0, "kurtosis": 3.0, "moments_basis": "GAUSSIAN_FALLBACK",
+            "avg_hold_bars": 0.0, "max_consec_wins": 0, "max_consec_losses": 0, "exit_dist": {},
+            "sl_hit_pct": 0.0, "tp1_hit_pct": 0.0, "tp2_hit_pct": 0.0,
+            "avg_time_to_sl": None, "avg_time_to_tp": None, "avg_time_to_tp2": None,
+            "avg_mae_r": 0.0, "avg_mfe_r": 0.0,
+            "stopped_then_tp_count": 0, "stopped_invalidated_count": 0, "stopped_then_tp_rate_pct": None,
+            "by_symbol": {}, "by_regime": {}, "by_timeframe": {},
+            "monthly_returns": {}, "equity_curve": [], "dd_curve": [],
+        }
+
+    rs = [float(t["net_r"]) for t in trades]
+    gross_rs = [float(t.get("gross_r", t["net_r"])) for t in trades]
+    cost_rs = [float(t.get("cost_r", gross_rs[i] - rs[i])) for i, t in enumerate(trades)]
+    fee_rs = [float(t.get("fee_r", 0.0)) for t in trades]
+    ss_rs = [float(t.get("spread_slip_r", 0.0)) for t in trades]
+    fund_rs = [float(t.get("funding_r", 0.0)) for t in trades]
+
+    wins = [r for r in rs if r > 0]
+    losses = [abs(r) for r in rs if r < 0]
+    if losses:
+        pf: Optional[float] = round(sum(wins) / sum(losses), 2)
+        pf_note = "COMPUTED"
+    else:
+        pf = None
+        pf_note = "NO_LOSSES" if wins else "NO_PNL"
+
+    eq = peak = max_dd = 0.0
+    dds: list[float] = []
+    cw = cl = mcw = mcl = 0
+    exit_dist: dict[str, int] = defaultdict(int)
+    sym_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    reg_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    tf_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    monthly: dict[str, float] = defaultdict(float)
+
+    sl_times: list[int] = []
+    tp1_times: list[int] = []
+    tp2_times: list[int] = []
+    stopped_then_tp = 0
+    stopped_inv = 0
+
+    for t in trades:
+        r = float(t["net_r"])
+        eq += r
+        peak = max(peak, eq)
+        dd = peak - eq
+        max_dd = max(max_dd, dd)
+        dds.append(dd)
+        if r > 0:
+            cw += 1; cl = 0; mcw = max(mcw, cw)
+        else:
+            cl += 1; cw = 0; mcl = max(mcl, cl)
+        exit_dist[str(t.get("exit_reason", "OTHER"))] += 1
+        sym_buckets[str(t.get("symbol", "UNKNOWN"))].append(t)
+        reg_buckets[str(t.get("regime", "UNKNOWN"))].append(t)
+        tf_buckets[str(t.get("timeframe", "UNKNOWN"))].append(t)
+        ts_key = str(t.get("decision_ts") or t.get("entry_time") or "")[:7]
+        if len(ts_key) == 7 and ts_key[4] == "-":
+            monthly[ts_key] += r
+        if t.get("bars_to_sl") is not None:
+            sl_times.append(int(t["bars_to_sl"]))
+        if t.get("bars_to_tp1") is not None:
+            tp1_times.append(int(t["bars_to_tp1"]))
+        if t.get("bars_to_tp2") is not None:
+            tp2_times.append(int(t["bars_to_tp2"]))
+        if t.get("post_sl_outcome") == "STOPPED_OUT_THEN_TARGET_REACHED":
+            stopped_then_tp += 1
+        elif t.get("post_sl_outcome") == "STOPPED_OUT_AND_TRADE_INVALIDATED":
+            stopped_inv += 1
+
+    sl_hits = len(sl_times)
+    tp1_hits = len(tp1_times)
+    tp2_hits = exit_dist.get("TP2_HIT", 0)
+    mean_r = sum(rs) / n
+    sd_r = statistics.stdev(rs) if n >= 2 else 0.0
+    down_vals = [r for r in rs if r < 0]
+    down_sd = math.sqrt(sum(r * r for r in down_vals) / max(1, len(down_vals))) if down_vals else 0.0
+    sharpe = (mean_r / sd_r) if sd_r > 0 else 0.0
+    sortino = (mean_r / down_sd) if down_sd > 0 else None
+    calmar = (eq / max_dd) if max_dd > 0 else None
+
+    moments = sample_skew_kurt(rs)
+    dsr_info = compute_deflated_sharpe(
+        sharpe,
+        n_obs=n,
+        n_trials=max(1, int(n_trials)),
+        skewness=moments["skewness"],
+        kurtosis=moments["kurtosis"],
+    )
+
+    eq_pts: list[float] = []
+    dd_pts: list[float] = []
+    run_eq = run_peak = 0.0
+    for r in rs:
+        run_eq += r
+        run_peak = max(run_peak, run_eq)
+        eq_pts.append(round(run_eq, 3))
+        dd_pts.append(round(run_peak - run_eq, 3))
+    if len(eq_pts) > 120:
+        step = len(eq_pts) / 120.0
+        idxs = sorted({min(len(eq_pts) - 1, int(i * step)) for i in range(120)} | {len(eq_pts) - 1})
+        eq_pts = [eq_pts[i] for i in idxs]
+        dd_pts = [dd_pts[i] for i in idxs]
+
+    def _default_bucket(items: list[dict[str, Any]]) -> dict[str, Any]:
+        bn = len(items)
+        brs = [float(x["net_r"]) for x in items]
+        return {
+            "trades": bn,
+            "win_rate_pct": round(sum(1 for r in brs if r > 0) / bn * 100.0, 1) if bn else 0.0,
+            "expectancy_r": round(sum(brs) / bn, 3) if bn else 0.0,
+        }
+
+    bfn = bucket_fn or _default_bucket
+    return {
+        "trades": n,
+        "status": "OK" if n >= 30 else "INSUFFICIENT_SAMPLE",
+        "win_rate_pct": round(len(wins) / n * 100.0, 1),
+        "expectancy_r": round(mean_r, 3),
+        "gross_total_r": round(sum(gross_rs), 2),
+        "total_cost_r": round(sum(cost_rs), 2),
+        "total_r": round(eq, 2),
+        "avg_cost_r": round(sum(cost_rs) / n, 4),
+        "avg_fee_r": round(sum(fee_rs) / n, 4),
+        "avg_spread_slip_r": round(sum(ss_rs) / n, 4),
+        "avg_funding_r": round(sum(fund_rs) / n, 4),
+        "profit_factor": pf,
+        "pf_note": pf_note,
+        "max_dd_r": round(max_dd, 2),
+        "avg_dd_r": round(sum(dds) / len(dds), 2),
+        "sharpe": round(sharpe, 3),
+        "sortino": round(sortino, 3) if sortino is not None else None,
+        "calmar": round(calmar, 3) if calmar is not None else None,
+        "dsr": dsr_info.get("dsr"),
+        "overfit_risk": dsr_info.get("overfit_risk"),
+        "n_trials": max(1, int(n_trials)),
+        "skewness": moments["skewness"],
+        "kurtosis": moments["kurtosis"],
+        "moments_basis": moments["moments_basis"],
+        "avg_hold_bars": round(sum(int(t.get("hold_bars", 1)) for t in trades) / n, 1),
+        "max_consec_wins": mcw,
+        "max_consec_losses": mcl,
+        "exit_dist": dict(exit_dist),
+        "sl_hit_pct": round(sl_hits / n * 100.0, 1),
+        "tp1_hit_pct": round(tp1_hits / n * 100.0, 1),
+        "tp2_hit_pct": round(tp2_hits / n * 100.0, 1),
+        "avg_time_to_sl": round(sum(sl_times) / sl_hits, 2) if sl_hits else None,
+        "avg_time_to_tp": round(sum(tp1_times) / tp1_hits, 2) if tp1_hits else None,
+        "avg_time_to_tp2": round(sum(tp2_times) / len(tp2_times), 2) if tp2_times else None,
+        "avg_mae_r": round(sum(float(t.get("mae_r") or 0.0) for t in trades) / n, 3),
+        "avg_mfe_r": round(sum(float(t.get("mfe_r") or 0.0) for t in trades) / n, 3),
+        "stopped_then_tp_count": stopped_then_tp,
+        "stopped_invalidated_count": stopped_inv,
+        "stopped_then_tp_rate_pct": round(stopped_then_tp / sl_hits * 100.0, 1) if sl_hits else None,
+        "by_symbol": {k: bfn(v) for k, v in sorted(sym_buckets.items())},
+        "by_regime": {k: bfn(v) for k, v in sorted(reg_buckets.items())},
+        "by_timeframe": {k: bfn(v) for k, v in sorted(tf_buckets.items())},
+        "monthly_returns": {k: round(v, 3) for k, v in sorted(monthly.items())},
+        "equity_curve": eq_pts,
+        "dd_curve": dd_pts,
+    }
+
+
 class Backtester:
     """
-    Vectorized backtester with conservative execution, realistic transaction costs,
+    Unified backtester with conservative execution, realistic transaction costs,
+    optional ContractSpec scenario fills (`OPTIMISTIC` / `BASE` / `STRESS`),
     and look-ahead bias prevention.
-
-    Usage:
-        bt = Backtester(initial_capital=100000, cost_profile="delivery")
-        result = bt.run(df_with_signals)
     """
 
     def __init__(
@@ -111,30 +328,43 @@ class Backtester:
         daily_loss_limit_pct: float = settings.DAILY_LOSS_LIMIT_PCT,
         cost_profile: str = "delivery",
         cost_model: Optional[CostModel] = None,
+        execution_scenario: Optional[str] = None,
+        symbol: str = "",
+        market: str = "NSE_EQUITY",
+        n_trials: int = 1,
     ):
-        """
-        Args:
-            slippage_pct: adverse fill in percent per side (0.05 = 5 bps).
-                ``None`` uses the cost profile's slippage.
-            cost_bps: legacy flat round-trip charge in bps. When provided it
-                overrides the profile (kept for callers that pass an explicit
-                number). Prefer ``cost_profile``.
-            cost_profile: ``"delivery"`` (~30 bps round trip) or ``"intraday"``
-                (~8 bps round trip). See agents/backtester/costs.py.
-            cost_model: fully custom CostModel; wins over everything else.
-        """
         self.initial_capital = initial_capital
+        self.symbol = str(symbol or "")
+        self.market = str(market or "NSE_EQUITY").upper()
+        self.n_trials = max(1, int(n_trials or 1))
+        self.execution_scenario = (
+            resolve_execution_scenario(execution_scenario).name if execution_scenario else None
+        )
+        self.contract_spec = resolve_contract_spec(self.symbol, market_hint=self.market) if self.execution_scenario else None
+        self.cost_provenance: dict[str, Any] = {}
 
-        profile = get_profile(cost_profile)
-        if cost_model is not None:
-            self.cost_model = cost_model
-            profile_slip_pct = cost_model.slippage_pct * 100.0
-        elif cost_bps is not None:
-            self.cost_model = FlatCostModel(cost_bps)
-            profile_slip_pct = 0.05
+        if self.execution_scenario and cost_model is None:
+            built_model, prov = build_cost_model_for_market(
+                self.symbol,
+                self.market,
+                scenario=self.execution_scenario,
+                cost_profile=cost_profile,
+                cost_bps_override=cost_bps,
+            )
+            self.cost_model = built_model
+            self.cost_provenance = prov
+            profile_slip_pct = built_model.slippage_pct * 100.0
         else:
-            self.cost_model = CostModel(profile)
-            profile_slip_pct = profile.slippage_bps_per_side / 100.0
+            profile = get_profile(cost_profile)
+            if cost_model is not None:
+                self.cost_model = cost_model
+                profile_slip_pct = cost_model.slippage_pct * 100.0
+            elif cost_bps is not None:
+                self.cost_model = FlatCostModel(cost_bps)
+                profile_slip_pct = 0.05
+            else:
+                self.cost_model = CostModel(profile)
+                profile_slip_pct = profile.slippage_bps_per_side / 100.0
 
         slip_pct = profile_slip_pct if slippage_pct is None else slippage_pct
         self.slippage_pct = slip_pct / 100.0  # percent → decimal
@@ -173,12 +403,38 @@ class Backtester:
         tp: float,
         shares: int,
         exit_reason: str,
+        planned_entry: float = 0.0,
+        raw_exit_price: float = 0.0,
+        mae_price: float = 0.0,
+        mfe_price: float = 0.0,
+        bars_held: int = 1,
+        fill_status: str = "FILLED",
     ) -> float:
         pts = (exit_price - entry_price) if direction == "LONG" else (entry_price - exit_price)
         pnl_pct = (pts / entry_price) * 100.0 if entry_price else 0.0
         gross_inr = pts * shares
         costs_inr = self.cost_model.trade_cost(entry_price * shares, exit_price * shares, direction)
         net_inr = gross_inr - costs_inr
+        p_in = planned_entry if planned_entry > 0 else entry_price
+        p_out = raw_exit_price if raw_exit_price > 0 else exit_price
+        risk = max(abs(p_in - sl), p_in * 0.0025, 1e-8)
+        raw_pts = (p_out - p_in) if direction == "LONG" else (p_in - p_out)
+        spread_slip_inr = (raw_pts - pts) * shares
+        gross_r = raw_pts / risk
+        fee_r = (costs_inr / max(shares, 1)) / risk
+        spread_slip_r = (raw_pts - pts) / risk
+        funding_r = 0.0
+        if self.contract_spec is not None and self.contract_spec.funding_interval_hours > 0:
+            funding_r, _ = compute_funding_cost_r(
+                direction=direction,
+                entry_fill=entry_price,
+                risk=risk,
+                hold_hours=0.0,
+                funding_interval_hours=self.contract_spec.funding_interval_hours,
+                funding_rate_per_interval=None,
+            )
+        cost_r = fee_r + spread_slip_r + funding_r
+        net_r = gross_r - cost_r
         trades.append(TradeResult(
             entry_time=entry_time,
             exit_time=exit_time,
@@ -195,6 +451,20 @@ class Backtester:
             net_pnl_inr=net_inr,
             shares=shares,
             exit_reason=exit_reason,
+            planned_entry=p_in,
+            fees_inr=costs_inr,
+            spread_slip_inr=spread_slip_inr,
+            funding_inr=0.0,
+            gross_r=gross_r,
+            fee_r=fee_r,
+            spread_slip_r=spread_slip_r,
+            funding_r=funding_r,
+            cost_r=cost_r,
+            net_r=net_r,
+            mae_r=round(mae_price / risk, 4) if mae_price > 0 else 0.0,
+            mfe_r=round(mfe_price / risk, 4) if mfe_price > 0 else 0.0,
+            bars_held=max(1, int(bars_held)),
+            fill_status=fill_status,
         ))
         return net_inr
 
@@ -224,8 +494,13 @@ class Backtester:
         daily_pnl = 0.0
         current_date = None
         in_trade = False
-        pending_signal = None  # (signal_type, sl, tp, signal_bar_idx)
+        pending_signal = None  # (signal_type, sl, tp)
         entry_price = 0.0
+        planned_entry_px = 0.0
+        entry_bar_idx = 0
+        max_adv_px = 0.0
+        max_fav_px = 0.0
+        fill_status = "FILLED"
         sl = 0.0
         tp = 0.0
         direction = ""
@@ -246,34 +521,88 @@ class Backtester:
             if pending_signal and not in_trade:
                 sig_type, sig_sl, sig_tp = pending_signal
                 pending_signal = None
-                
+
                 open_px = float(row.get("open", row["close"]))
-                entry_price = open_px * (1 + self.slippage_pct if sig_type == "LONG" else 1 - self.slippage_pct)
+                row_vol = float(row.get("volume")) if ("volume" in row and not pd.isna(row.get("volume"))) else None
+                planned_entry_px = open_px
+                entry_bar_idx = i
+                max_adv_px = 0.0
+                max_fav_px = 0.0
+
+                if self.execution_scenario and self.contract_spec is not None:
+                    # Skip entry if open already gapped past stop loss
+                    if (sig_type == "LONG" and open_px <= sig_sl) or (sig_type == "SHORT" and open_px >= sig_sl):
+                        continue
+                    risk_amt = capital * self.risk_per_trade_pct
+                    risk_per_share = max(abs(open_px - sig_sl), open_px * 0.005)
+                    max_shares_capital = max(1, int((capital * 0.25) / max(open_px, 1.0)))
+                    raw_shares = min(max(1, int(risk_amt / risk_per_share)), max_shares_capital)
+                    sim_in = simulate_order_fill(
+                        sig_type, open_px,
+                        symbol=self.symbol, market=self.market, spec=self.contract_spec,
+                        scenario=self.execution_scenario, is_entry=True, order_type="MARKET",
+                        quantity=float(raw_shares), bar_open=open_px,
+                        bar_high=float(row["high"]), bar_low=float(row["low"]), bar_volume=row_vol,
+                    )
+                    if not sim_in["filled"]:
+                        continue
+                    entry_price = float(sim_in["fill_price"])
+                    shares = max(1, int(sim_in["filled_qty"])) if sim_in["filled_qty"] >= 1 else raw_shares
+                    fill_status = sim_in["fill_status"]
+                else:
+                    entry_price = open_px * (1 + self.slippage_pct if sig_type == "LONG" else 1 - self.slippage_pct)
+                    risk_amt = capital * self.risk_per_trade_pct
+                    risk_per_share = max(abs(entry_price - sig_sl), entry_price * 0.005)
+                    max_shares_capital = max(1, int((capital * 0.25) / max(entry_price, 1.0)))
+                    shares = min(max(1, int(risk_amt / risk_per_share)), max_shares_capital)
+                    fill_status = "FILLED"
+
                 sl = sig_sl
                 tp = sig_tp
                 direction = sig_type
                 entry_time = row["timestamp"]
-                
-                # Position sizing: risk 2% of capital, capped at 25% of capital per position
-                risk_amt = capital * self.risk_per_trade_pct
-                risk_per_share = max(abs(entry_price - sl), entry_price * 0.005)
-                max_shares_capital = max(1, int((capital * 0.25) / max(entry_price, 1.0)))
-                shares = min(max(1, int(risk_amt / risk_per_share)), max_shares_capital)
                 in_trade = True
 
             # ── Check if we're in an active trade ──
             if in_trade:
                 bar_open = float(row.get("open", row["close"]))
+                bar_high = float(row["high"])
+                bar_low = float(row["low"])
+                row_vol = float(row.get("volume")) if ("volume" in row and not pd.isna(row.get("volume"))) else None
+                is_entry_bar = (i == entry_bar_idx)
+
+                def _exit_px(level: float, is_stop: bool) -> tuple[float, float]:
+                    raw_exit = (
+                        (min(bar_open, level) if (is_stop and not is_entry_bar) else (max(bar_open, level) if (not is_stop and not is_entry_bar) else level))
+                        if direction == "LONG"
+                        else (max(bar_open, level) if (is_stop and not is_entry_bar) else (min(bar_open, level) if (not is_stop and not is_entry_bar) else level))
+                    )
+                    if self.execution_scenario and self.contract_spec is not None:
+                        sim_out = simulate_order_fill(
+                            direction, raw_exit,
+                            symbol=self.symbol, market=self.market, spec=self.contract_spec,
+                            scenario=self.execution_scenario, is_entry=False,
+                            order_type="STOP_MARKET" if is_stop else "MARKET",
+                            quantity=float(shares), bar_open=bar_open,
+                            bar_high=bar_high, bar_low=bar_low, bar_volume=row_vol,
+                        )
+                        return float(sim_out["fill_price"]) or raw_exit, raw_exit
+                    return self._resolve_exit_price(bar_open, level, direction, is_stop, self.slippage_pct), raw_exit
+
                 if direction == "LONG":
-                    sl_hit = (bar_open <= sl) or (row["low"] <= sl)
-                    tp_hit = (bar_open >= tp) or (row["high"] >= tp)
+                    sl_hit = ((not is_entry_bar) and bar_open <= sl) or (bar_low <= sl)
+                    tp_hit = ((not is_entry_bar) and bar_open >= tp) or (bar_high >= tp)
 
                     if sl_hit:
-                        exit_price = self._resolve_exit_price(bar_open, sl, direction, True, self.slippage_pct)
+                        max_adv_px = max(max_adv_px, max(0.0, planned_entry_px - (bar_open if (not is_entry_bar and bar_open <= sl) else sl)))
+                        exit_price, raw_exit = _exit_px(sl, True)
                         net_inr = self._record_closed_trade(
                             trades=trades, entry_time=entry_time, exit_time=row["timestamp"],
                             direction=direction, entry_price=entry_price, exit_price=exit_price,
                             sl=sl, tp=tp, shares=shares, exit_reason="STOP_LOSS",
+                            planned_entry=planned_entry_px, raw_exit_price=raw_exit,
+                            mae_price=max_adv_px, mfe_price=max_fav_px,
+                            bars_held=max(1, i - entry_bar_idx), fill_status=fill_status,
                         )
                         capital += net_inr
                         daily_pnl += net_inr
@@ -281,12 +610,17 @@ class Backtester:
                         in_trade = False
                         continue
 
+                    max_adv_px = max(max_adv_px, max(0.0, planned_entry_px - bar_low))
+                    max_fav_px = max(max_fav_px, max(0.0, bar_high - planned_entry_px))
                     if tp_hit:
-                        exit_price = self._resolve_exit_price(bar_open, tp, direction, False, self.slippage_pct)
+                        exit_price, raw_exit = _exit_px(tp, False)
                         net_inr = self._record_closed_trade(
                             trades=trades, entry_time=entry_time, exit_time=row["timestamp"],
                             direction=direction, entry_price=entry_price, exit_price=exit_price,
                             sl=sl, tp=tp, shares=shares, exit_reason="TARGET",
+                            planned_entry=planned_entry_px, raw_exit_price=raw_exit,
+                            mae_price=max_adv_px, mfe_price=max_fav_px,
+                            bars_held=max(1, i - entry_bar_idx), fill_status=fill_status,
                         )
                         capital += net_inr
                         daily_pnl += net_inr
@@ -295,15 +629,19 @@ class Backtester:
                         continue
 
                 elif direction == "SHORT":
-                    sl_hit = (bar_open >= sl) or (row["high"] >= sl)
-                    tp_hit = (bar_open <= tp) or (row["low"] <= tp)
+                    sl_hit = ((not is_entry_bar) and bar_open >= sl) or (bar_high >= sl)
+                    tp_hit = ((not is_entry_bar) and bar_open <= tp) or (bar_low <= tp)
 
                     if sl_hit:
-                        exit_price = self._resolve_exit_price(bar_open, sl, direction, True, self.slippage_pct)
+                        max_adv_px = max(max_adv_px, max(0.0, (bar_open if (not is_entry_bar and bar_open >= sl) else sl) - planned_entry_px))
+                        exit_price, raw_exit = _exit_px(sl, True)
                         net_inr = self._record_closed_trade(
                             trades=trades, entry_time=entry_time, exit_time=row["timestamp"],
                             direction=direction, entry_price=entry_price, exit_price=exit_price,
                             sl=sl, tp=tp, shares=shares, exit_reason="STOP_LOSS",
+                            planned_entry=planned_entry_px, raw_exit_price=raw_exit,
+                            mae_price=max_adv_px, mfe_price=max_fav_px,
+                            bars_held=max(1, i - entry_bar_idx), fill_status=fill_status,
                         )
                         capital += net_inr
                         daily_pnl += net_inr
@@ -311,12 +649,17 @@ class Backtester:
                         in_trade = False
                         continue
 
+                    max_adv_px = max(max_adv_px, max(0.0, bar_high - planned_entry_px))
+                    max_fav_px = max(max_fav_px, max(0.0, planned_entry_px - bar_low))
                     if tp_hit:
-                        exit_price = self._resolve_exit_price(bar_open, tp, direction, False, self.slippage_pct)
+                        exit_price, raw_exit = _exit_px(tp, False)
                         net_inr = self._record_closed_trade(
                             trades=trades, entry_time=entry_time, exit_time=row["timestamp"],
                             direction=direction, entry_price=entry_price, exit_price=exit_price,
                             sl=sl, tp=tp, shares=shares, exit_reason="TARGET",
+                            planned_entry=planned_entry_px, raw_exit_price=raw_exit,
+                            mae_price=max_adv_px, mfe_price=max_fav_px,
+                            bars_held=max(1, i - entry_bar_idx), fill_status=fill_status,
                         )
                         capital += net_inr
                         daily_pnl += net_inr
@@ -350,6 +693,11 @@ class Backtester:
             else:
                 # If this is the absolute last bar in dataset, execute at close with slippage
                 entry_price = row["close"] * (1 + self.slippage_pct if signal == "LONG" else 1 - self.slippage_pct)
+                planned_entry_px = float(row["close"])
+                entry_bar_idx = i
+                max_adv_px = 0.0
+                max_fav_px = 0.0
+                fill_status = "FILLED"
                 sl = float(row_sl)
                 tp = float(row_tp)
                 direction = signal
@@ -360,39 +708,36 @@ class Backtester:
         # Close any open trade at end of data
         if in_trade:
             last_row = df.iloc[-1]
-            exit_price = last_row["close"]
-            if direction == "LONG":
-                pts = exit_price - entry_price
-            else:
-                pts = entry_price - exit_price
-            pnl_pct = (pts / entry_price) * 100.0
-            gross_inr = pts * shares
-            costs_inr = self.cost_model.trade_cost(entry_price * shares, exit_price * shares, direction)
-            net_inr = gross_inr - costs_inr
-            trades.append(TradeResult(
-                entry_time=entry_time, exit_time=last_row["timestamp"],
-                direction=direction, entry_price=entry_price,
-                exit_price=exit_price, stop_loss=sl, target=tp,
-                pnl=pts, pnl_pct=pnl_pct, points_pnl=pts,
-                gross_pnl_inr=gross_inr, trade_cost_inr=costs_inr,
-                net_pnl_inr=net_inr, shares=shares, exit_reason="END_OF_DATA",
-            ))
+            exit_price = float(last_row["close"])
+            net_inr = self._record_closed_trade(
+                trades=trades, entry_time=entry_time, exit_time=last_row["timestamp"],
+                direction=direction, entry_price=entry_price, exit_price=exit_price,
+                sl=sl, tp=tp, shares=shares, exit_reason="END_OF_DATA",
+                planned_entry=planned_entry_px, raw_exit_price=exit_price,
+                mae_price=max_adv_px, mfe_price=max_fav_px,
+                bars_held=max(1, (n_rows - 1) - entry_bar_idx), fill_status=fill_status,
+            )
             capital += net_inr
 
-        return self._compute_metrics(trades, capital)
+        return self._compute_metrics(trades, capital, n_trials=self.n_trials)
 
-    def _compute_metrics(self, trades: list[TradeResult], final_capital: float) -> BacktestResult:
+    def _compute_metrics(self, trades: list[TradeResult], final_capital: float, n_trials: Optional[int] = None) -> BacktestResult:
         """Compute all performance metrics from a list of trade results."""
+        eff_trials = max(1, int(n_trials if n_trials is not None else self.n_trials))
         cost_info = dict(self.cost_model.summary())
         cost_info["slippage_pct"] = round(self.slippage_pct * 100.0, 3)
         cost_info["roundtrip_cost_pct"] = round(
             (self.cost_model.profile.roundtrip_bps() / 100.0) + (self.slippage_pct * 200.0),
             3,
         )
-        
+        if self.cost_provenance:
+            cost_info.update(self.cost_provenance)
+
         result = BacktestResult(
             trades=trades,
             cost_assumptions=cost_info,
+            execution_scenario=self.execution_scenario or "LEGACY",
+            n_trials=eff_trials,
         )
 
         if not trades:
@@ -450,10 +795,46 @@ class Backtester:
         loss_prob = result.losing_trades / result.total_trades
         result.expectancy_pct = round((win_prob * result.avg_win) - (loss_prob * abs(result.avg_loss)), 2)
 
-        # Net Profit Factor = gross net profits / gross net losses (JSON-safe without inf)
+        # Net Profit Factor = gross net profits / gross net losses (JSON-safe without inf or fake cap)
         gross_profit = sum(net_wins) if net_wins else 0.0
         gross_loss = abs(sum(net_losses)) if net_losses else 0.0
-        result.profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (2.0 if gross_profit > 0 else 0.0)
+        if gross_loss > 0:
+            pf_exact = round(gross_profit / gross_loss, 2)
+            result.profit_factor = pf_exact
+            result.profit_factor_exact = pf_exact
+            result.pf_note = "COMPUTED"
+        else:
+            result.profit_factor = 0.0
+            result.profit_factor_exact = None
+            result.pf_note = "NO_LOSSES" if gross_profit > 0 else "NO_PNL"
+
+        # R-based shared diagnostics (DSR, skewness, kurtosis, monthly returns)
+        r_rows = [
+            {
+                "decision_ts": str(t.entry_time),
+                "net_r": t.net_r,
+                "gross_r": t.gross_r,
+                "cost_r": t.cost_r,
+                "fee_r": t.fee_r,
+                "spread_slip_r": t.spread_slip_r,
+                "funding_r": t.funding_r,
+                "mae_r": t.mae_r,
+                "mfe_r": t.mfe_r,
+                "hold_bars": t.bars_held,
+                "exit_reason": t.exit_reason,
+                "symbol": self.symbol or "SYMBOL",
+            }
+            for t in trades
+        ]
+        r_metrics = compute_trade_metrics(r_rows, n_trials=eff_trials)
+        result.dsr = r_metrics["dsr"]
+        result.overfit_risk = r_metrics["overfit_risk"]
+        result.skewness = r_metrics["skewness"]
+        result.kurtosis = r_metrics["kurtosis"]
+        result.moments_basis = r_metrics["moments_basis"]
+        result.monthly_returns = r_metrics["monthly_returns"]
+        result.equity_curve = r_metrics["equity_curve"]
+        result.dd_curve = r_metrics["dd_curve"]
 
         # Max Drawdown (from portfolio equity curve)
         equity = [self.initial_capital]

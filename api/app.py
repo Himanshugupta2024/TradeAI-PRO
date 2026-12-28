@@ -472,6 +472,10 @@ def _lifespan_context():
         if not is_lightweight and _env_flag("INITIAL_LOAD_ENABLED", True) and hasattr(svc, "warmup_priority_quotes"):
             _spawn_task(svc.warmup_priority_quotes(), name="warmup_priority_quotes")
 
+        # Event-loop lag + non-GC RSS history sampler (single lightweight coroutine).
+        from utils.event_loop_monitor import run_event_loop_monitor
+        _spawn_task(run_event_loop_monitor(), name="event_loop_monitor")
+
         # Reliable market-hours dispatch for the autonomous cycle. GitHub's own
         # schedule cron drops runs, which is what leaves the feed stale for a
         # whole session; this supervisor dispatches on a fixed cadence instead.
@@ -616,7 +620,16 @@ def create_app() -> FastAPI:
             if len(_MUTATION_BUCKETS) > 1024:
                 _MUTATION_BUCKETS.clear()
 
+        t_req_start = time.perf_counter()
         response = await call_next(request)
+        try:
+            from utils.profiler import record_api_request
+            route_obj = request.scope.get("route")
+            route_tpl = getattr(route_obj, "path", None) or (path if path.startswith("/api/") else "__static__")
+            if route_tpl.startswith("/api/"):
+                record_api_request(route_tpl, response.status_code, (time.perf_counter() - t_req_start) * 1000.0)
+        except Exception:
+            pass
         # Enforce strict private, no-store policy on error responses (status >= 400) and sensitive / stateful endpoints
         private_prefixes = (
             "/api/portfolio",
@@ -630,6 +643,9 @@ def create_app() -> FastAPI:
             "/api/crypto/mtf-setups",
             "/api/commodity/mtf-setups",
             "/api/session-radar",
+            "/api/observability",
+            "/api/performance/reconciliation",
+            "/api/performance/strategies",
             "/api/risk",
             "/api/admin",
             "/api/orders",

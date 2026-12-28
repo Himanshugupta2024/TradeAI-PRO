@@ -190,3 +190,72 @@ class FlatCostModel(CostModel):
     def trade_cost(self, entry_notional: float, exit_notional: float, direction: str = "LONG") -> float:
         combined = max(float(entry_notional), 0.0) + max(float(exit_notional), 0.0)
         return combined * (self._roundtrip_bps / 2.0) / 10_000.0
+
+
+def build_cost_model_for_market(
+    symbol: str,
+    market: str = "NSE_EQUITY",
+    *,
+    scenario: str = "BASE",
+    cost_profile: str | None = None,
+    cost_bps_override: float | None = None,
+) -> tuple[CostModel, dict]:
+    """
+    Build a market-aware CostModel + explicit provenance dict shared by
+    Backtest Lab and Symbol Modal.
+
+    Design rule preserved: CostModel charges exchange/statutory/brokerage fees
+    ONLY — spread/slippage/impact move fill prices inside `execution_simulator.py`.
+    """
+    from agents.backtester.execution_simulator import resolve_execution_scenario
+    from agents.execution.contract_specs import resolve_contract_spec
+
+    sc = resolve_execution_scenario(scenario)
+    mkt_u = str(market or "NSE_EQUITY").strip().upper()
+    spec = resolve_contract_spec(symbol, market_hint=mkt_u)
+
+    if cost_bps_override is not None:
+        bps = max(0.0, min(200.0, float(cost_bps_override)))
+        model = FlatCostModel(bps, slippage_bps_per_side=float(spec.default_slippage_bps) * sc.slip_mult)
+        return model, {
+            "market": spec.market,
+            "scenario": sc.name,
+            "fee_bps_rt": round(bps, 2),
+            "spread_bps_rt": round(float(spec.default_spread_bps) * sc.spread_mult, 2),
+            "slippage_bps_rt": round(float(spec.default_slippage_bps) * 2.0 * sc.slip_mult, 2),
+            "cost_source": "USER_OVERRIDE",
+            "spec_source": spec.spec_source,
+            "approx_warning": True,
+            "funding_interval_hours": spec.funding_interval_hours,
+        }
+
+    if spec.market == "NSE_EQUITY":
+        prof = get_profile(cost_profile or "delivery")
+        model = CostModel(prof)
+        return model, {
+            "market": spec.market,
+            "profile": prof.name,
+            "scenario": sc.name,
+            "fee_bps_rt": round(prof.roundtrip_bps(), 2),
+            "spread_bps_rt": round(float(spec.default_spread_bps) * sc.spread_mult, 2),
+            "slippage_bps_rt": round(prof.slippage_bps_per_side * 2.0 * sc.slip_mult, 2),
+            "cost_source": f"STATUTORY_NSE_{prof.name.upper()}",
+            "spec_source": spec.spec_source,
+            "approx_warning": False,
+            "funding_interval_hours": 0,
+        }
+
+    fee_bps_rt = round(float(spec.taker_fee_bps_per_side) * 2.0, 2)
+    model = FlatCostModel(fee_bps_rt, slippage_bps_per_side=float(spec.default_slippage_bps) * sc.slip_mult)
+    return model, {
+        "market": spec.market,
+        "profile": spec.market.lower(),
+        "scenario": sc.name,
+        "fee_bps_rt": fee_bps_rt,
+        "spread_bps_rt": round(float(spec.default_spread_bps) * sc.spread_mult, 2),
+        "slippage_bps_rt": round(float(spec.default_slippage_bps) * 2.0 * sc.slip_mult, 2),
+        "cost_source": spec.spec_source,
+        "spec_source": spec.spec_source,
+        "approx_warning": True,
+        "funding_interval_hours": spec.funding_interval_hours,
+    }

@@ -801,8 +801,12 @@
     if (chips) {
       chips.innerHTML = [
         `Hold: ${s.avg_hold_bars ?? '—'}b`,
+        `Gross: ${s.gross_total_r != null ? (s.gross_total_r >= 0 ? '+' : '') + s.gross_total_r + 'R' : '—'}`,
+        `Cost: ${s.total_cost_r != null ? '-' + Math.abs(s.total_cost_r).toFixed(2) + 'R' : '—'}`,
         `Sortino: ${s.sortino ?? '—'}`,
         `Calmar: ${s.calmar ?? '—'}`,
+        `n_trials: ${s.n_trials ?? _btLabData.n_trials ?? '—'}`,
+        `Skew/Kurt: ${s.skewness ?? '—'}/${s.kurtosis ?? '—'}`,
         `MaxW/L: ${s.max_consec_wins ?? 0}/${s.max_consec_losses ?? 0}`,
         `Overfit: ${s.overfit_risk || '—'}`,
       ].map((t) => `<span class="ob-badge muted">${esc(t)}</span>`).join('');
@@ -810,9 +814,22 @@
 
     const regBox = document.getElementById('btLabRegimeExit');
     if (regBox) {
-      const regRows = Object.entries(s.by_regime || {}).map(([k, v]) => `<div>${esc(k)}: <strong>${v.trades}</strong> trades · ExpR <strong style="color:${v.expectancy_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};">${v.expectancy_r >= 0 ? '+' : ''}${v.expectancy_r}R</strong></div>`).join('') || '<div>No regime buckets.</div>';
+      const regRows = Object.entries(s.by_regime || {}).map(([k, v]) => `<div>${esc(k)}: <strong>${v.trades}</strong> trades · ExpR <strong style="color:${v.expectancy_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};">${v.expectancy_r >= 0 ? '+' : ''}${v.expectancy_r}R</strong> · SL ${v.sl_hit_pct ?? 0}%</div>`).join('') || '<div>No regime buckets.</div>';
       const exRows = Object.entries(s.exit_dist || {}).map(([k, v]) => `<span class="ob-badge muted">${esc(k)}: ${v}</span>`).join(' ') || '—';
-      regBox.innerHTML = `<div style="display:grid;gap:4px;margin-bottom:8px;">${regRows}</div><div style="display:flex;flex-wrap:wrap;gap:4px;">${exRows}</div>`;
+      const maeTxt = `MAE ${s.avg_mae_r ?? 0}R · MFE ${s.avg_mfe_r ?? 0}R · SL→TP1: ${s.stopped_then_tp_count ?? 0}/${s.stopped_invalidated_count ?? 0}`;
+      const sp = s.splits || {};
+      const splitTxt = sp.status ? `Splits (${esc(sp.status)}, purged=${sp.purged_trades_count ?? 0}): IS=${sp.is ? sp.is.trades : 0} · Val=${sp.val ? sp.val.trades : 0} · OOS=${sp.oos ? sp.oos.trades : 0}` : '';
+      regBox.innerHTML = `<div style="display:grid;gap:4px;margin-bottom:8px;">${regRows}</div><div style="font-size:.69rem;margin-bottom:6px;color:var(--text-1);">${esc(maeTxt)}</div><div style="font-size:.68rem;margin-bottom:6px;color:var(--text-2);">${splitTxt}</div><div style="display:flex;flex-wrap:wrap;gap:4px;">${exRows}</div>`;
+    }
+
+    const mGrid = document.getElementById('btLabMonthlyGrid');
+    if (mGrid) {
+      const entries = Object.entries(s.monthly_returns || {});
+      if (!entries.length) {
+        mGrid.textContent = '';
+      } else {
+        mGrid.innerHTML = `<div style="margin-bottom:4px;color:var(--text-1);font-weight:600;">Monthly Net R</div><div style="display:flex;flex-wrap:wrap;gap:4px;">${entries.map(([m, v]) => `<span class="ob-badge muted" style="color:${Number(v) >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};">${esc(m)}: ${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}R</span>`).join('')}</div>`;
+      }
     }
 
     const logBox = document.getElementById('btLabTradeLog');
@@ -821,7 +838,7 @@
       if (!trades || !trades.length) {
         logBox.textContent = _btLabData.recent_trades_by_variant ? 'No trades generated for this variant.' : 'Saved aggregate benchmark does not store per-trade logs; run an on-demand symbol backtest above.';
       } else {
-        logBox.innerHTML = `<table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-2);"><th style="text-align:left;padding:3px;">Date</th><th style="text-align:left;padding:3px;">Dir</th><th style="text-align:left;padding:3px;">Regime</th><th style="text-align:left;padding:3px;">Exit</th><th style="text-align:right;padding:3px;">Net R</th></tr></thead><tbody>${trades.slice().reverse().map((t) => `<tr style="border-bottom:1px solid var(--border-subtle);"><td style="padding:3px;">${esc(String(t.decision_ts || '').slice(0, 16).replace('T', ' '))}</td><td style="padding:3px;">${esc(t.direction)}</td><td style="padding:3px;">${esc(t.regime)}</td><td style="padding:3px;">${esc(t.exit_reason)}</td><td style="padding:3px;text-align:right;color:${t.net_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};font-weight:700;">${t.net_r >= 0 ? '+' : ''}${Number(t.net_r).toFixed(3)}R</td></tr>`).join('')}</tbody></table>`;
+        logBox.innerHTML = `<table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-2);"><th style="text-align:left;padding:3px;">Date</th><th style="text-align:left;padding:3px;">Dir</th><th style="text-align:left;padding:3px;">Exit</th><th style="text-align:right;padding:3px;">Gross R</th><th style="text-align:right;padding:3px;">Cost R</th><th style="text-align:right;padding:3px;">Net R</th></tr></thead><tbody>${trades.slice().reverse().map((t) => `<tr style="border-bottom:1px solid var(--border-subtle);"><td style="padding:3px;">${esc(String(t.decision_ts || '').slice(0, 16).replace('T', ' '))}</td><td style="padding:3px;">${esc(t.direction)}</td><td style="padding:3px;">${esc(t.exit_reason)}</td><td style="padding:3px;text-align:right;">${t.gross_r != null ? (Number(t.gross_r) >= 0 ? '+' : '') + Number(t.gross_r).toFixed(2) + 'R' : '—'}</td><td style="padding:3px;text-align:right;color:var(--warn,#f59e0b);">${t.cost_r != null ? '-' + Math.abs(Number(t.cost_r)).toFixed(2) + 'R' : '—'}</td><td style="padding:3px;text-align:right;color:${t.net_r >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)'};font-weight:700;">${t.net_r >= 0 ? '+' : ''}${Number(t.net_r).toFixed(3)}R</td></tr>`).join('')}</tbody></table>`;
       }
     }
   };
@@ -831,7 +848,7 @@
     const block = _btLabSavedAll.markets[mktKey];
     _btLabData = { results: block.results || {}, recent_trades_by_variant: null };
     const strip = document.getElementById('btLabStatusStrip');
-    if (strip) strip.innerHTML = `<strong>SAVED BENCHMARK</strong> · ${esc(mktKey)} · Symbols: ${esc((block.symbols || []).join(', '))} · Cost: ${block.cost_pct_rt}% RT · Storage: ${esc(_btLabSavedAll.storage || 'db')} · News cov: ${_btLabSavedAll.news_coverage_pct || 0}%`;
+    if (strip) strip.innerHTML = `<strong>SAVED LEGACY BENCHMARK</strong> (${esc(_btLabSavedAll.legacy_exec_model || 'close_flat_bps')}) · ${esc(mktKey)} · Symbols: ${esc((block.symbols || []).join(', '))} · Cost: ${block.cost_pct_rt}% RT · Storage: ${esc(_btLabSavedAll.storage || 'db')} · News cov: ${_btLabSavedAll.news_coverage_pct || 0}%`;
     _renderBtTable(_btLabData.results);
     window.renderBacktestLabDetails();
   };
@@ -866,34 +883,162 @@
       market: document.getElementById('btLabMarket')?.value || 'CRYPTO',
       symbol: (document.getElementById('btLabSymbol')?.value || 'BTCUSDT').trim(),
       timeframe: document.getElementById('btLabTf')?.value || '1h',
+      execution_scenario: document.getElementById('btLabScenario')?.value || 'BASE',
+      entry_timing: 'next_open',
       bars: Number(document.getElementById('btLabBars')?.value || 800),
       max_hold: Number(document.getElementById('btLabMaxHold')?.value || 24),
+      capital_inr: Number(document.getElementById('btLabCapital')?.value || 100000),
+      risk_per_trade_pct: Number(document.getElementById('btLabRiskPct')?.value || 0.75),
       variant: 'ALL',
       cost_bps_rt: costRaw !== '' && costRaw != null ? Number(costRaw) : null,
+      persist: true,
     };
     if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
     if (selSaved) selSaved.style.display = 'none';
-    if (strip) strip.textContent = `Fetching real OHLCV & simulating ${payload.symbol} (${payload.timeframe}, ${payload.bars} bars)...`;
+    if (strip) strip.textContent = `Fetching real OHLCV & simulating ${payload.symbol} (${payload.timeframe}, ${payload.execution_scenario}, ${payload.bars} bars)...`;
     try {
       const res = await fetch(`${API_BASE}/api/intelligence/backtest/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok || data.status !== 'OK') {
-        if (strip) strip.innerHTML = `<strong style="color:var(--bear,#ef4444);">${esc(data.status || 'ERROR')}</strong> · ${esc(data.message || 'Backtest unavailable.')}`;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || (data.status !== 'OK' && data.status !== 'POOR_DATA_QUALITY')) {
+        const msg = (data.detail && data.detail.message) || data.message || `HTTP ${res.status}`;
+        const st = (data.detail && data.detail.status) || data.status || 'ERROR';
+        if (strip) strip.innerHTML = `<strong style="color:var(--bear,#ef4444);">${esc(st)}</strong> · ${esc(msg)}`;
         return;
       }
       _btLabData = data;
       const dq = data.data_quality || {};
-      if (strip) strip.innerHTML = `<strong>${esc(data.symbol)}</strong> · ${esc(data.timeframe)} · ${data.bars_loaded} bars (${esc(String(data.date_start).slice(0, 10))} → ${esc(String(data.date_end).slice(0, 10))}) · Source: ${esc(data.source)} · Cost: ${data.cost_bps_rt} bps RT · DQ: ${dq.quality_pct ?? '—'}% (${esc(dq.data_quality_tag || 'OK')}, OI: ${esc(dq.open_interest_status || 'UNAVAILABLE')})`;
+      const cp = data.cost_provenance || {};
+      const tfTag = data.requested_timeframe !== data.effective_timeframe
+        ? `Req ${esc(data.requested_timeframe)} → Eff ${esc(data.effective_timeframe)}`
+        : `TF ${esc(data.effective_timeframe)}${data.aggregation_applied ? ' (verified 1h→4h agg)' : ''}`;
+      if (strip) strip.innerHTML = `<strong>${esc(data.symbol)}</strong> · ${tfTag} · ${esc(data.execution_scenario)} · ${data.bars_loaded} bars (${esc(String(data.date_start).slice(0, 10))} → ${esc(String(data.date_end).slice(0, 10))}) · Src: ${esc(data.source)} · Cost: ${data.cost_bps_rt} bps (${esc(cp.cost_source || 'EST')}) · DQ: ${dq.quality_pct ?? '—'}% (${esc(dq.data_quality_tag || 'OK')}) · n_trials=${data.n_trials} (${esc(data.trial_source)}) · Hash: ${esc(data.data_hash || '—')} · ${data.persisted ? 'Saved' : 'Not saved'}`;
       _renderBtTable(data.results);
       window.renderBacktestLabDetails();
+      void window.loadBacktestHistory();
     } catch (err) {
       if (strip) strip.textContent = `Backtest failed: ${err.message}`;
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '▶ Run Backtest'; }
+    }
+  };
+
+  window.runPortfolioBacktestLab = async function () {
+    const btn = document.getElementById('btPortRunBtn');
+    const host = document.getElementById('btPortHost');
+    if (!host) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+    host.textContent = 'Running shared INR portfolio simulation (max 5 positions, FUSED corr guard)...';
+    try {
+      const payload = {
+        assets: [
+          { market: 'CRYPTO', symbol: 'BTCUSDT', timeframe: '1h', sector: 'CRYPTO' },
+          { market: 'CRYPTO', symbol: 'ETHUSDT', timeframe: '1h', sector: 'CRYPTO' },
+          { market: 'COMMODITY', symbol: 'GOLD', timeframe: '1h', sector: 'METALS' },
+          { market: 'NSE_EQUITY', symbol: 'RELIANCE.NS', timeframe: '1d', sector: 'ENERGY' },
+        ],
+        variant: 'V3_DYNAMIC_SLTP',
+        execution_scenario: document.getElementById('btLabScenario')?.value || 'BASE',
+        bars: 600,
+        initial_capital_inr: Number(document.getElementById('btLabCapital')?.value || 100000),
+        max_positions: 5,
+        risk_per_trade_pct: Number(document.getElementById('btLabRiskPct')?.value || 0.75),
+        block_on_fused_regime: true,
+        persist: true,
+      };
+      const res = await fetch(`${API_BASE}/api/intelligence/backtest/portfolio`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.status !== 'OK') {
+        host.innerHTML = `<span style="color:var(--bear,#ef4444);">${esc((d.detail && d.detail.status) || d.status || 'ERROR')}</span> · ${esc((d.detail && d.detail.message) || d.message || 'Unavailable')}`;
+        return;
+      }
+      const m = d.metrics || {};
+      const sk = m.skipped || {};
+      const reg = (m.correlation_regime && m.correlation_regime.state) || 'UNAVAILABLE';
+      const retCls = Number(m.total_return_pct || 0) >= 0 ? 'var(--bull,#16a34a)' : 'var(--bear,#ef4444)';
+      host.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:6px 12px;margin-bottom:6px;">
+        <span>Final Equity: <strong>₹${Number(m.final_equity || 0).toLocaleString('en-IN')}</strong></span>
+        <span style="color:${retCls};font-weight:700;">Return: ${Number(m.total_return_pct || 0) >= 0 ? '+' : ''}${m.total_return_pct}%</span>
+        <span>Max DD: <strong>${m.max_drawdown_pct}%</strong></span>
+        <span>Taken/Cand: <strong>${m.taken_trades}/${m.total_candidates}</strong></span>
+        <span>PF: <strong>${m.profit_factor ?? 'N/A'}</strong></span>
+        <span>Sharpe: <strong>${m.sharpe}</strong></span>
+        <span>Fees/Slip/Fund: <strong>₹${m.total_fees_inr}/₹${m.total_spread_slip_inr}/₹${m.total_funding_inr}</strong></span>
+        <span class="ob-badge muted">REGIME: ${esc(reg)}</span>
+      </div>
+      <div style="font-size:.67rem;color:var(--text-2);">Skipped — MaxPos: ${sk.max_positions || 0} · SectorCap: ${sk.sector_cap || 0} · OpenRisk: ${sk.open_risk_cap || 0} · FusedCorr: ${sk.corr_regime || 0} · MissingFX: ${sk.missing_fx || 0} · CB: ${sk.circuit_breaker || 0} · Run: ${esc(d.run_id || '—')}</div>`;
+      void window.loadBacktestHistory();
+    } catch (err) {
+      host.textContent = `Portfolio simulation error: ${err.message}`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '▶ Run 4-Asset Basket'; }
+    }
+  };
+
+  window.loadBacktestHistory = async function () {
+    const host = document.getElementById('btHistHost');
+    if (!host) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/backtest/runs?limit=15`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      const runs = Array.isArray(d.runs) ? d.runs : [];
+      if (!runs.length) {
+        host.textContent = 'No persisted runs yet. Run a single-symbol or portfolio backtest above.';
+        return;
+      }
+      const rows = runs.map((r) => {
+        const hl = r.headline || {};
+        return `<tr style="border-bottom:1px solid var(--border-subtle);">
+          <td style="padding:4px;"><input type="checkbox" class="bt-hist-chk" data-run-id="${esc(r.run_id)}" /></td>
+          <td style="padding:4px;">${esc(String(r.created_at || '').slice(0, 16).replace('T', ' '))}</td>
+          <td style="padding:4px;font-weight:600;">${esc(r.symbol)}</td>
+          <td style="padding:4px;">${esc(r.market)}</td>
+          <td style="padding:4px;">${esc(r.effective_tf || r.requested_tf)}</td>
+          <td style="padding:4px;">${esc(r.exec_scenario)}</td>
+          <td style="padding:4px;text-align:right;">${r.trade_count ?? 0}</td>
+          <td style="padding:4px;text-align:right;">${hl.expectancy_r != null ? (Number(hl.expectancy_r) >= 0 ? '+' : '') + Number(hl.expectancy_r).toFixed(3) + 'R' : '—'}</td>
+          <td style="padding:4px;text-align:right;">${hl.dsr ?? '—'}</td>
+          <td style="padding:4px;font-size:.65rem;color:var(--text-2);">${esc(r.data_hash || '—')}</td>
+        </tr>`;
+      }).join('');
+      host.innerHTML = `<table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border-strong);color:var(--text-2);font-size:.66rem;">
+        <th style="padding:4px;"></th><th style="text-align:left;padding:4px;">Time</th><th style="text-align:left;padding:4px;">Symbol</th><th style="text-align:left;padding:4px;">Mkt</th><th style="text-align:left;padding:4px;">TF</th><th style="text-align:left;padding:4px;">Scenario</th><th style="text-align:right;padding:4px;">Trades</th><th style="text-align:right;padding:4px;">ExpR</th><th style="text-align:right;padding:4px;">DSR</th><th style="text-align:left;padding:4px;">Hash</th>
+      </tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (err) {
+      host.textContent = `History error: ${err.message}`;
+    }
+  };
+
+  window.compareSelectedBacktestRuns = async function () {
+    const out = document.getElementById('btHistCompareOut');
+    if (!out) return;
+    const chks = Array.from(document.querySelectorAll('.bt-hist-chk:checked')).map((el) => el.getAttribute('data-run-id')).filter(Boolean);
+    if (chks.length !== 2) {
+      out.textContent = 'Select exactly 2 runs above to compare.';
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/intelligence/backtest/compare?a=${encodeURIComponent(chks[0])}&b=${encodeURIComponent(chks[1])}`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.status !== 'OK') {
+        out.textContent = `Compare unavailable: ${d.detail?.message || d.status || res.status}`;
+        return;
+      }
+      const md = d.metric_delta_b_minus_a || {};
+      const diffs = Object.entries(d.config_diff || {}).map(([k, v]) => `${esc(k)}: ${esc(v.a)} → ${esc(v.b)}`).join(' · ') || 'Identical config';
+      out.innerHTML = `<div style="padding:8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);">
+        <strong>Delta (B − A)</strong> · ExpR: <strong>${md.expectancy_r ?? '—'}</strong> · TotalR: <strong>${md.total_r ?? '—'}</strong> · MaxDD: <strong>${md.max_dd_r ?? '—'}</strong> · DSR: <strong>${md.dsr ?? '—'}</strong> · Same Data Hash: <strong>${d.reproducible_pair ? 'YES' : 'NO'}</strong>
+        <div style="font-size:.66rem;color:var(--text-2);margin-top:4px;">Config Diff: ${diffs}</div>
+      </div>`;
+    } catch (err) {
+      out.textContent = `Compare failed: ${err.message}`;
     }
   };
 
@@ -963,5 +1108,17 @@
   window.loadBacktestLab = function () {
     if (!_btLabData) void window.loadBacktestLabSaved();
     void window.loadLearningStatus();
+    void window.loadBacktestHistory();
   };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btPortRunBtn')?.addEventListener('click', () => { void window.runPortfolioBacktestLab(); });
+    document.getElementById('btHistRefreshBtn')?.addEventListener('click', () => { void window.loadBacktestHistory(); });
+    document.getElementById('btHistCompareBtn')?.addEventListener('click', () => { void window.compareSelectedBacktestRuns(); });
+    document.getElementById('themeToggle')?.addEventListener('click', () => {
+      setTimeout(() => {
+        if (_btLabData) window.renderBacktestLabDetails();
+      }, 60);
+    });
+  });
 })();

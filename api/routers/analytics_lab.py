@@ -32,49 +32,41 @@ _STOP_WIDTH_PATH = Path("data/reports/stop_width_wf_audit.json")
 async def get_risk_xray_route(
     response: Response,
     market: str = Query(default="FOREX", description="FOREX, CRYPTO, or COMMODITY"),
+    force_refresh: bool = Query(default=False),
+    allow_stale: bool = Query(default=False),
 ):
     response.headers["Cache-Control"] = _NO_STORE
     mkt = str(market or "FOREX").strip().upper()
 
     def _compute() -> Dict[str, Any]:
         from agents.analytics.risk_xray import compute_basket_risk_xray
+        from agents.data_ingestion.historical_data import load_basket_closes_for_risk_xray
 
-        closes_map: Dict[str, pd.Series] = {}
-        if mkt == "FOREX":
-            from agents.data_ingestion.forex_fetcher import get_cached_forex_closes
-            closes_map = get_cached_forex_closes(min_bars=20)
-        elif mkt == "COMMODITY":
-            try:
-                from agents.data_ingestion.commodity_fetcher import _comm_cache
-                for key, entry in list((_comm_cache or {}).items()):
-                    if isinstance(entry, dict) and "frames" in entry:
-                        for sym, tf_map in (entry.get("frames") or {}).items():
-                            df = (tf_map or {}).get("1d") or (tf_map or {}).get("4h")
-                            if df is not None and not getattr(df, "empty", True) and "close" in df.columns:
-                                ser = df.set_index("timestamp")["close"] if "timestamp" in df.columns else df["close"]
-                                closes_map[str(sym).upper()] = pd.to_numeric(ser, errors="coerce").dropna()
-            except Exception as exc:
-                logger.debug("[AnalyticsLab] Commodity cache read skipped: %s", exc)
-        elif mkt == "CRYPTO":
-            try:
-                from agents.data_ingestion.binance_fetcher import _kline_cache
-                for k, entry in list((_kline_cache or {}).items()):
-                    if isinstance(k, tuple) and len(k) >= 2 and str(k[1]).lower() in ("1d", "4h", "1h"):
-                        df = entry.get("df") if isinstance(entry, dict) else entry
-                        if isinstance(df, pd.DataFrame) and not df.empty and "close" in df.columns:
-                            sym = str(k[0]).upper()
-                            if sym not in closes_map:
-                                ser = df.set_index("timestamp")["close"] if "timestamp" in df.columns else df["close"]
-                                closes_map[sym] = pd.to_numeric(ser, errors="coerce").dropna()
-            except Exception as exc:
-                logger.debug("[AnalyticsLab] Crypto cache read skipped: %s", exc)
+        loaded = load_basket_closes_for_risk_xray(
+            mkt,
+            min_bars=20,
+            max_age_sec=0.0 if force_refresh else 900.0,
+            allow_fetch=True,
+            allow_stale=allow_stale,
+            timeout_sec=6.0,
+        )
+        closes_map: Dict[str, pd.Series] = loaded.get("closes_map") or {}
+        meta = {
+            "source": loaded.get("source", "NONE"),
+            "last_updated": loaded.get("last_updated"),
+            "sample_count": int(loaded.get("sample_count") or 0),
+            "age_seconds": loaded.get("age_seconds"),
+            "freshness_status": loaded.get("freshness_status", "DATA_UNAVAILABLE"),
+            "missing_symbols": loaded.get("missing_symbols") or [],
+        }
 
         if len(closes_map) < 2:
             return {
                 "available": False,
                 "market": mkt,
-                "reason": f"cached_series_below_2 (found {len(closes_map)}) — open {mkt} tab to warm cache",
+                "reason": f"{meta['freshness_status']} (found {len(closes_map)} series; need >= 2)",
                 "assets": [],
+                **meta,
                 "paper_only": True,
             }
         # Align by index (or integer tail if mixed tz/range)
@@ -90,6 +82,7 @@ async def get_risk_xray_route(
 
         res = compute_basket_risk_xray(df_c, min_history=20)
         res["market"] = mkt
+        res.update(meta)
         return res
 
     return await asyncio.to_thread(_compute)

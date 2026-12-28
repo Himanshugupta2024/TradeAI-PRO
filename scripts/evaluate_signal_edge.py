@@ -44,7 +44,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agents.backtester.costs import DELIVERY
-from agents.backtester.validation_stats import compute_deflated_sharpe
+from agents.backtester.engine import compute_trade_metrics
+from agents.backtester.execution_simulator import simulate_bar_exit_path
+from agents.backtester.validation_stats import (
+    compute_deflated_sharpe,
+    purged_chronological_splits,
+)
 from agents.execution.contract_specs import (
     ContractSpec,
     compute_roundtrip_cost_breakdown,
@@ -414,173 +419,39 @@ def _simulate_trade_path(
     cost_pct: float,
     spec: Optional[ContractSpec] = None,
     fee_bps_rt: Optional[float] = None,
+    v: Optional[List[float]] = None,
+    symbol: str = "",
+    market: str = "",
+    scenario: Optional[str] = None,
+    entry_timing: str = "signal_close",
+    bar_seconds: float = 3600.0,
+    funding_rate_per_interval: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Simulate a single trade path conservatively (SL-first + gap-through open fills)."""
-    n = len(c)
-    risk = abs(entry - sl)
-    cur_sl = sl
-    tp1_hit = False
-    bars_to_sl: Optional[int] = None
-    bars_to_tp1: Optional[int] = None
-    bars_to_tp2: Optional[int] = None
-    max_adv_px = 0.0
-    max_fav_px = 0.0
-
-    horizon_end = min(n, idx + 1 + max_hold)
-    exit_idx = min(n - 1, idx + max_hold)
-    exit_px = float(c[exit_idx])
-    exit_reason = "TIME_EXIT"
-
-    for k in range(idx + 1, horizon_end):
-        bar_open = float(o[k])
-        bar_hi = float(h[k])
-        bar_lo = float(l[k])
-        if direction == "LONG":
-            if bar_open <= cur_sl:
-                max_adv_px = max(max_adv_px, max(0.0, entry - bar_open))
-                max_fav_px = max(max_fav_px, max(0.0, bar_open - entry))
-                exit_px = bar_open  # Gap-through worse fill
-                exit_idx = k
-                exit_reason = "BE_TRAIL_EXIT" if tp1_hit else "GAP_SL_HIT"
-                if not tp1_hit:
-                    bars_to_sl = k - idx
-                break
-            if bar_lo <= cur_sl:
-                # Conservative SL-first: ignore bar_hi on stopped-out bar
-                max_adv_px = max(max_adv_px, max(0.0, entry - cur_sl))
-                exit_px = cur_sl
-                exit_idx = k
-                exit_reason = "BE_TRAIL_EXIT" if tp1_hit else "SL_HIT"
-                if not tp1_hit:
-                    bars_to_sl = k - idx
-                break
-            max_adv_px = max(max_adv_px, max(0.0, entry - bar_lo))
-        else:
-            if bar_open >= cur_sl:
-                max_adv_px = max(max_adv_px, max(0.0, bar_open - entry))
-                max_fav_px = max(max_fav_px, max(0.0, entry - bar_open))
-                exit_px = bar_open  # Gap-through worse fill
-                exit_idx = k
-                exit_reason = "BE_TRAIL_EXIT" if tp1_hit else "GAP_SL_HIT"
-                if not tp1_hit:
-                    bars_to_sl = k - idx
-                break
-            if bar_hi >= cur_sl:
-                max_adv_px = max(max_adv_px, max(0.0, cur_sl - entry))
-                exit_px = cur_sl
-                exit_idx = k
-                exit_reason = "BE_TRAIL_EXIT" if tp1_hit else "SL_HIT"
-                if not tp1_hit:
-                    bars_to_sl = k - idx
-                break
-            max_adv_px = max(max_adv_px, max(0.0, bar_hi - entry))
-
-        if not tp1_hit:
-            hit1 = (bar_hi >= tp1) if direction == "LONG" else (bar_lo <= tp1)
-            max_fav_px = max(max_fav_px, max(0.0, (bar_hi - entry) if direction == "LONG" else (entry - bar_lo)))
-            if hit1:
-                tp1_hit = True
-                bars_to_tp1 = k - idx
-                cur_sl = entry
-        else:
-            hit2 = (bar_hi >= tp2) if direction == "LONG" else (bar_lo <= tp2)
-            if hit2:
-                max_fav_px = max(max_fav_px, max(0.0, (tp2 - entry) if direction == "LONG" else (entry - tp2)))
-                exit_px = tp2
-                exit_idx = k
-                exit_reason = "TP2_HIT"
-                bars_to_tp2 = k - idx
-                break
-            max_fav_px = max(max_fav_px, max(0.0, (bar_hi - entry) if direction == "LONG" else (entry - bar_lo)))
-
-    if spec is not None:
-        sim_in = simulate_realistic_fill(direction, entry, spec=spec, is_entry=True)
-        entry_fill = float(sim_in["fill_price"]) or entry
-        sim_out = simulate_realistic_fill(direction, exit_px, spec=spec, is_entry=False)
-        exit_fill = float(sim_out["fill_price"]) or exit_px
-        if scale_pct > 0 and tp1_hit:
-            w1 = scale_pct / 100.0
-            sim_tp1 = simulate_realistic_fill(direction, tp1, spec=spec, is_entry=False)
-            tp1_fill = float(sim_tp1["fill_price"]) or tp1
-            p1_pts = (tp1_fill - entry_fill) if direction == "LONG" else (entry_fill - tp1_fill)
-            p2_pts = (exit_fill - entry_fill) if direction == "LONG" else (entry_fill - exit_fill)
-            gross_pts = w1 * p1_pts + (1.0 - w1) * p2_pts
-        else:
-            gross_pts = (exit_fill - entry_fill) if direction == "LONG" else (entry_fill - exit_fill)
-        eff_fee_bps = float(fee_bps_rt) if fee_bps_rt is not None else float(spec.taker_fee_bps_per_side * 2)
-        fee_pts = ((entry_fill + exit_fill) / 2.0) * (eff_fee_bps / 10000.0)
-        net_r = (gross_pts - fee_pts) / risk
-        slip_spread_bps_rt = round(
-            float(sim_in["half_spread_bps"] + sim_in["slippage_bps"] + sim_out["half_spread_bps"] + sim_out["slippage_bps"]),
-            2,
-        )
-    else:
-        entry_fill = entry
-        exit_fill = exit_px
-        if scale_pct > 0 and tp1_hit:
-            w1 = scale_pct / 100.0
-            p1_pts = (tp1 - entry) if direction == "LONG" else (entry - tp1)
-            p2_pts = (exit_px - entry) if direction == "LONG" else (entry - exit_px)
-            gross_pts = w1 * p1_pts + (1.0 - w1) * p2_pts
-        else:
-            gross_pts = (exit_px - entry) if direction == "LONG" else (entry - exit_px)
-        eff_fee_bps = round(cost_pct * 100.0, 2)
-        cost_pts = entry * (cost_pct / 100.0)
-        net_r = (gross_pts - cost_pts) / risk
-        slip_spread_bps_rt = 0.0
-
-    rr_planned = round(abs(tp1 - entry) / risk, 2) if risk > 0 else 0.0
-    # Explicit raw (before-cost) vs cost vs after-cost R accounting
-    if scale_pct > 0 and tp1_hit:
-        w1 = scale_pct / 100.0
-        raw_p1 = (tp1 - entry) if direction == "LONG" else (entry - tp1)
-        raw_p2 = (exit_px - entry) if direction == "LONG" else (entry - exit_px)
-        raw_gross_pts = w1 * raw_p1 + (1.0 - w1) * raw_p2
-    else:
-        raw_gross_pts = (exit_px - entry) if direction == "LONG" else (entry - exit_px)
-    gross_r = raw_gross_pts / risk if risk > 0 else 0.0
-    cost_r_realized = gross_r - net_r
-
-    if direction == "LONG":
-        risk_fill = entry_fill - sl
-        rr_at_fill = round((tp1 - entry_fill) / risk_fill, 2) if risk_fill > 0 else 0.0
-    else:
-        risk_fill = sl - entry_fill
-        rr_at_fill = round((entry_fill - tp1) / risk_fill, 2) if risk_fill > 0 else 0.0
-
-    post_sl_outcome: Optional[str] = None
-    post_sl_tp1_bars: Optional[int] = None
-    post_sl_bars_checked = 0
-    if exit_reason in ("SL_HIT", "GAP_SL_HIT"):
-        post_sl_outcome, post_sl_tp1_bars, post_sl_bars_checked = _evaluate_post_sl_outcome(
-            h, l, direction, tp1, exit_idx, idx, max_hold
-        )
-
-    return {
-        "exit_idx": exit_idx,
-        "exit_px": exit_px,
-        "fill": entry_fill,
-        "exit_fill": exit_fill,
-        "rr_planned": rr_planned,
-        "rr_at_fill": rr_at_fill,
-        "fees_bps_rt": round(eff_fee_bps, 2),
-        "slippage_spread_bps_rt": slip_spread_bps_rt,
-        "exit_reason": exit_reason,
-        "hold_bars": max(1, exit_idx - idx),
-        "gross_r": gross_r,
-        "cost_r": cost_r_realized,
-        "net_r": net_r,
-        "mae_price": round(max_adv_px, 8),
-        "mae_r": round(max_adv_px / risk, 4),
-        "mfe_price": round(max_fav_px, 8),
-        "mfe_r": round(max_fav_px / risk, 4),
-        "bars_to_sl": bars_to_sl,
-        "bars_to_tp1": bars_to_tp1,
-        "bars_to_tp2": bars_to_tp2,
-        "post_sl_outcome": post_sl_outcome,
-        "post_sl_tp1_bars": post_sl_tp1_bars,
-        "post_sl_bars_checked": post_sl_bars_checked,
-    }
+    """Delegate trade path simulation to shared `agents.backtester.execution_simulator`."""
+    use_real = (spec is not None) or (scenario is not None)
+    return simulate_bar_exit_path(
+        o, h, l, c,
+        v=v,
+        idx=idx,
+        direction=direction,
+        entry=entry,
+        sl=sl,
+        tp1=tp1,
+        tp2=tp2,
+        max_hold=max_hold,
+        scale_pct=scale_pct,
+        cost_pct=cost_pct,
+        symbol=symbol,
+        market=market,
+        spec=spec,
+        fee_bps_rt=fee_bps_rt,
+        scenario=scenario or "BASE",
+        use_realistic_fills=use_real,
+        entry_timing=entry_timing,
+        bar_seconds=bar_seconds,
+        funding_rate_per_interval=funding_rate_per_interval,
+        evaluate_post_sl_fn=_evaluate_post_sl_outcome,
+    )
 
 
 def _call_dynamic_plan(kwargs: Dict[str, Any], max_sl_atr: Optional[float]) -> Dict[str, Any]:
@@ -642,6 +513,9 @@ def _simulate_variant(
     historical_news: Optional[List[Dict[str, Any]]] = None,
     historical_events: Optional[List[Dict[str, Any]]] = None,
     use_realistic_fills: bool = False,
+    execution_scenario: Optional[str] = None,
+    entry_timing: str = "signal_close",
+    cost_bps_rt_override: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     o, h, l, c, v = bars["o"], bars["h"], bars["l"], bars["c"], bars["v"]
     ts_list: List[datetime] = bars.get("t") or [datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(hours=i) for i in range(len(c))]
@@ -650,7 +524,12 @@ def _simulate_variant(
     cooldown_until = 0
     start_idx = 205 if n > 230 else 45
     mkt_cap_atr = MAX_SL_ATR_BY_MARKET.get(market.upper(), 3.2)
-    bt_spec, bt_fee_bps_rt = _resolve_bt_spec(symbol, market) if use_realistic_fills else (None, None)
+    eff_realistic = bool(use_realistic_fills or execution_scenario is not None)
+    eff_scenario = execution_scenario or ("BASE" if eff_realistic else None)
+    bt_spec, bt_fee_bps_rt = _resolve_bt_spec(symbol, market) if eff_realistic else (None, None)
+    if cost_bps_rt_override is not None:
+        bt_fee_bps_rt = float(cost_bps_rt_override)
+    bar_secs = float(_INTERVAL_SECONDS.get(str(timeframe or "1h").lower(), 3600))
     has_news_archive = historical_news is not None or historical_events is not None
 
     is_baseline = variant in ("RAW_TL", "CURRENT_TL", "V2_FILTERED", "V2_OB_CONF")
@@ -811,13 +690,22 @@ def _simulate_variant(
 
         sim = _simulate_trade_path(
             o, h, l, c,
+            v=v,
             idx=idx, direction=direction, entry=entry, sl=sl, tp1=tp1, tp2=tp2,
             max_hold=max_hold, scale_pct=scale_pct, cost_pct=cost_pct,
             spec=bt_spec, fee_bps_rt=bt_fee_bps_rt,
+            symbol=symbol, market=market, scenario=eff_scenario,
+            entry_timing=entry_timing, bar_seconds=bar_secs,
         )
+        if not sim.get("filled", True):
+            continue
         trades.append({
             "idx": idx,
+            "entry_idx": sim.get("entry_idx", idx),
+            "exit_idx": sim.get("exit_idx", idx),
             "decision_ts": decision_dt.isoformat(),
+            "entry_ts": ts_list[sim["entry_idx"]].isoformat() if isinstance(sim.get("entry_idx"), int) and sim["entry_idx"] < len(ts_list) else decision_dt.isoformat(),
+            "exit_ts": ts_list[sim["exit_idx"]].isoformat() if isinstance(sim.get("exit_idx"), int) and sim["exit_idx"] < len(ts_list) else decision_dt.isoformat(),
             "symbol": symbol,
             "timeframe": timeframe,
             "scanner": variant,
@@ -825,8 +713,11 @@ def _simulate_variant(
             "regime": regime,
             "quality_score": quality_score,
             "entry": entry,
+            "planned_entry": sim.get("planned_entry", entry),
             "fill": sim["fill"],
             "exit_fill": sim["exit_fill"],
+            "filled_qty": sim.get("filled_qty", 1.0),
+            "fill_status": sim.get("fill_status", "FILLED"),
             "sl": sl,
             "tp1": tp1,
             "tp2": tp2,
@@ -834,9 +725,18 @@ def _simulate_variant(
             "rr_at_fill": sim["rr_at_fill"],
             "fees_bps_rt": sim["fees_bps_rt"],
             "slippage_spread_bps_rt": sim["slippage_spread_bps_rt"],
+            "impact_bps_rt": sim.get("impact_bps_rt", 0.0),
+            "funding_status": sim.get("funding_status", "NOT_APPLICABLE"),
+            "quote_mode": sim.get("quote_mode", ""),
+            "impact_status": sim.get("impact_status", ""),
             "news_flag": news_flag,
             "hold_bars": sim["hold_bars"],
             "exit_reason": sim["exit_reason"],
+            "gross_r": sim.get("gross_r", sim["net_r"]),
+            "fee_r": sim.get("fee_r", 0.0),
+            "spread_slip_r": sim.get("spread_slip_r", 0.0),
+            "funding_r": sim.get("funding_r", 0.0),
+            "cost_r": sim.get("cost_r", 0.0),
             "net_r": sim["net_r"],
             "mae_price": sim["mae_price"],
             "mae_r": sim["mae_r"],
@@ -876,139 +776,19 @@ def _bucket_sl_stats(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _summarize(trades: List[Dict[str, Any]], *, n_trials: int = 7) -> Dict[str, Any]:
-    n = len(trades)
-    if n == 0:
-        return {
-            "trades": 0, "status": "INSUFFICIENT_SAMPLE", "win_rate_pct": 0.0, "expectancy_r": 0.0,
-            "total_r": 0.0, "profit_factor": None, "max_dd_r": 0.0, "avg_dd_r": 0.0,
-            "sharpe": None, "sortino": None, "calmar": None, "dsr": None, "overfit_risk": "UNKNOWN",
-            "avg_hold_bars": 0.0, "max_consec_wins": 0, "max_consec_losses": 0, "exit_dist": {},
-            "sl_hit_pct": 0.0, "tp1_hit_pct": 0.0, "tp2_hit_pct": 0.0,
-            "avg_time_to_sl": None, "avg_time_to_tp": None, "avg_time_to_tp2": None,
-            "avg_mae_r": 0.0, "avg_mfe_r": 0.0,
-            "stopped_then_tp_count": 0, "stopped_invalidated_count": 0, "stopped_then_tp_rate_pct": None,
-            "by_symbol": {}, "by_regime": {}, "by_timeframe": {},
-            "equity_curve": [], "dd_curve": [],
-        }
-    rs = [t["net_r"] for t in trades]
-    wins = [r for r in rs if r > 0]
-    losses = [abs(r) for r in rs if r < 0]
-    pf = (sum(wins) / sum(losses)) if losses else None
-    eq = peak = max_dd = 0.0
-    dds: List[float] = []
-    cw = cl = mcw = mcl = 0
-    exit_dist: Dict[str, int] = defaultdict(int)
-    sym_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    reg_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    tf_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-
-    sl_times: List[int] = []
-    tp1_times: List[int] = []
-    tp2_times: List[int] = []
-    stopped_then_tp = 0
-    stopped_inv = 0
-
-    for t in trades:
-        r = t["net_r"]
-        eq += r
-        peak = max(peak, eq)
-        dd = peak - eq
-        max_dd = max(max_dd, dd)
-        dds.append(dd)
-        if r > 0:
-            cw += 1; cl = 0; mcw = max(mcw, cw)
-        else:
-            cl += 1; cw = 0; mcl = max(mcl, cl)
-        exit_dist[t.get("exit_reason", "OTHER")] += 1
-        sym_buckets[str(t.get("symbol", "UNKNOWN"))].append(t)
-        reg_buckets[str(t.get("regime", "UNKNOWN"))].append(t)
-        tf_buckets[str(t.get("timeframe", "UNKNOWN"))].append(t)
-        if t.get("bars_to_sl") is not None:
-            sl_times.append(int(t["bars_to_sl"]))
-        if t.get("bars_to_tp1") is not None:
-            tp1_times.append(int(t["bars_to_tp1"]))
-        if t.get("bars_to_tp2") is not None:
-            tp2_times.append(int(t["bars_to_tp2"]))
-        if t.get("post_sl_outcome") == "STOPPED_OUT_THEN_TARGET_REACHED":
-            stopped_then_tp += 1
-        elif t.get("post_sl_outcome") == "STOPPED_OUT_AND_TRADE_INVALIDATED":
-            stopped_inv += 1
-
-    sl_hits = len(sl_times)
-    tp1_hits = len(tp1_times)
-    tp2_hits = exit_dist.get("TP2_HIT", 0)
-    mean_r = sum(rs) / n
-    sd_r = statistics.stdev(rs) if n >= 2 else 0.0
-    down_vals = [r for r in rs if r < 0]
-    down_sd = math.sqrt(sum(r * r for r in down_vals) / max(1, len(down_vals))) if down_vals else 0.0
-    sharpe = (mean_r / sd_r) if sd_r > 0 else 0.0
-    sortino = (mean_r / down_sd) if down_sd > 0 else None
-    calmar = (eq / max_dd) if max_dd > 0 else None
-    dsr_info = compute_deflated_sharpe(sharpe, n_obs=n, n_trials=n_trials)
-    eq_pts: List[float] = []
-    dd_pts: List[float] = []
-    run_eq = run_peak = 0.0
-    for r in rs:
-        run_eq += r
-        run_peak = max(run_peak, run_eq)
-        eq_pts.append(round(run_eq, 3))
-        dd_pts.append(round(run_peak - run_eq, 3))
-    if len(eq_pts) > 120:
-        step = len(eq_pts) / 120.0
-        idxs = sorted({min(len(eq_pts) - 1, int(i * step)) for i in range(120)} | {len(eq_pts) - 1})
-        eq_pts = [eq_pts[i] for i in idxs]
-        dd_pts = [dd_pts[i] for i in idxs]
-    return {
-        "trades": n,
-        "status": "OK" if n >= 30 else "INSUFFICIENT_SAMPLE",
-        "win_rate_pct": round(len(wins) / n * 100.0, 1),
-        "expectancy_r": round(mean_r, 3),
-        "total_r": round(eq, 2),
-        "profit_factor": round(pf, 2) if pf is not None else None,
-        "max_dd_r": round(max_dd, 2),
-        "avg_dd_r": round(sum(dds) / len(dds), 2),
-        "sharpe": round(sharpe, 3),
-        "sortino": round(sortino, 3) if sortino is not None else None,
-        "calmar": round(calmar, 3) if calmar is not None else None,
-        "dsr": dsr_info.get("dsr"),
-        "overfit_risk": dsr_info.get("overfit_risk"),
-        "avg_hold_bars": round(sum(t.get("hold_bars", 1) for t in trades) / n, 1),
-        "max_consec_wins": mcw,
-        "max_consec_losses": mcl,
-        "exit_dist": dict(exit_dist),
-        "sl_hit_pct": round(sl_hits / n * 100.0, 1),
-        "tp1_hit_pct": round(tp1_hits / n * 100.0, 1),
-        "tp2_hit_pct": round(tp2_hits / n * 100.0, 1),
-        "avg_time_to_sl": round(sum(sl_times) / sl_hits, 2) if sl_hits else None,
-        "avg_time_to_tp": round(sum(tp1_times) / tp1_hits, 2) if tp1_hits else None,
-        "avg_time_to_tp2": round(sum(tp2_times) / len(tp2_times), 2) if tp2_times else None,
-        "avg_mae_r": round(sum(float(t.get("mae_r") or 0.0) for t in trades) / n, 3),
-        "avg_mfe_r": round(sum(float(t.get("mfe_r") or 0.0) for t in trades) / n, 3),
-        "stopped_then_tp_count": stopped_then_tp,
-        "stopped_invalidated_count": stopped_inv,
-        "stopped_then_tp_rate_pct": round(stopped_then_tp / sl_hits * 100.0, 1) if sl_hits else None,
-        "by_symbol": {k: _bucket_sl_stats(v) for k, v in sorted(sym_buckets.items())},
-        "by_regime": {k: _bucket_sl_stats(v) for k, v in sorted(reg_buckets.items())},
-        "by_timeframe": {k: _bucket_sl_stats(v) for k, v in sorted(tf_buckets.items())},
-        "equity_curve": eq_pts,
-        "dd_curve": dd_pts,
-    }
+def _summarize(trades: List[Dict[str, Any]], *, n_trials: int = 5) -> Dict[str, Any]:
+    """Delegate summary metrics to shared `agents.backtester.engine.compute_trade_metrics`."""
+    return compute_trade_metrics(trades, n_trials=n_trials, bucket_fn=_bucket_sl_stats)
 
 
-def _chronological_splits(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
-    ordered = sorted(trades, key=lambda x: x.get("decision_ts", ""))
-    n = len(ordered)
-    if n < 15:
-        return {"status": "INSUFFICIENT_VALIDATION", "is": _summarize(ordered), "val": None, "oos": None}
-    i1 = int(n * 0.60)
-    i2 = int(n * 0.80)
-    return {
-        "status": "SPLIT_60_20_20",
-        "is": _summarize(ordered[:i1]),
-        "val": _summarize(ordered[i1:i2]),
-        "oos": _summarize(ordered[i2:]),
-    }
+def _chronological_splits(trades: List[Dict[str, Any]], *, n_trials: int = 5, purge_bars: int = 0) -> Dict[str, Any]:
+    """Delegate chronological split + overlap purging to shared `validation_stats.purged_chronological_splits`."""
+    return purged_chronological_splits(
+        trades,
+        n_trials=n_trials,
+        purge_bars=purge_bars,
+        summarize_fn=_summarize,
+    )
 
 
 def _detect_ob_setup_at(

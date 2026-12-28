@@ -46,9 +46,9 @@
         setText('kpiTrades', String(data.total_trades || 0));
         setText('kpiWinRate', pct(data.win_rate_pct));
         setText('kpiPnl', signedMoney(data.pnl));
-        setText('kpiPf', data.profit_factor == null ? '—' : Number(data.profit_factor).toFixed(2));
+        setText('kpiPf', (data.sample_tier === 'INSUFFICIENT_SAMPLE' || data.profit_factor == null) ? '—' : Number(data.profit_factor).toFixed(2));
         setText('kpiDrawdown', pct(data.max_drawdown_pct));
-        setText('kpiExpectancy', signedMoney((Number(data.pnl || 0) / Math.max(Number(data.total_trades || 1), 1))));
+        setText('kpiExpectancy', signedMoney(data.expectancy_inr != null ? data.expectancy_inr : (Number(data.pnl || 0) / Math.max(Number(data.total_trades || 1), 1))));
 
         var pnlEl = document.getElementById('kpiPnl');
         if (pnlEl) pnlEl.className = 'kpi-value ' + (Number(data.pnl) >= 0 ? 'pos' : 'neg');
@@ -59,9 +59,25 @@
                 sample.textContent = 'Sample valid · ' + data.total_trades + ' trades';
                 sample.className = 'badge badge-ok';
             } else {
-                sample.textContent = 'Insufficient sample · ' + (data.total_trades || 0) + ' / ' + (data.min_sample || 100) + ' trades';
+                sample.textContent = (data.sample_tier || 'INSUFFICIENT_SAMPLE') + ' · ' + (data.total_trades || 0) + ' / ' + (data.min_sample || 100) + ' trades';
                 sample.className = 'badge badge-warn';
             }
+        }
+        var reconBadge = document.getElementById('reconBadge');
+        if (reconBadge) {
+            var rs = String(data.reconciliation_status || 'NOT_CHECKED');
+            reconBadge.textContent = 'PAPER_FORWARD · ' + (data.calculation_version || 'pnl_v1.0') + ' · ' + rs;
+            reconBadge.className = 'badge ' + (rs === 'UNRECONCILED_EQUITY' ? 'badge-sebi' : 'badge-ok');
+        }
+        var heatWrap = document.getElementById('trMonthlyHeatmap');
+        if (heatWrap) {
+            var hm = data.monthly_heatmap || [];
+            heatWrap.innerHTML = hm.length
+                ? hm.map(function (m) {
+                    var cls = Number(m.pnl) >= 0 ? 'badge-ok' : 'badge-sebi';
+                    return '<span class="badge ' + cls + '" style="font-family:var(--mono);">' + esc(m.month) + ': ' + signedMoney(m.pnl) + '</span>';
+                }).join(' ')
+                : '<span style="color:var(--muted);font-size:.76rem;">No monthly records yet.</span>';
         }
 
         setText('asOf', data.as_of ? new Date(data.as_of).toLocaleString('en-IN', {

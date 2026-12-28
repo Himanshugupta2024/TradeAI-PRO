@@ -57,18 +57,11 @@ def generate_windows(
     train_days: int = 365,
     test_days: int = 90,
     step_days: int = 90,
+    embargo_days: int = 0,
 ) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
     """
-    Generate walk-forward train/test DataFrame splits.
-
-    Args:
-        df: Full dataset with 'timestamp' column
-        train_days: Number of days in each training window
-        test_days: Number of days in each test window
-        step_days: How many days to slide forward between windows
-
-    Returns:
-        List of (train_df, test_df) tuple pairs
+    Generate walk-forward train/test DataFrame splits with optional embargo gap
+    so overlapping trade horizons cannot leak from train into test.
     """
     if df.empty or "timestamp" not in df.columns:
         return []
@@ -76,6 +69,7 @@ def generate_windows(
     df = df.sort_values("timestamp").reset_index(drop=True)
     start = df["timestamp"].iloc[0]
     end = df["timestamp"].iloc[-1]
+    embargo = pd.Timedelta(days=max(0, int(embargo_days or 0)))
 
     windows = []
     cursor = start
@@ -83,7 +77,7 @@ def generate_windows(
     while True:
         train_start = cursor
         train_end = train_start + pd.Timedelta(days=train_days)
-        test_start = train_end
+        test_start = train_end + embargo
         test_end = test_start + pd.Timedelta(days=test_days)
 
         if test_end > end:
@@ -101,7 +95,7 @@ def generate_windows(
 
         cursor += pd.Timedelta(days=step_days)
 
-        if cursor + pd.Timedelta(days=train_days) > end:
+        if cursor + pd.Timedelta(days=train_days) + embargo > end:
             break
 
     return windows
@@ -114,31 +108,16 @@ def run_walk_forward(
     train_days: int = 365,
     test_days: int = 90,
     step_days: int = 90,
+    embargo_days: int = 0,
+    n_trials: int = 1,
 ) -> WalkForwardResult:
     """
-    Run walk-forward validation.
-
-    The signal_generator is a callable:
-        signal_generator(train_df, test_df) -> test_df_with_signals
-
-    It receives the training data (to optimize/train on) and the test data,
-    and must return the test_df with 'signal', 'stop_loss', and 'target' columns populated.
-
-    Args:
-        df: Full historical DataFrame
-        signal_generator: Callable(train_df, test_df) -> test_df_with_signals
-        backtester: Backtester instance (uses defaults if None)
-        train_days: Training window size
-        test_days: Test window size
-        step_days: Step between windows
-
-    Returns:
-        WalkForwardResult with per-window and combined metrics
+    Run walk-forward validation with optional embargo gap and consistent `n_trials`.
     """
     if backtester is None:
         backtester = Backtester()
 
-    windows = generate_windows(df, train_days, test_days, step_days)
+    windows = generate_windows(df, train_days, test_days, step_days, embargo_days=embargo_days)
 
     if not windows:
         return WalkForwardResult(windows=[], combined_result=BacktestResult())
@@ -167,7 +146,7 @@ def run_walk_forward(
         wf_windows.append(wf_window)
         all_trades.extend(result.trades)
 
-    # Compute combined OOS metrics
-    combined = backtester._compute_metrics(all_trades, backtester.initial_capital)
+    # Compute combined OOS metrics with shared n_trials
+    combined = backtester._compute_metrics(all_trades, backtester.initial_capital, n_trials=n_trials)
 
     return WalkForwardResult(windows=wf_windows, combined_result=combined)

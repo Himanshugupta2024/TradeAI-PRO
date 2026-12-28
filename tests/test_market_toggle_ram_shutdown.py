@@ -244,3 +244,78 @@ def test_get_model_status_skips_ml_imports_when_nse_disabled(monkeypatch):
     assert st["last_inference"] is None
     assert "ML Standby" in st["badge_short"]
 
+
+def test_binance_fetcher_singleton_and_locked_load_markets(monkeypatch):
+    import concurrent.futures
+    import time as _t
+    import agents.data_ingestion.binance_fetcher as bf
+
+    monkeypatch.setattr(bf, "_SHARED_EXCHANGE", None)
+    monkeypatch.setattr(bf, "_SPOT_MARKETS_CACHE", set())
+    monkeypatch.setattr(bf, "_SPOT_MARKETS_CACHE_AT", 0.0)
+
+    created = []
+
+    class _FakeBinance:
+        def __init__(self, cfg):
+            created.append(self)
+            self.load_calls = 0
+
+        def load_markets(self):
+            self.load_calls += 1
+            _t.sleep(0.05)
+            return {"BTC/USDT": {}, "ETH/USDT": {}}
+
+    monkeypatch.setattr(bf.ccxt, "binance", _FakeBinance)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        instances = list(ex.map(lambda _: bf._init_exchange(), range(8)))
+    assert len(created) == 1
+    assert all(x is instances[0] for x in instances)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(lambda _: bf._get_spot_markets(instances[0]), range(8)))
+    assert instances[0].load_calls == 1
+    assert all("BTC/USDT" in r for r in results)
+
+
+def test_dexscreener_reuses_client_and_caches_pair(monkeypatch):
+    import agents.data_ingestion.dexscreener_client as dx
+
+    monkeypatch.setattr(dx, "_DEX_PAIR_CACHE", {})
+    calls = []
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "pairs": [
+                    {
+                        "baseToken": {"symbol": "PEPE"},
+                        "quoteToken": {"symbol": "USDT"},
+                        "liquidity": {"usd": 500000},
+                        "volume": {"h24": 100000},
+                    }
+                ]
+            }
+
+    async def _run():
+        c1 = dx._get_dex_client()
+        c2 = dx._get_dex_client()
+        assert c1 is c2
+
+        async def _fake_get(url):
+            calls.append(url)
+            return _Resp()
+
+        monkeypatch.setattr(c1, "get", _fake_get)
+        p1 = await dx.fetch_dex_pair_data("PEPE")
+        p2 = await dx.fetch_dex_pair_data("PEPE")
+        assert p1 == p2
+        assert p1 is not None and p1["liquidity"]["usd"] == 500000
+        assert len(calls) == 1
+
+    asyncio.run(_run())
+
+

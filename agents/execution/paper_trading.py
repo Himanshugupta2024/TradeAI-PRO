@@ -1643,7 +1643,40 @@ class PaperTradingEngine:
                 "unconverted_legacy_trades": [],
             }
 
-        # Quarantine unconverted FX and corrupted/anomalous legacy rows from all statistics
+        # Route ALL P&L, win/loss/BE, daily buckets, equity ledger, drawdown, and sample
+        # reliability through the single canonical analytics engine (NET_OF_MODELED_COSTS).
+        from agents.analytics.performance_calculator import aggregate_trades_pnl
+        from agents.analytics.equity_ledger import build_equity_ledger
+        from agents.analytics.drawdown_analyzer import analyze_drawdown
+        from agents.analytics.sample_quality import evaluate_sample_quality
+        from agents.analytics.performance_reconciliation import reconcile_equity_state
+
+        agg = aggregate_trades_pnl(closed, open_unrealized_inr=equity_info["unrealized_pnl"])
+        ledger = build_equity_ledger(
+            initial_capital=self.initial_capital,
+            closed_trades=closed,
+            capital_events=getattr(self, "capital_events", None),
+            unrealized_pnl=equity_info["unrealized_pnl"],
+        )
+        dd_info = analyze_drawdown(ledger["curve"])
+        sq = evaluate_sample_quality(
+            net_pnls=agg["net_pnls"],
+            win_pnls=agg["win_pnls"],
+            loss_pnls=agg["loss_pnls"],
+            daily_pnl_map=agg["daily_pnl"],
+            initial_capital=self.initial_capital,
+            unmodeled_cost_count=len(agg["unmodeled_cost_trade_ids"]),
+        )
+        recon = reconcile_equity_state(
+            ledger=ledger,
+            persisted_capital=self.capital,
+            persisted_equity_history=self.equity_history,
+            persisted_daily_pnl=self._daily_pnl,
+            canonical_daily_pnl=agg["daily_pnl"],
+            unmodeled_cost_trade_ids=agg["unmodeled_cost_trade_ids"],
+        )
+
+        # Preserve excluded legacy lists for backward compatibility
         def _is_excluded_legacy(t):
             if getattr(t, "data_quality", "VALID") == "LEGACY_EXCLUDED":
                 return True
@@ -1653,91 +1686,59 @@ class PaperTradingEngine:
             qc = getattr(t, "quote_currency", None) or ("USDT" if "/" in str(getattr(t, "symbol", "")) else "INR")
             return getattr(t, "fx_status", "ACTIVE") == "LEGACY_UNCONVERTED" and qc != "INR"
 
-        inr_closed = [t for t in closed if not _is_excluded_legacy(t)]
         excluded_legacy = [t for t in closed if _is_excluded_legacy(t)]
         unconverted_legacy = [
             t for t in excluded_legacy
             if getattr(t, "fx_status", "ACTIVE") == "LEGACY_UNCONVERTED"
         ]
 
-        pnls = [self._trade_total_pnl(t) for t in inr_closed]
-        wins = [t for t in inr_closed if self._trade_total_pnl(t) > 1e-6]
-        losses = [t for t in inr_closed if self._trade_total_pnl(t) < -1e-6]
-        breakevens = [t for t in inr_closed if abs(self._trade_total_pnl(t)) <= 1e-6]
-        pnl_pcts = [t.pnl_pct for t in inr_closed]
-
-        # Equity curve for drawdown
-        equity = [self.initial_capital]
-        for pnl in pnls:
-            equity.append(equity[-1] + pnl)
-
-        import numpy as np
-        equity_arr = np.array(equity)
-        peak = np.maximum.accumulate(equity_arr)
-        drawdown = peak - equity_arr
-        max_dd = float(drawdown.max())
-        max_dd_pct = float((drawdown / peak).max() * 100) if peak.max() > 0 else 0
-
-        # Profit factor: undefined/None if gross_loss is 0
-        gross_profit = sum(p for p in pnls if p > 0)
-        gross_loss = abs(sum(p for p in pnls if p < 0))
-        profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else None
-
-        # Sharpe & Sortino ratio
-        # Annualized with sqrt(252) ONLY if >= 2 calendar daily returns exist
-        daily_pnls = [v for v in self._daily_pnl.values() if v != 0]
-        if len(daily_pnls) > 1:
-            base_cap = max(self.initial_capital, 1.0)
-            daily_returns = np.array(daily_pnls) / base_cap
-            mean_ret = np.mean(daily_returns)
-            std_ret = np.std(daily_returns, ddof=1)
-            sharpe = (mean_ret / std_ret) * np.sqrt(252) if std_ret > 0 else 0.0
-            downside = daily_returns[daily_returns < 0]
-            downside_std = np.std(downside, ddof=1) if len(downside) > 1 else std_ret
-            sortino = (mean_ret / downside_std) * np.sqrt(252) if downside_std > 0 else 0.0
-        elif len(pnl_pcts) > 1:
-            # Per-trade returns != daily returns: do NOT apply sqrt(252) annualization factor
-            returns = np.array(pnl_pcts) / 100.0
-            mean_ret = np.mean(returns)
-            std_ret = np.std(returns, ddof=1)
-            sharpe = round(mean_ret / std_ret, 2) if std_ret > 0 else 0.0
-            downside = returns[returns < 0]
-            downside_std = np.std(downside, ddof=1) if len(downside) > 1 else std_ret
-            sortino = round(mean_ret / downside_std, 2) if downside_std > 0 else 0.0
-        else:
-            sharpe = None
-            sortino = None
-
+        today_key = _today_ist()
         return {
-            "total_trades": len(inr_closed),
-            "sample_size": len(inr_closed),
+            "total_trades": agg["eligible_count"],
+            "sample_size": agg["eligible_count"],
             "raw_closed_trades": len(closed),
-            "winning_trades": len(wins),
-            "losing_trades": len(losses),
-            "breakeven_trades": len(breakevens),
-            "eligible_trades": len(inr_closed),
+            "winning_trades": agg["wins"],
+            "losing_trades": agg["losses"],
+            "breakeven_trades": agg["breakevens"],
+            "eligible_trades": agg["eligible_count"],
             "excluded_legacy_trades_count": len(excluded_legacy),
-            "win_rate": round(len(wins) / len(inr_closed) * 100, 1) if inr_closed else None,
+            "win_rate": round(sq["win_rate_pct"], 1) if sq["win_rate_pct"] is not None else None,
             "capital": round(self.capital, 2),
+            "authoritative_cash_equity": ledger["cash_equity"],
+            "authoritative_total_equity": ledger["ledger_equity"],
             "total_equity": equity_info["total_equity"],
             "unrealized_pnl": equity_info["unrealized_pnl"],
             "initial_capital": equity_info["initial_capital"],
             "deployed_margin": equity_info["deployed_margin"],
             "free_cash": equity_info["free_cash"],
-            "total_pnl": round(sum(pnls), 2),
+            "accounting_basis": agg["accounting_basis"],
+            "gross_pnl": agg["gross_pnl"],
+            "total_fees": agg["total_fees"],
+            "total_funding": agg["total_funding"],
+            "total_other_costs": agg["total_other_costs"],
+            "total_costs": agg["total_costs"],
+            "net_pnl": agg["net_realized_pnl"],
+            "total_pnl": agg["net_realized_pnl"],
             "raw_total_pnl": round(self.capital - self.initial_capital, 2),
-            "avg_pnl": round(sum(pnls) / len(pnls), 2) if pnls else 0.0,
-            "avg_win": round(np.mean([self._trade_total_pnl(t) for t in wins]), 2) if wins else 0.0,
-            "avg_loss": round(np.mean([self._trade_total_pnl(t) for t in losses]), 2) if losses else 0.0,
-            "best_trade": round(max(pnls), 2) if pnls else 0.0,
-            "worst_trade": round(min(pnls), 2) if pnls else 0.0,
+            "cost_coverage": agg["cost_coverage"],
+            "unmodeled_cost_trade_ids": agg["unmodeled_cost_trade_ids"],
+            "avg_pnl": sq["net_expectancy_inr"],
+            "avg_win": sq["avg_win_inr"],
+            "avg_loss": sq["avg_loss_inr"],
+            "median_trade_pnl": sq["median_trade_pnl_inr"],
+            "best_trade": sq["best_trade_inr"],
+            "worst_trade": sq["worst_trade_inr"],
             "consecutive_losses": self._consecutive_losses,
-            "daily_pnl": round(self._daily_pnl.get(_today_ist(), 0), 2),
-            "sharpe_ratio": round(sharpe, 2) if sharpe is not None else None,
-            "sortino_ratio": round(sortino, 2) if sortino is not None else None,
-            "max_drawdown": round(max_dd, 2),
-            "max_drawdown_pct": round(max_dd_pct, 1),
-            "profit_factor": profit_factor,
+            "daily_pnl": round(agg["daily_pnl"].get(today_key, 0.0), 2),
+            "sharpe_ratio": sq["sharpe_ratio"],
+            "sortino_ratio": sq["sortino_ratio"],
+            "sharpe_basis": sq["sharpe_basis"],
+            "return_observations_count": sq["return_observations_count"],
+            "max_drawdown": dd_info["max_drawdown_inr"],
+            "max_drawdown_pct": dd_info["max_drawdown_pct"],
+            "profit_factor": sq["profit_factor"],
+            "sample_status": sq["sample_status"],
+            "reconciliation_status": recon["status"],
             "open_trades": len([t for t in self.trades if t.status == "OPEN"]),
             "max_open_positions": max_open,
             "excluded_legacy_trades": [

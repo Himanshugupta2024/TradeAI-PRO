@@ -125,7 +125,7 @@ async def serve_crypto():
 
 _meme_cache: dict = {"payload": None, "timestamp": 0.0}
 
-_MEME_CACHE_TTL_SEC: float = 60.0
+_MEME_CACHE_TTL_SEC: float = 300.0
 
 _meme_refresh_lock = asyncio.Lock()
 
@@ -1032,7 +1032,7 @@ async def _compute_meme_signals_raw():
 
     discovered_set = set(discovered_bases)
 
-    _meme_sem = asyncio.Semaphore(8)
+    _meme_sem = asyncio.Semaphore(3)
 
     async def _bounded_kline(b: str):
         async with _meme_sem:
@@ -2191,9 +2191,17 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
     def _hero_signal(
 
-        sym: str, ticker: dict, closes: list[float], volumes: list[float]
+        sym: str, ticker: dict, closes: list[float], volumes: list[float], weights: dict | None = None
 
     ) -> dict:
+
+        w = weights or {}
+        w_rsi = float(w.get("RSI_BOUNCE", 1.0) or 1.0)
+        w_macd = float(w.get("MACD_CROSS", 1.0) or 1.0)
+        w_ema = float(w.get("EMA_CROSS", 1.0) or 1.0)
+        w_div = float(w.get("DIVERGENCE", 1.0) or 1.0)
+        w_vol = float(w.get("VOLUME_SPIKE", 1.0) or 1.0)
+        w_comb = max(0.5, min(1.5, float(w.get("COMBINED", 1.0) or 1.0)))
 
         pct = float(ticker.get("priceChangePercent") or 0.0)
 
@@ -2223,7 +2231,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         if rsi is not None:
 
-            rsi_component = max(-1.2, min(1.2, (50.0 - rsi) / 16.0))
+            rsi_component = max(-1.2, min(1.2, (50.0 - rsi) / 16.0)) * w_rsi
 
             score += rsi_component
 
@@ -2235,7 +2243,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
                 reasons.append(f"RSI {rsi:.1f} overbought")
 
-        mom_component = max(-1.0, min(1.0, mom / 2.8))
+        mom_component = max(-1.0, min(1.0, mom / 2.8)) * w_ema
 
         score += mom_component
 
@@ -2245,7 +2253,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         if macd_h is not None:
 
-            macd_component = max(-0.8, min(0.8, macd_h * 250.0))
+            macd_component = max(-0.8, min(0.8, macd_h * 250.0)) * w_macd
 
             score += macd_component
 
@@ -2259,13 +2267,13 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
             # Lower band (0.0) is rebound-positive, upper (1.0) is mean-revert risk.
 
-            bb_component = max(-0.6, min(0.6, (0.5 - bb_pos) * 1.8))
+            bb_component = max(-0.6, min(0.6, (0.5 - bb_pos) * 1.8)) * w_div
 
             score += bb_component
 
         if vs >= 1.8:
 
-            vol_component = min(0.9, (vs - 1.0) * 0.35)
+            vol_component = min(0.9, (vs - 1.0) * 0.35) * w_vol
 
             if pct >= 0:
 
@@ -2278,6 +2286,8 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
                 score -= vol_component
 
                 reasons.append(f"sell volume x{vs:.1f}")
+
+        score *= w_comb
 
         action = "HOLD"
 
@@ -2431,7 +2441,16 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
 
         news_score, pos_hits, neg_hits = _sentiment_from_titles(news_items)
 
-        # 5) Hero signals from live klines (fetched concurrently)
+        # 5) Hero signals from live klines (fetched concurrently; consume CRYPTO regime weights!)
+        crypto_regime = "TRENDING" if abs(btc_pct) >= 2.0 else ("RANGING" if abs(breadth) < 0.25 else "CHOPPY")
+        try:
+            from agents.analytics.feedback_loop import WeightAdapter as _WA
+            _c_adapter = _WA()
+            crypto_eff_weights = _c_adapter.get_market_regime_weights("CRYPTO", crypto_regime)
+            cw = _c_adapter.get_market_snapshot("CRYPTO")
+        except Exception:
+            crypto_eff_weights = {}
+            cw = {"learning_state": "COLD_START", "total_trades": 0, "bounds": [1.0, 1.0], "store_key": "learned_weights_crypto:v1"}
 
         hero_syms = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 
@@ -2449,7 +2468,7 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
                     return None
                 closes = [float(r[4]) for r in kraw if isinstance(r, list) and len(r) > 5]
                 vols = [float(r[5]) for r in kraw if isinstance(r, list) and len(r) > 5]
-                return _hero_signal(sym, ticker, closes, vols)
+                return _hero_signal(sym, ticker, closes, vols, weights=crypto_eff_weights)
             except Exception as exc:
                 logger.warning("Hero signal calc failed for %s: %s", sym, exc)
                 return None
@@ -2670,17 +2689,19 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
             else None
         )
 
-        # Honest Crypto ML gate & per-market learning snapshot
+        # Honest Crypto ML gate & per-market learning snapshot (weights_applied proves live coupling)
         try:
             from agents.ai_engine.ml_promotion_gate import load_active_crypto_ml_gate
             crypto_ml_gate = load_active_crypto_ml_gate()
         except Exception:
             crypto_ml_gate = {"approved": False, "ml_weight": 0.0, "badge": "Crypto ML Gated (unavailable)"}
-        try:
-            from agents.analytics.feedback_loop import WeightAdapter
-            cw = WeightAdapter().get_market_snapshot("CRYPTO")
-        except Exception:
-            cw = {"learning_state": "COLD_START", "total_trades": 0, "bounds": [1.0, 1.0]}
+        weights_applied = {
+            "market": "CRYPTO",
+            "regime": crypto_regime,
+            "learning_state": cw.get("learning_state", "COLD_START"),
+            "store_key": cw.get("store_key", "learned_weights_crypto:v1"),
+            "effective_weights": crypto_eff_weights,
+        }
 
         pred_payload = {
 
@@ -2697,6 +2718,8 @@ async def _compute_crypto_prediction_locked(timeframe: str) -> dict:
                 "model_type": "HEURISTIC_WEIGHTED_CONFLUENCE",
 
                 "is_ml_trained": False,
+
+                "weights_applied": weights_applied,
 
                 "reasons": reasons[:6],
 

@@ -149,3 +149,59 @@ def test_fees_slippage_net_pnl_gross_only_and_mistake_tags():
             "fees_inr": -5.0,
         }, session_factory=sf)
 
+
+def test_canonical_import_parity_edit_history_and_review_analytics(monkeypatch):
+    import agents.analytics.manual_journal as mj
+
+    monkeypatch.setattr(mj, "_META_MEM", {})
+    # Isolate runtime_state metadata reads/writes from live DB
+    store_box = {}
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: store_box.get(k, default))
+    monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: store_box.__setitem__(k, v) or True)
+
+    sf = _make_session_factory()
+    trades = [
+        {
+            "id": "101", "symbol": "ICICIBANK", "direction": "LONG", "quantity": 10,
+            "entry_price": 1000.0, "exit_price": 1050.0,
+            "total_pnl": 500.0, "estimated_costs": 100.0, "net_pnl": 400.0,
+            "cost_profile": "delivery", "quote_currency": "INR", "fx_status": "ACTIVE",
+            "entry_time": "2026-12-20T09:30:00+05:30", "exit_time": "2026-12-20T15:00:00+05:30",
+            "signal_type": "AUTONOMOUS", "signal_id": "sig-abc", "regime": "TRENDING",
+        }
+    ]
+    assert import_closed_paper_trades(trades, session_factory=sf) == 1
+    assert import_closed_paper_trades(trades, session_factory=sf) == 0
+
+    rows = list_journal_entries(session_factory=sf)["entries"]
+    assert len(rows) == 1
+    e = rows[0]
+    assert e["gross_pnl_inr"] == 500.0
+    assert e["fees_inr"] == 100.0
+    assert e["net_pnl_inr"] == 400.0
+    assert e["signal_id"] == "sig-abc"
+    assert e["edit_history"] == []
+
+    # Editing notes & review preserves no duplicates and appends edit_history
+    upd = update_journal_entry(e["id"], {
+        "mistake_tag": "LATE_EXIT",
+        "notes": "Exited 1 bar late",
+        "entry_hour_ist": 9,
+        "planned_r": 2.0,
+        "realized_r": 1.6,
+        "post_trade_review": {"entry_ok": True, "sl_respected": True, "sizing_ok": True},
+    }, session_factory=sf)
+    assert upd is not None
+    assert len(upd["edit_history"]) == 1
+    assert "mistake_tag" in upd["edit_history"][0]["changed_fields"]
+    assert upd["post_trade_review"]["sl_respected"] is True
+
+    summary = list_journal_entries(session_factory=sf)["summary"]
+    assert summary["mistake_frequency"]["LATE_EXIT"] == 1
+    assert summary["rule_violation_count"] == 1
+    assert summary["avg_planned_r"] == 2.0
+    assert summary["avg_realized_r"] == 1.6
+    assert len(summary["pnl_by_hour_ist"]) == 1
+    assert len(summary["pnl_by_regime"]) == 1
+
+

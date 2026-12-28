@@ -5,6 +5,7 @@ Uses the public API (no API key required for market data).
 Handles pagination (Binance returns max 1000 candles per request).
 """
 
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 import pandas as pd
@@ -21,6 +22,9 @@ _SPOT_MARKETS_CACHE_TTL_SECONDS = 1800
 _SPOT_MARKETS_CACHE: set[str] = set()
 _SPOT_MARKETS_CACHE_AT: float = 0.0
 _UNSUPPORTED_SYMBOL_WARNED: set[str] = set()
+_EXCHANGE_LOCK = threading.Lock()
+_MARKETS_LOCK = threading.Lock()
+_SHARED_EXCHANGE: ccxt.binance | None = None
 
 
 def _is_symbol_temporarily_unsupported(symbol: str) -> bool:
@@ -54,13 +58,17 @@ def _get_spot_markets(exchange: ccxt.binance) -> set[str]:
     now_ts = time.time()
     if _SPOT_MARKETS_CACHE and now_ts - _SPOT_MARKETS_CACHE_AT < _SPOT_MARKETS_CACHE_TTL_SECONDS:
         return _SPOT_MARKETS_CACHE
-    try:
-        markets = exchange.load_markets()
-        _SPOT_MARKETS_CACHE = set(markets.keys()) if isinstance(markets, dict) else set()
-        _SPOT_MARKETS_CACHE_AT = now_ts
-    except Exception as exc:
-        log.debug("Failed to refresh Binance markets cache: %s", exc)
-    return _SPOT_MARKETS_CACHE
+    with _MARKETS_LOCK:
+        now_ts = time.time()
+        if _SPOT_MARKETS_CACHE and now_ts - _SPOT_MARKETS_CACHE_AT < _SPOT_MARKETS_CACHE_TTL_SECONDS:
+            return _SPOT_MARKETS_CACHE
+        try:
+            markets = exchange.load_markets()
+            _SPOT_MARKETS_CACHE = set(markets.keys()) if isinstance(markets, dict) else set()
+            _SPOT_MARKETS_CACHE_AT = now_ts
+        except Exception as exc:
+            log.debug("Failed to refresh Binance markets cache: %s", exc)
+        return _SPOT_MARKETS_CACHE
 
 
 def _is_supported_spot_symbol(exchange: ccxt.binance, symbol: str) -> bool:
@@ -71,12 +79,18 @@ def _is_supported_spot_symbol(exchange: ccxt.binance, symbol: str) -> bool:
 
 
 def _init_exchange() -> ccxt.binance:
-    """Create a Binance exchange instance with short timeout for fast fallback."""
-    return ccxt.binance({
-        "enableRateLimit": settings.BINANCE_RATE_LIMIT,
-        "options": {"defaultType": "spot"},
-        "timeout": 3500,
-    })
+    """Return a shared Binance CCXT exchange instance (prevents 36x load_markets RAM spikes)."""
+    global _SHARED_EXCHANGE
+    if _SHARED_EXCHANGE is not None:
+        return _SHARED_EXCHANGE
+    with _EXCHANGE_LOCK:
+        if _SHARED_EXCHANGE is None:
+            _SHARED_EXCHANGE = ccxt.binance({
+                "enableRateLimit": settings.BINANCE_RATE_LIMIT,
+                "options": {"defaultType": "spot"},
+                "timeout": 3500,
+            })
+        return _SHARED_EXCHANGE
 
 
 def _fetch_binance_futures_fallback(

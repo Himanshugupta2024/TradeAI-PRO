@@ -67,6 +67,71 @@ def should_run_review(now_ist: datetime, last_review_date: Optional[str], allow_
     return True, "in_window"
 
 
+def should_run_market_review(
+    market: str,
+    now_utc: datetime,
+    last_review_date: Optional[str],
+) -> tuple[bool, str]:
+    """Market-calendar-aware, idempotent review check (24/7 Crypto incl. weekends!)."""
+    ref_utc = now_utc if now_utc.tzinfo is not None else now_utc.replace(tzinfo=timezone.utc)
+    mkt = str(market or "").strip().upper()
+    if mkt == "CRYPTO":
+        today_utc = ref_utc.date().isoformat()
+        if last_review_date == today_utc:
+            return False, "already_ran_today"
+        # Daily review after 00:10 UTC (catch-up allowed all day, 7 days/week)
+        if (ref_utc.hour * 60 + ref_utc.minute) < 10:
+            return False, "before_window"
+        return True, "in_window"
+    if mkt in ("FOREX", "COMMODITY"):
+        # Mon-Fri UTC calendar (skip Saturday/Sunday closed market days)
+        if ref_utc.weekday() >= 5:
+            return False, "weekend"
+        today_utc = ref_utc.date().isoformat()
+        if last_review_date == today_utc:
+            return False, "already_ran_today"
+        if (ref_utc.hour * 60 + ref_utc.minute) < 15:
+            return False, "before_window"
+        return True, "in_window"
+    # NSE-family markets (ORDERBLOCK, FNO, INDEX_MOVERS) use IST weekday post-close rules
+    return should_run_review(ref_utc.astimezone(_IST), last_review_date, allow_catchup=(ref_utc.astimezone(_IST).hour >= 16))
+
+
+def run_market_weight_reviews(now_utc: Optional[datetime] = None, state: Optional[dict] = None) -> dict[str, Any]:
+    """Run due isolated per-market weight reviews (CRYPTO 24/7, FOREX/COMMODITY weekdays)."""
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    st = state if isinstance(state, dict) else {}
+    by_mkt = st.setdefault("by_market", {})
+    results: dict[str, Any] = {}
+    try:
+        from agents.analytics.feedback_loop import FeedbackAnalyser, WeightAdapter
+        analyser = FeedbackAnalyser()
+        adapter = WeightAdapter()
+    except Exception as exc:
+        return {"error": str(exc)}
+
+    for mkt in ("CRYPTO", "FOREX", "COMMODITY"):
+        last_dt = (by_mkt.get(mkt) or {}).get("last_review_date") if isinstance(by_mkt.get(mkt), dict) else None
+        due, reason = should_run_market_review(mkt, ref_utc, last_dt)
+        if not due:
+            results[mkt] = {"ran": False, "reason": reason}
+            continue
+        try:
+            ins = analyser.run(asset_class=mkt)
+            new_w = adapter.update_market_weights(mkt, ins)
+            day_str = ref_utc.date().isoformat()
+            by_mkt[mkt] = {
+                "last_review_date": day_str,
+                "last_review_at": ref_utc.isoformat(),
+                "total_trades": new_w.get("_total_trades", 0),
+                "learning_state": new_w.get("_learning_state", "COLD_START"),
+            }
+            results[mkt] = {"ran": True, "reason": reason, "total_trades": new_w.get("_total_trades", 0)}
+        except Exception as exc:
+            results[mkt] = {"ran": False, "reason": f"error:{exc}"}
+    return results
+
+
 def _read_state() -> dict:
     try:
         from db.runtime_state import get_runtime_state
@@ -400,6 +465,11 @@ async def run_review_scheduler_loop() -> None:
                     await asyncio.to_thread(_write_state, state)
 
             if await ensure_post_close_eod_feeds_fresh(now_ist, state):
+                await asyncio.to_thread(_write_state, state)
+
+            # 24/7 market-aware isolated learning reviews (Crypto runs Sat/Sun too!)
+            mkt_res = await asyncio.to_thread(run_market_weight_reviews, datetime.now(timezone.utc), state)
+            if any(isinstance(v, dict) and v.get("ran") for v in (mkt_res or {}).values()):
                 await asyncio.to_thread(_write_state, state)
             # Outside the window there is nothing to persist: a write every tick
             # would just churn the runtime_state table.

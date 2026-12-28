@@ -401,7 +401,7 @@ async def get_system_memory_telemetry(response: Response = None):
     import platform
     from utils.memory_profiler import check_memory_guardrail
 
-    guard = check_memory_guardrail()
+    guard = check_memory_guardrail(collect_gc=False)
     rss_mb = float(guard.get("current_rss_mb", 0.0))
     limit_mb = 512.0
     usage_pct = round((rss_mb / limit_mb) * 100.0, 1)

@@ -2195,93 +2195,96 @@ async def _refresh_market_data_inner():
         try:
             from agents.data_ingestion.binance_fetcher import fetch_historical
 
+            crypto_sem = asyncio.Semaphore(3)
+
             async def _process_crypto_symbol(symbol: str) -> None:
-                try:
-                    df = await asyncio.wait_for(
-                        asyncio.to_thread(fetch_historical, symbol, "1h", 7),
-                        timeout=12.0,
-                    )
-                    if df is None or df.empty:
-                        return
-
-                    # Data validation
-                    df, report = await asyncio.to_thread(
-                        validate_ohlcv, df, symbol, "1h"
-                    )
-                    _data_quality_cache[symbol] = report.quality_pct
-                    if not report.is_safe:
-                        logger.warning(
-                            "Skipping %s: data quality too low (%.1f%%)",
-                            symbol,
-                            report.quality_pct,
-                        )
-                        return
-
-                    df = await asyncio.to_thread(calculate_indicators, df)
-
-                    htf_df = await asyncio.wait_for(
-                        asyncio.to_thread(fetch_historical, symbol, "1d", 60),
-                        timeout=10.0,
-                    )
-                    if htf_df is not None and not htf_df.empty and len(htf_df) >= 20:
-                        htf_df = await asyncio.to_thread(calculate_indicators, htf_df)
-                        htf_df = await asyncio.to_thread(classify_trend, htf_df)
-                        df = await asyncio.to_thread(propagate_trend_to_ltf, df, htf_df)
-                    else:
-                        df = await asyncio.to_thread(classify_trend, df)
-
-                    # ── A1: MTF confluence — fetch 4h trend independently.
+                async with crypto_sem:
                     try:
-                        mtf_bars = max(
-                            60, int(getattr(settings, "CRYPTO_MTF_4H_BARS", 200) or 200)
+                        df = await asyncio.wait_for(
+                            asyncio.to_thread(fetch_historical, symbol, "1h", 7),
+                            timeout=12.0,
                         )
-                        days_for_4h = max(15, mtf_bars // 6 + 2)  # 6 × 4h bars per day
-                        htf4_df = await asyncio.wait_for(
-                            asyncio.to_thread(fetch_historical, symbol, "4h", days_for_4h),
+                        if df is None or df.empty:
+                            return
+
+                        # Data validation
+                        df, report = await asyncio.to_thread(
+                            validate_ohlcv, df, symbol, "1h"
+                        )
+                        _data_quality_cache[symbol] = report.quality_pct
+                        if not report.is_safe:
+                            logger.warning(
+                                "Skipping %s: data quality too low (%.1f%%)",
+                                symbol,
+                                report.quality_pct,
+                            )
+                            return
+
+                        df = await asyncio.to_thread(calculate_indicators, df)
+
+                        htf_df = await asyncio.wait_for(
+                            asyncio.to_thread(fetch_historical, symbol, "1d", 60),
                             timeout=10.0,
                         )
-                        if (
-                            htf4_df is not None
-                            and not htf4_df.empty
-                            and len(htf4_df) >= 50
-                        ):
-                            htf4_df = await asyncio.to_thread(calculate_indicators, htf4_df)
-                            htf4_df = await asyncio.to_thread(classify_trend, htf4_df)
-                            trend_col = htf4_df.get("htf_trend")
-                            if trend_col is not None and len(trend_col) > 0:
-                                last_trend = (
-                                    str(trend_col.iloc[-1] or "").upper() or None
-                                )
-                                _crypto_htf4_trend[symbol] = last_trend
+                        if htf_df is not None and not htf_df.empty and len(htf_df) >= 20:
+                            htf_df = await asyncio.to_thread(calculate_indicators, htf_df)
+                            htf_df = await asyncio.to_thread(classify_trend, htf_df)
+                            df = await asyncio.to_thread(propagate_trend_to_ltf, df, htf_df)
+                        else:
+                            df = await asyncio.to_thread(classify_trend, df)
+
+                        # ── A1: MTF confluence — fetch 4h trend independently.
+                        try:
+                            mtf_bars = max(
+                                60, int(getattr(settings, "CRYPTO_MTF_4H_BARS", 200) or 200)
+                            )
+                            days_for_4h = max(15, mtf_bars // 6 + 2)  # 6 × 4h bars per day
+                            htf4_df = await asyncio.wait_for(
+                                asyncio.to_thread(fetch_historical, symbol, "4h", days_for_4h),
+                                timeout=10.0,
+                            )
+                            if (
+                                htf4_df is not None
+                                and not htf4_df.empty
+                                and len(htf4_df) >= 50
+                            ):
+                                htf4_df = await asyncio.to_thread(calculate_indicators, htf4_df)
+                                htf4_df = await asyncio.to_thread(classify_trend, htf4_df)
+                                trend_col = htf4_df.get("htf_trend")
+                                if trend_col is not None and len(trend_col) > 0:
+                                    last_trend = (
+                                        str(trend_col.iloc[-1] or "").upper() or None
+                                    )
+                                    _crypto_htf4_trend[symbol] = last_trend
+                                else:
+                                    _crypto_htf4_trend[symbol] = None
                             else:
                                 _crypto_htf4_trend[symbol] = None
-                        else:
+                        except Exception as exc:
+                            logger.debug("4h MTF fetch failed for %s: %s", symbol, exc)
                             _crypto_htf4_trend[symbol] = None
-                    except Exception as exc:
-                        logger.debug("4h MTF fetch failed for %s: %s", symbol, exc)
-                        _crypto_htf4_trend[symbol] = None
 
-                    raw_regime = await asyncio.to_thread(detect_regime, df)
-                    regime = _stable_regime(symbol, raw_regime)
-                    _regime_cache[symbol] = regime.value
-                    ai_conf_crypto = await asyncio.to_thread(predict_batch, df)
-                    df = await asyncio.to_thread(
-                        generate_signals,
-                        df,
-                        ai_confidence=ai_conf_crypto,
-                        regime=regime,
-                        symbol=symbol,
-                    )
-                    _market_data[symbol] = df
-                    _signal_cache[symbol] = df
-                    _last_feed_update = datetime.now(timezone.utc)
+                        raw_regime = await asyncio.to_thread(detect_regime, df)
+                        regime = _stable_regime(symbol, raw_regime)
+                        _regime_cache[symbol] = regime.value
+                        ai_conf_crypto = await asyncio.to_thread(predict_batch, df)
+                        df = await asyncio.to_thread(
+                            generate_signals,
+                            df,
+                            ai_confidence=ai_conf_crypto,
+                            regime=regime,
+                            symbol=symbol,
+                        )
+                        _market_data[symbol] = df
+                        _signal_cache[symbol] = df
+                        _last_feed_update = datetime.now(timezone.utc)
 
-                    await asyncio.to_thread(_fire_telegram_signal, symbol, df)
+                        await asyncio.to_thread(_fire_telegram_signal, symbol, df)
 
-                except Exception as e:
-                    logger.error("Failed to fetch %s: %s", symbol, e)
+                    except Exception as e:
+                        logger.error("Failed to fetch %s: %s", symbol, e)
 
-            # Parallelize crypto processing with a fast timeout so crypto never blocks NSE
+            # Bound concurrent crypto fetches to stay within Render Free 512MB RAM
             await asyncio.gather(
                 *[_process_crypto_symbol(s) for s in crypto_symbols_to_fetch],
                 return_exceptions=True

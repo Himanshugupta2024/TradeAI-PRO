@@ -663,6 +663,40 @@ def main():
 
     models_dir = Path(args.out_dir) if args.out_dir else (_REPO_ROOT / "models" / "crypto" if args.asset_type == "crypto" else _REPO_ROOT / "models")
     models_dir.mkdir(parents=True, exist_ok=True)
+    if args.target_mode == "barrier_tp_before_sl":
+        from agents.ai_engine.outcome_predictor import build_orthogonal_feature_frame, train_calibrated_barrier_model
+        from agents.feature_engine.label_generator import label_1r2r_outcome
+        log.info("Running outcome-based TP-before-SL barrier training across %d symbols...", len(prepared_dfs))
+        x_parts, y_parts = [], []
+        for sym_df in prepared_dfs:
+            try:
+                xf = build_orthogonal_feature_frame(sym_df)
+                yf = label_1r2r_outcome(sym_df, forward_bars=args.horizon_bars, rr_target=1.5)
+                x_parts.append(xf)
+                y_parts.append(yf)
+            except Exception as exc:
+                log.warning("Barrier feature build skipped for symbol: %s", exc)
+        if not x_parts:
+            raise RuntimeError("No valid barrier feature frames built.")
+        X_all = pd.concat(x_parts, axis=0).reset_index(drop=True)
+        y_all = pd.concat(y_parts, axis=0).reset_index(drop=True)
+        b_res = train_calibrated_barrier_model(X_all, y_all, embargo_bars=args.embargo_bars)
+        b_meta = {
+            "target_mode": "barrier_tp_before_sl",
+            "asset_type": args.asset_type,
+            "symbols": loaded_symbols,
+            "timeframe": args.timeframe,
+            "horizon_bars": args.horizon_bars,
+            "embargo_bars": args.embargo_bars,
+            "status": b_res.get("status"),
+            "approved": bool(b_res.get("approved")),
+            "samples": b_res.get("samples"),
+            "metrics": b_res.get("metrics") or {},
+            "trained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        (models_dir / "barrier_model_meta.json").write_text(json.dumps(b_meta, indent=2), encoding="utf-8")
+        print(json.dumps(b_meta))
+        return
     isolated_save = models_dir.resolve() != (_REPO_ROOT / "models").resolve()
 
     target_models_dir = models_dir if isolated_save else None

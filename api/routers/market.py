@@ -631,8 +631,38 @@ async def get_all_signals(response: Response):
 
     """Get the latest signal for every tracked symbol."""
 
-    from utils.profiler import PerfTracker
+    from utils.profiler import PerfTracker, record_cache, record_db_op
     tracker = PerfTracker("signals/all", slow_threshold_ms=100.0)
+
+    # Short-TTL response cache (3s) invalidated on cache size / refresh / focus change.
+    global _signals_all_resp_cache
+    if "_signals_all_resp_cache" not in globals():
+        _signals_all_resp_cache = {"key": None, "ts": 0.0, "payload": None}
+
+    active_focus_fast = "all"
+    try:
+        from agents.execution.market_control import get_market_focus_state
+        active_focus_fast = str(get_market_focus_state().get("active_focus") or "all").lower()
+    except Exception:
+        pass
+
+    cache_key = (
+        active_focus_fast,
+        len(svc._signal_cache),
+        getattr(svc, "_persisted_signals_updated_at", None),
+        len(getattr(svc, "_persisted_signals_snapshot", None) or []),
+    )
+    now_mono = time.monotonic()
+    if (
+        _signals_all_resp_cache["payload"] is not None
+        and _signals_all_resp_cache["key"] == cache_key
+        and (now_mono - _signals_all_resp_cache["ts"]) < 4.0
+    ):
+        record_cache("signals_all", True)
+        tracker.set_meta("cache_hit", "resp_cache_4s")
+        tracker.finish()
+        return _signals_all_resp_cache["payload"]
+    record_cache("signals_all", False)
 
     # Lazy bootstrap: if startup is still warming up and cache is empty,
 
@@ -664,13 +694,16 @@ async def get_all_signals(response: Response):
             asyncio.create_task(_bootstrap_once())
 
     # 1. Collect live in-memory signals from _signal_cache
+    t_step = time.perf_counter()
     live_signals: dict[str, dict] = {}
     for symbol in svc._signal_cache:
         sig = svc._get_signal_for_symbol(symbol)
         if sig and isinstance(sig, dict) and sig.get("symbol"):
             live_signals[sig["symbol"].upper().replace(".NS", "")] = sig
+    tracker.record("collect_live", (time.perf_counter() - t_step) * 1000.0)
 
     # 2. Collect fallback snapshot signals from memory or durable state
+    t_fb = time.perf_counter()
     fallback_signals: dict[str, dict] = {}
     if getattr(svc, "_persisted_signals_snapshot", None):
         for s in svc._persisted_signals_snapshot:
@@ -680,6 +713,8 @@ async def get_all_signals(response: Response):
     if len(fallback_signals) < 10:
         def _load_persisted_signals_from_db() -> dict[str, dict]:
             loaded: dict[str, dict] = {}
+            t_db = time.perf_counter()
+            db_err = False
             try:
                 from db.runtime_state import get_runtime_state
                 snap_v1 = get_runtime_state("latest_signals:v1")
@@ -692,8 +727,11 @@ async def get_all_signals(response: Response):
                         if k not in loaded:
                             loaded[k] = s
             except Exception:
-                pass
+                db_err = True
+            record_db_op("signals_runtime_state", (time.perf_counter() - t_db) * 1000.0, error=db_err)
             if len(loaded) + len(fallback_signals) < 10:
+                t_id = time.perf_counter()
+                id_err = False
                 try:
                     import db.intraday_store as ids
                     latest_scan = ids.load_latest_scan()
@@ -717,13 +755,15 @@ async def get_all_signals(response: Response):
                                         item.setdefault("timestamp", scan_ts)
                                     loaded[k] = item
                 except Exception:
-                    pass
+                    id_err = True
+                record_db_op("signals_intraday_store", (time.perf_counter() - t_id) * 1000.0, error=id_err)
             return loaded
 
         db_fallback = await asyncio.to_thread(_load_persisted_signals_from_db)
         for k, s in db_fallback.items():
             if k not in fallback_signals:
                 fallback_signals[k] = s
+    tracker.record("db_fallback", (time.perf_counter() - t_fb) * 1000.0)
 
     # 3. If live_signals covers the full tracked NSE universe (and no extra active crypto remains),
     # live cache supersedes baseline. Otherwise overlay live onto filtered baseline.
@@ -752,36 +792,37 @@ async def get_all_signals(response: Response):
 
     # Enrich cached corporate-event countdown and news-spike provenance on persisted rows (zero HTTP I/O),
     # then synchronize freshness fields once from a single UTC reference clock.
+    t_en = time.perf_counter()
     from api.data_honesty import apply_signal_freshness
     now_ref = datetime.now(timezone.utc)
     results = [
         apply_signal_freshness(svc.enrich_signal_context_fields(s, cache_only=True), now=now_ref)
         for s in results
     ]
+    tracker.record("enrich_freshness", (time.perf_counter() - t_en) * 1000.0)
 
     # 4. Filter by active market focus (NSE, Crypto, Forex, All)
-    try:
-        from agents.execution.market_control import get_market_focus_state
-        focus_state = get_market_focus_state()
-        active_focus = str(focus_state.get("active_focus") or "all").lower()
-        if active_focus == "nse":
-            results = [s for s in results if "/" not in str(s.get("symbol", ""))]
-        elif active_focus == "crypto":
-            results = [s for s in results if "/" in str(s.get("symbol", "")) and any(k in str(s.get("symbol", "")) for k in ("USDT", "USD", "BTC", "ETH", "SOL"))]
-        elif active_focus == "forex":
-            results = [s for s in results if "/" in str(s.get("symbol", "")) and "USDT" not in str(s.get("symbol", ""))]
-    except Exception as exc:
-        logger.debug("Market focus filtering in get_all_signals skipped: %s", exc)
+    t_ff = time.perf_counter()
+    active_focus = active_focus_fast
+    if active_focus == "nse":
+        results = [s for s in results if "/" not in str(s.get("symbol", ""))]
+    elif active_focus == "crypto":
+        results = [s for s in results if "/" in str(s.get("symbol", "")) and any(k in str(s.get("symbol", "")) for k in ("USDT", "USD", "BTC", "ETH", "SOL"))]
+    elif active_focus == "forex":
+        results = [s for s in results if "/" in str(s.get("symbol", "")) and "USDT" not in str(s.get("symbol", ""))]
+    tracker.record("focus_filter", (time.perf_counter() - t_ff) * 1000.0)
 
     tracker.set_meta("count", len(results))
     tracker.set_meta("cache_hit", source)
     tracker.finish()
 
-    return {
+    payload = {
         "signals": results,
         "updated_at": getattr(svc, "_persisted_signals_updated_at", None) or now_ref.isoformat(),
         "source": source,
     }
+    _signals_all_resp_cache = {"key": cache_key, "ts": now_mono, "payload": payload}
+    return payload
 
 
 
@@ -1296,6 +1337,9 @@ async def run_backtest(
     days: int = Query(
         default=30, ge=5, le=180, description="Backtest window in days (5-180, default 30)"
     ),
+    execution_scenario: str = Query(
+        default="BASE", description="Execution realism scenario: OPTIMISTIC, BASE, or STRESS"
+    ),
 ):
     """
     Run realistic on-demand backtest for a symbol with selectable 5-30 day window.
@@ -1304,7 +1348,10 @@ async def run_backtest(
     """
     clean_sym = symbol.replace("-", "/").strip()
     clean_base = clean_sym.upper().replace(".NS", "").strip()
-    cache_key = f"{clean_base}_{days}"
+    eff_scenario = str(execution_scenario or "BASE").strip().upper()
+    if eff_scenario not in ("OPTIMISTIC", "BASE", "STRESS"):
+        eff_scenario = "BASE"
+    cache_key = f"{clean_base}_{days}_{eff_scenario}"
     now_ts = time.time()
 
     # 1. Bounded TTL Cache Check
@@ -1423,10 +1470,15 @@ async def run_backtest(
         end_at = str(df["timestamp"].iloc[-1]) if "timestamp" in df.columns else ""
 
         cost_profile = "intraday" if interval_str == "15m" else "delivery"
+        inferred_mkt = "FOREX" if (clean_sym in getattr(settings, "FOREX_SYMBOLS", [])) else ("CRYPTO" if "/" in clean_sym else "NSE_EQUITY")
         bt = Backtester(
             initial_capital=100000,
             cost_profile=cost_profile,
             min_sample_size=30,
+            execution_scenario=execution_scenario,
+            symbol=clean_sym,
+            market=inferred_mkt,
+            n_trials=1,
         )
         result = bt.run(df)
 
@@ -1434,6 +1486,9 @@ async def run_backtest(
             "symbol": symbol,
             "provider": provider,
             "timeframe": interval_str,
+            "requested_timeframe": interval_str,
+            "effective_timeframe": interval_str,
+            "execution_scenario": result.execution_scenario,
             "cost_profile": cost_profile,
             "start_at": start_at,
             "end_at": end_at,
@@ -1452,6 +1507,11 @@ async def run_backtest(
             "points_pnl": round(result.points_pnl, 2),
             "net_pnl_inr": round(result.net_pnl_inr, 2),
             "profit_factor": round(result.profit_factor, 2),
+            "profit_factor_exact": result.profit_factor_exact,
+            "pf_note": result.pf_note,
+            "dsr": result.dsr,
+            "overfit_risk": result.overfit_risk,
+            "monthly_returns": result.monthly_returns,
             "expectancy": round(result.expectancy_pct, 2),
             "max_drawdown": round(result.max_drawdown_pct, 1),
             "sharpe": round(result.sharpe_ratio, 2),

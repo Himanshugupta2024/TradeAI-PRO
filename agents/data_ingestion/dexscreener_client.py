@@ -5,6 +5,7 @@ Provides on-chain liquidity, volume, and pair data from decentralized exchanges
 to filter out new, illiquid, or wash-traded meme coins before execution.
 """
 
+import asyncio
 import httpx
 import logging
 import time
@@ -17,14 +18,34 @@ DEXSCREENER_API_URL = "https://api.dexscreener.com/latest/dex/search"
 _ALLOWED_QUOTE_TOKENS = frozenset({
     "USDT", "USDC", "DAI", "USD1", "WETH", "ETH", "WSOL", "SOL", "WBNB", "BNB", "BUSD",
 })
+_DEX_CLIENT: Optional[httpx.AsyncClient] = None
+_DEX_CLIENT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_DEX_PAIR_CACHE: Dict[str, tuple[float, Optional[Dict[str, Any]]]] = {}
+_DEX_CACHE_HIT_TTL_SEC = 600.0
+_DEX_CACHE_MISS_TTL_SEC = 300.0
+_DEX_CACHE_MAX_ENTRIES = 200
+
+
+def _get_dex_client() -> httpx.AsyncClient:
+    """Return a shared pooled AsyncClient bound to the active event loop."""
+    global _DEX_CLIENT, _DEX_CLIENT_LOOP
+    loop = asyncio.get_running_loop()
+    if _DEX_CLIENT is None or _DEX_CLIENT.is_closed or _DEX_CLIENT_LOOP is not loop:
+        _DEX_CLIENT = httpx.AsyncClient(
+            timeout=10.0,
+            limits=httpx.Limits(max_keepalive_connections=4, max_connections=6),
+        )
+        _DEX_CLIENT_LOOP = loop
+    return _DEX_CLIENT
+
 
 async def fetch_dex_pair_data(symbol_base: str) -> Optional[Dict[str, Any]]:
     """
     Fetch the most liquid trading pair for a given base symbol from DexScreener.
-    
+
     Args:
         symbol_base: The base asset ticker (e.g., 'PEPE', 'WIF', 'BONK')
-        
+
     Returns:
         The top pair data dictionary or None if not found.
     """
@@ -33,41 +54,61 @@ async def fetch_dex_pair_data(symbol_base: str) -> Optional[Dict[str, Any]]:
         clean_base = str(symbol_base or "").strip().upper()
         if not clean_base:
             return None
+
+        now_ts = time.monotonic()
+        cached = _DEX_PAIR_CACHE.get(clean_base)
+        if cached and now_ts < cached[0]:
+            return cached[1]
+
         url = f"{DEXSCREENER_API_URL}?q={quote_plus(clean_base)}"
-        
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(url)
-            
-            if response.status_code != 200:
-                logger.warning(f"DexScreener API returned status {response.status_code} for {clean_base}")
-                return None
-                
-            data = response.json()
-            pairs = data.get("pairs", [])
-            
-            if not pairs:
-                logger.debug(f"No on-chain pairs found for {clean_base}")
-                return None
-                
-            # Filter for pairs where our symbol is the base token
-            # and it's trading against a major stablecoin or native asset
-            valid_pairs = []
-            for pair in pairs:
-                base_token = pair.get("baseToken", {}).get("symbol", "").upper()
-                quote_token = pair.get("quoteToken", {}).get("symbol", "").upper()
-                
-                if base_token == clean_base and quote_token in _ALLOWED_QUOTE_TOKENS:
-                    valid_pairs.append(pair)
-                    
-            if not valid_pairs:
-                return None
-                
-            # Sort by highest liquidity to avoid fake/scam pairs hijacking the ticker
-            valid_pairs.sort(key=lambda x: float(x.get("liquidity", {}).get("usd", 0) or 0), reverse=True)
-            
-            # Return the most liquid pair
-            return valid_pairs[0]
-            
+        client = _get_dex_client()
+        t_dx = time.perf_counter()
+        response = await client.get(url)
+        try:
+            from utils.profiler import record_provider
+            record_provider("dexscreener", (time.perf_counter() - t_dx) * 1000.0, error=(response.status_code != 200))
+        except Exception:
+            pass
+
+        if response.status_code != 200:
+            logger.warning(f"DexScreener API returned status {response.status_code} for {clean_base}")
+            return None
+
+        data = response.json()
+        pairs = data.get("pairs", [])
+
+        if not pairs:
+            logger.debug(f"No on-chain pairs found for {clean_base}")
+            if len(_DEX_PAIR_CACHE) >= _DEX_CACHE_MAX_ENTRIES:
+                _DEX_PAIR_CACHE.clear()
+            _DEX_PAIR_CACHE[clean_base] = (now_ts + _DEX_CACHE_MISS_TTL_SEC, None)
+            return None
+
+        # Filter for pairs where our symbol is the base token
+        # and it's trading against a major stablecoin or native asset
+        valid_pairs = []
+        for pair in pairs:
+            base_token = pair.get("baseToken", {}).get("symbol", "").upper()
+            quote_token = pair.get("quoteToken", {}).get("symbol", "").upper()
+
+            if base_token == clean_base and quote_token in _ALLOWED_QUOTE_TOKENS:
+                valid_pairs.append(pair)
+
+        if not valid_pairs:
+            if len(_DEX_PAIR_CACHE) >= _DEX_CACHE_MAX_ENTRIES:
+                _DEX_PAIR_CACHE.clear()
+            _DEX_PAIR_CACHE[clean_base] = (now_ts + _DEX_CACHE_MISS_TTL_SEC, None)
+            return None
+
+        # Sort by highest liquidity to avoid fake/scam pairs hijacking the ticker
+        valid_pairs.sort(key=lambda x: float(x.get("liquidity", {}).get("usd", 0) or 0), reverse=True)
+
+        top_pair = valid_pairs[0]
+        if len(_DEX_PAIR_CACHE) >= _DEX_CACHE_MAX_ENTRIES:
+            _DEX_PAIR_CACHE.clear()
+        _DEX_PAIR_CACHE[clean_base] = (now_ts + _DEX_CACHE_HIT_TTL_SEC, top_pair)
+        return top_pair
+
     except Exception as e:
         logger.error(f"Error fetching DexScreener data for {symbol_base}: {e}")
         return None

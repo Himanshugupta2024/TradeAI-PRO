@@ -123,6 +123,28 @@ class ShadowEvaluator:
             ("regime_unified", "TEXT DEFAULT NULL"),
             ("portfolio_heat_pct", "REAL DEFAULT NULL"),
             ("p_source", "TEXT DEFAULT NULL"),
+            ("dataset_split", "TEXT DEFAULT 'shadow_replay'"),
+            ("market_bucket", "TEXT DEFAULT NULL"),
+            ("timeframe", "TEXT DEFAULT NULL"),
+            ("strategy", "TEXT DEFAULT NULL"),
+            ("decision", "TEXT DEFAULT NULL"),
+            ("rejection_reason", "TEXT DEFAULT NULL"),
+            ("entry_price", "REAL DEFAULT NULL"),
+            ("sl_price", "REAL DEFAULT NULL"),
+            ("tp1_price", "REAL DEFAULT NULL"),
+            ("tp2_price", "REAL DEFAULT NULL"),
+            ("tp3_price", "REAL DEFAULT NULL"),
+            ("atr", "REAL DEFAULT NULL"),
+            ("rsi", "REAL DEFAULT NULL"),
+            ("macd_hist", "REAL DEFAULT NULL"),
+            ("ema_bias", "TEXT DEFAULT NULL"),
+            ("vwap_dist_pct", "REAL DEFAULT NULL"),
+            ("news_sentiment", "TEXT DEFAULT NULL"),
+            ("event_risk", "TEXT DEFAULT NULL"),
+            ("model_version", "TEXT DEFAULT NULL"),
+            ("feature_schema_version", "TEXT DEFAULT NULL"),
+            ("outcome_label", "TEXT DEFAULT NULL"),
+            ("expires_at", "TEXT DEFAULT NULL"),
         ]
         for col_name, col_def in extra_cols:
             if col_name not in existing_cols:
@@ -194,6 +216,122 @@ class ShadowEvaluator:
         except Exception as exc:
             log.debug("[ShadowEvaluator] Record signal failed: %s", exc)
             return 0
+
+    def record_candidate_signal(self, snapshot: dict[str, Any]) -> int:
+        """
+        Immutable Layer-1 Trade Experience Store entry (taken OR NO_TRADE/rejected).
+        Strictly separates `actual_paper` vs `shadow_replay` via `dataset_split`.
+        """
+        ts = str(snapshot.get("timestamp") or datetime.now(timezone.utc).isoformat())
+        split = "actual_paper" if str(snapshot.get("dataset_split") or "").lower() == "actual_paper" else "shadow_replay"
+        query = """
+            INSERT INTO shadow_signals (
+                timestamp, symbol, v1_direction, v1_confidence,
+                v2_direction, v2_calibrated_win_prob, v2_raw_score,
+                trend_regime, volatility_regime, anomaly_tier, is_vetoed,
+                p_tp1, p_tp2, p_tp3, p_sl_first, expected_net_r,
+                realized_net_r, mae_r, mfe_r, failure_tag,
+                regime_unified, portfolio_heat_pct, p_source,
+                dataset_split, market_bucket, timeframe, strategy,
+                decision, rejection_reason,
+                entry_price, sl_price, tp1_price, tp2_price, tp3_price,
+                atr, rsi, macd_hist, ema_bias, vwap_dist_pct,
+                news_sentiment, event_risk, model_version, feature_schema_version,
+                outcome_label, expires_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """
+        dec = str(snapshot.get("decision") or "NO_TRADE").upper()
+        params = (
+            ts,
+            str(snapshot.get("symbol") or "").upper(),
+            str(snapshot.get("direction") or dec),
+            float(snapshot.get("confidence") or 0.0),
+            str(snapshot.get("direction") or dec),
+            snapshot.get("p_tp1_before_sl"),
+            snapshot.get("quality_score"),
+            str(snapshot.get("regime") or "UNKNOWN"),
+            str(snapshot.get("volatility_regime") or "NORMAL"),
+            str(snapshot.get("anomaly_tier") or "CLEAN"),
+            1 if dec in ("NO_TRADE", "SKIP", "REJECTED") else 0,
+            snapshot.get("p_tp1_before_sl"),
+            snapshot.get("p_tp2_before_sl"),
+            snapshot.get("p_tp3_before_sl"),
+            snapshot.get("p_sl_first"),
+            snapshot.get("expected_net_r"),
+            snapshot.get("realized_net_r"),
+            snapshot.get("mae_r"),
+            snapshot.get("mfe_r"),
+            snapshot.get("failure_tag"),
+            snapshot.get("regime"),
+            snapshot.get("portfolio_heat_pct"),
+            snapshot.get("p_source"),
+            split,
+            snapshot.get("market_bucket"),
+            snapshot.get("timeframe"),
+            snapshot.get("strategy"),
+            dec,
+            snapshot.get("rejection_reason"),
+            snapshot.get("entry_price"),
+            snapshot.get("sl_price"),
+            snapshot.get("tp1_price"),
+            snapshot.get("tp2_price"),
+            snapshot.get("tp3_price"),
+            snapshot.get("atr"),
+            snapshot.get("rsi"),
+            snapshot.get("macd_hist"),
+            snapshot.get("ema_bias"),
+            snapshot.get("vwap_dist_pct"),
+            snapshot.get("news_sentiment"),
+            snapshot.get("event_risk"),
+            snapshot.get("model_version"),
+            snapshot.get("feature_schema_version"),
+            snapshot.get("outcome_label"),
+            snapshot.get("expires_at"),
+        )
+        try:
+            if self._conn is not None:
+                with self._conn_lock:
+                    cur = self._conn.cursor()
+                    cur.execute(query, params)
+                    self._conn.commit()
+                    return int(cur.lastrowid or 0)
+
+            def _ins() -> int:
+                with sqlite_session(self.db_path, immediate=True, row_factory=None) as conn:
+                    cur = conn.cursor()
+                    cur.execute(query, params)
+                    return int(cur.lastrowid or 0)
+
+            return int(self._run_file_op(_ins) or 0)
+        except Exception as exc:
+            log.debug("[ShadowEvaluator] record_candidate_signal failed: %s", exc)
+            return 0
+
+    def get_experience_summary(self) -> dict[str, Any]:
+        """Return strictly separated actual_paper vs shadow_replay counts & failure-tag histogram."""
+        def _query(conn: sqlite3.Connection) -> dict[str, Any]:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(shadow_signals)").fetchall()}
+            if "dataset_split" not in cols:
+                total = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
+                return {"available": True, "actual_paper": 0, "shadow_replay": int(total), "failure_tags": {}}
+            actual = conn.execute("SELECT COUNT(*) FROM shadow_signals WHERE dataset_split = 'actual_paper'").fetchone()[0]
+            shadow = conn.execute("SELECT COUNT(*) FROM shadow_signals WHERE dataset_split != 'actual_paper' OR dataset_split IS NULL").fetchone()[0]
+            rows = conn.execute("SELECT failure_tag, COUNT(*) FROM shadow_signals WHERE failure_tag IS NOT NULL AND failure_tag != '' GROUP BY failure_tag").fetchall()
+            tags = {str(r[0]): int(r[1]) for r in rows}
+            return {"available": True, "actual_paper": int(actual), "shadow_replay": int(shadow), "failure_tags": tags}
+
+        try:
+            if self._conn is not None:
+                with self._conn_lock:
+                    return _query(self._conn)
+
+            def _read() -> dict[str, Any]:
+                with sqlite_session(self.db_path, immediate=False, row_factory=None) as conn:
+                    return _query(conn)
+
+            return self._run_file_op(_read)
+        except Exception as exc:
+            return {"available": False, "actual_paper": 0, "shadow_replay": 0, "failure_tags": {}, "error": str(exc)}
 
     def resolve_outcome(
         self,
