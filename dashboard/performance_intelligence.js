@@ -357,10 +357,83 @@
     }
   }
 
+  async function loadScorecardV2() {
+    const host = document.getElementById('scV2Host');
+    if (!host) return;
+    const base = (typeof API === 'string' ? API : '');
+    try {
+      const r = await fetch(`${base}/api/analytics/scorecard/v2`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const q = d.discipline_vs_pnl_matrix || {};
+      host.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong style="font-size:0.86rem;">Pre-/Post-Trade Discipline Scorecard v2</strong>
+            <span style="font-size:0.7rem;color:var(--text-secondary);margin-left:6px;">${esc(d.data_stream)} · Replay Included: ${d.historical_replay_included ? 'YES' : 'NO'} · Not a win probability</span>
+          </div>
+          ${sampleBadge(d.sample_status)}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:8px;">
+          <div style="padding:8px;border-radius:6px;background:var(--surface-2,rgba(255,255,255,0.03));border:1px solid var(--border);"><div style="font-size:0.66rem;color:var(--text-secondary);">Avg Execution Score</div><div style="font-family:var(--font-num);font-size:1rem;font-weight:700;">${d.avg_execution_score != null ? `${esc(d.avg_execution_score)}/100` : '—'}</div></div>
+          <div style="padding:8px;border-radius:6px;background:var(--surface-2,rgba(255,255,255,0.03));border:1px solid var(--border);"><div style="font-size:0.66rem;color:var(--text-secondary);">Discipline Rate</div><div style="font-family:var(--font-num);font-size:1rem;font-weight:700;">${d.discipline_rate_pct != null ? `${esc(d.discipline_rate_pct)}%` : '—'}</div></div>
+          <div style="padding:8px;border-radius:6px;background:var(--surface-2,rgba(255,255,255,0.03));border:1px solid var(--border);"><div style="font-size:0.66rem;color:var(--text-secondary);">Disc. Win / Loss</div><div style="font-family:var(--font-num);font-size:0.95rem;font-weight:700;color:var(--bull,#22c55e);">${esc(q.DISCIPLINED_WIN || 0)} / ${esc(q.DISCIPLINED_LOSS || 0)}</div></div>
+          <div style="padding:8px;border-radius:6px;background:var(--surface-2,rgba(255,255,255,0.03));border:1px solid var(--border);"><div style="font-size:0.66rem;color:var(--text-secondary);">Undisc. Win / Loss</div><div style="font-family:var(--font-num);font-size:0.95rem;font-weight:700;color:#f59e0b;">${esc(q.UNDISCIPLINED_WIN || 0)} / ${esc(q.UNDISCIPLINED_LOSS || 0)}</div></div>
+          <div style="padding:8px;border-radius:6px;background:var(--surface-2,rgba(255,255,255,0.03));border:1px solid var(--border);"><div style="font-size:0.66rem;color:var(--text-secondary);">Canonical Net P&amp;L</div><div style="font-family:var(--font-num);font-size:0.95rem;font-weight:700;color:${toneColor(d.net_pnl_inr)};">${esc(fmtInr(d.net_pnl_inr, true))}</div></div>
+        </div>
+        <div style="font-size:0.68rem;color:var(--text-secondary);">${esc(d.note || '')}</div>
+      `;
+    } catch (e) {
+      host.innerHTML = `<div style="font-size:0.74rem;color:var(--bear,#ef4444);">Scorecard v2 load error: ${esc(e.message || e)}</div>`;
+    }
+  }
+
+  async function loadAiDrift() {
+    const host = document.getElementById('aiDriftHost');
+    if (!host) return;
+    const base = (typeof API === 'string' ? API : '');
+    try {
+      const r = await fetch(`${base}/api/intelligence/drift`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const dr = d.drift || {};
+      const rows = (d.market_weight_stores || []).map((m) => `
+        <tr>
+          <td style="text-align:left;font-weight:600;">${esc(m.asset_class || '—')}</td>
+          <td style="font-family:var(--font-num);">${esc(m.store_key || '—')}</td>
+          <td>${sampleBadge(m.learning_state === 'COLD_START' ? 'INSUFFICIENT_SAMPLE' : 'LOW_CONFIDENCE')} <span style="font-size:0.68rem;color:var(--text-secondary);">${esc(m.learning_state || '')}</span></td>
+          <td style="font-family:var(--font-num);">${esc(m.total_trades || 0)}</td>
+        </tr>`).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary);">No stores</td></tr>';
+      host.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <strong style="font-size:0.86rem;">Concept Drift &amp; Isolated Market Weight Stores</strong>
+          <span style="font-size:0.7rem;color:var(--text-secondary);">Drift: <strong>${esc(dr.status || 'UNKNOWN')}</strong> (${esc(dr.sample_n || 0)}/${esc(dr.required_n || 60)}) · Auto-mutate: ${d.auto_mutates_weights ? 'ON' : 'OFF'}</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:0.72rem;text-align:right;">
+            <thead><tr style="border-bottom:1px solid var(--border);color:var(--text-secondary);"><th style="text-align:left;">Market</th><th>Store Key</th><th>State</th><th>Trades</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div style="font-size:0.68rem;color:var(--text-secondary);margin-top:6px;">${esc(d.note || '')}</div>
+      `;
+    } catch (e) {
+      host.innerHTML = `<div style="font-size:0.74rem;color:var(--bear,#ef4444);">Drift monitor load error: ${esc(e.message || e)}</div>`;
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('tabScorecard')?.addEventListener('click', () => loadScorecardV2());
+    document.getElementById('tabLearning')?.addEventListener('click', () => loadAiDrift());
+    setTimeout(() => { loadScorecardV2(); loadAiDrift(); }, 1800);
+  });
+
   window.PerformanceIntel = {
     renderTradingIntelligence,
     loadSystemObservability,
     applyFilters,
+    loadScorecardV2,
+    loadAiDrift,
     refreshAll,
   };
 })();

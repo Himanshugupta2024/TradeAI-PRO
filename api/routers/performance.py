@@ -277,3 +277,44 @@ async def get_observability_memory(response: Response) -> Dict[str, Any]:
         **mem,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/api/intelligence/drift")
+async def get_intelligence_drift(response: Response) -> Dict[str, Any]:
+    """Read-only concept drift, champion/challenger status, and isolated per-market weight stores."""
+    response.headers["Cache-Control"] = _NO_STORE
+    from agents.analytics.drift_monitor import evaluate_outcome_drift
+
+    engine = await _get_default_engine()
+    closed = await asyncio.to_thread(engine.get_history, 500)
+    ordered = sorted(
+        [t for t in (closed or []) if isinstance(t, dict) and str(t.get("status") or "").upper() not in ("OPEN", "PENDING")],
+        key=lambda t: str(t.get("exit_time") or t.get("timestamp") or ""),
+    )
+    drift = evaluate_outcome_drift(ordered, window=30)
+
+    market_stores = []
+    try:
+        from agents.analytics.feedback_loop import WeightAdapter
+        wa = WeightAdapter()
+        for mkt in ("CRYPTO", "FOREX", "COMMODITY", "ORDERBLOCK", "FNO", "INDEX_MOVERS"):
+            market_stores.append(wa.get_market_snapshot(mkt))
+    except Exception as exc:
+        market_stores = [{"error": str(exc)[:120]}]
+
+    cc_status = {"status": "UNAVAILABLE"}
+    try:
+        from agents.ai_engine.champion_challenger import get_ledger
+        led = get_ledger()
+        cc_status = led.status() if hasattr(led, "status") else {"champion": getattr(led, "champion", "unknown")}
+    except Exception as exc:
+        cc_status = {"status": "UNAVAILABLE", "reason": str(exc)[:100]}
+
+    return {
+        "auto_mutates_weights": False,
+        "drift": drift,
+        "market_weight_stores": market_stores,
+        "champion_challenger": cc_status,
+        "note": "Drift emits alerts only; production weights never auto-mutate without validated promotion.",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }

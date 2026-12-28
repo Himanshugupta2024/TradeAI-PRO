@@ -405,9 +405,56 @@ canvas.sparkline { width: 100%; height: 40px; display: block; }
   z-index: 9999;
   margin: 0;
   border-radius: 0;
-  overflow-y: auto;
-  background: var(--bg, #080a0f);
-  padding: 0.9rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--canvas, #080a0f);
+  padding: 0;
+}
+#tvWorkspace:fullscreen,
+#tvWorkspace:-webkit-full-screen,
+#tvWorkspace.is-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: none !important;
+  background: var(--canvas, #080a0f) !important;
+  overflow: hidden !important;
+}
+#tvWorkspace.is-fullscreen .tv-chart-stage .coin-detail-chart-wrap,
+#tvWorkspace:fullscreen .tv-chart-stage .coin-detail-chart-wrap {
+  min-height: 0 !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  border-left: none !important;
+  border-right: none !important;
+}
+#tvWorkspace.is-fullscreen .cx-right-toggle-btn,
+#tvWorkspace:fullscreen .cx-right-toggle-btn {
+  display: inline-flex !important;
+}
+#tvWorkspace.is-fullscreen::backdrop,
+#tvWorkspace:fullscreen::backdrop {
+  background: var(--canvas, #080a0f);
+}
+@media (max-width: 1023px) {
+  #tvWorkspace.is-fullscreen,
+  #tvWorkspace:fullscreen {
+    grid-template-rows: minmax(0, 1fr) auto auto 34px !important;
+    overflow-y: auto !important;
+  }
+  #tvWorkspace.is-fullscreen .tv-chart-stage .coin-detail-chart-wrap,
+  #tvWorkspace:fullscreen .tv-chart-stage .coin-detail-chart-wrap {
+    height: auto !important;
+    min-height: 240px !important;
+    flex: 1 !important;
+  }
 }
 body.chart-fs-lock { overflow: hidden; }
 .coin-detail-chart-hud {
@@ -2393,10 +2440,18 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   align-items: center;
   gap: 3px;
   padding: 6px 4px;
+  min-height: 0;
   background: var(--surface-1);
   border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-subtle) transparent;
 }
+.tv-tool-rail::-webkit-scrollbar { width: 3px; }
+.tv-tool-rail::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 3px; }
+.tv-tool-rail::-webkit-scrollbar-track { background: transparent; }
 .tv-tool-btn {
   width: 32px;
   height: 30px;
@@ -3618,7 +3673,7 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
       <button type="button" class="tv-tool-btn" title="Export chart PNG snapshot" aria-label="Download chart PNG" onclick="downloadChartSnapshot()">
         <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
       </button>
-      <button type="button" class="tv-tool-btn" id="btnChartFullscreen" title="Fullscreen chart (Esc to exit)" aria-label="Toggle fullscreen chart" onclick="toggleChartFullscreen()">
+      <button type="button" class="tv-tool-btn" id="btnChartFullscreen" title="True fullscreen — chart + tools + dock strip (Esc to exit)" aria-label="Toggle true fullscreen workspace" aria-pressed="false" onclick="toggleChartFullscreen()">
         <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
       </button>
     </aside>
@@ -3745,8 +3800,8 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
             <button type="button" class="mtf-btn" id="btnClean4hPreset" aria-pressed="false" title="Clean 4H focus mode: 4H + EMA + Vol + RSI(14), hides noisy overlays" onclick="toggleClean4hPreset()">Clean 4H</button>
             <button type="button" class="mtf-btn" id="btnReplayToggle" aria-pressed="false" title="Bar Replay Mode (practice on historical candles)" onclick="toggleBarReplay()">Replay</button>
             <button type="button" class="mtf-btn cx-right-toggle-btn" id="cxRightToggleBtn" aria-expanded="true" aria-controls="tvRightRail" title="Hide watchlist &amp; ticket panel" onclick="toggleTvRightRail()">Hide List</button>
-            <button type="button" class="mtf-btn" id="btnChartExpand" aria-pressed="false" title="Expand chart-only view (hide header, rails &amp; dock)" onclick="toggleChartExpand()">⤢</button>
-            <button type="button" class="mtf-btn" id="cxFsHeadBtn" title="Fullscreen chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶</button>
+            <button type="button" class="mtf-btn" id="btnChartExpand" aria-pressed="false" title="Expand chart in tab (hide header, rails &amp; dock)" onclick="toggleChartExpand()">⤢</button>
+            <button type="button" class="mtf-btn" id="cxFsHeadBtn" aria-pressed="false" title="True fullscreen — chart + tools + dock strip (Esc to exit)" onclick="toggleChartFullscreen()">⛶</button>
           </div>
         </div>
         <div class="coin-detail-chart-wrap" id="coinDetailChartWrap" style="cursor:grab;touch-action:pan-y;">
@@ -4917,6 +4972,20 @@ function _ensureOrderTicket() {
     _orderTicketCtrl.syncSymbol();
   }
 }
+function _syncClean4hBtnLabel() {
+  const btn = document.getElementById('btnClean4hPreset');
+  if (!btn) return;
+  if (_clean4hBackup) {
+    btn.textContent = 'Exit 4H';
+    btn.title = 'Exit Clean 4H focus mode and restore previous overlays and timeframe';
+  } else if (String(signalTimeframe || '').toLowerCase() === '4h') {
+    btn.textContent = 'Clean 4H';
+    btn.title = 'Clean 4H focus mode: 4H + EMA + Vol + RSI(14), hides noisy overlays';
+  } else {
+    btn.textContent = 'Go to 4H';
+    btn.title = 'Switch to 4H Clean focus mode (EMA + Vol + RSI(14), hides noisy overlays)';
+  }
+}
 function toggleClean4hPreset() {
   const btn = document.getElementById('btnClean4hPreset');
   if (!_clean4hBackup) {
@@ -4937,6 +5006,7 @@ function toggleClean4hPreset() {
     const oscSel = document.getElementById('cxOscSelect');
     if (oscSel) oscSel.value = 'rsi';
     if (btn) { btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true'); }
+    _syncClean4hBtnLabel();
     if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
     setDetailChartTf('4h');
     if (typeof showToast === 'function') showToast('Clean 4H mode ON — EMA + Vol + RSI(14). Draw Long/Short Pos boxes on left rail.', 'info');
@@ -4954,6 +5024,7 @@ function toggleClean4hPreset() {
     const oscSel = document.getElementById('cxOscSelect');
     if (oscSel) oscSel.value = _chartPrefs.oscMode;
     if (btn) { btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false'); }
+    _syncClean4hBtnLabel();
     if (typeof _syncIndMenuBadge === 'function') _syncIndMenuBadge();
     setDetailChartTf(prev.tf || '1h');
   }
@@ -5127,17 +5198,61 @@ function resetDetailChartZoom() {
   _syncChartMetaZoomText();
 }
 
-function toggleChartFullscreen(forceState) {
+let _fsRestore = null;
+function _getActiveFullscreenEl() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function _redrawAfterFullscreenTransition() {
+  const redraw = () => {
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  };
+  requestAnimationFrame(redraw);
+  setTimeout(redraw, 120);
+  setTimeout(redraw, 320);
+}
+function _applyFullscreenUiState(next) {
+  const ws = document.getElementById('tvWorkspace');
   const panel = document.getElementById('coinDetailPanel');
   const btn = document.getElementById('btnChartFullscreen');
   const headBtn = document.getElementById('cxFsHeadBtn');
-  if (!panel) return;
-  const next = typeof forceState === 'boolean' ? forceState : !panel.classList.contains('is-fullscreen');
-  panel.classList.toggle('is-fullscreen', next);
+  if (!ws) return;
+  const wasFs = ws.classList.contains('is-fullscreen');
+  if (next && !wasFs) {
+    _fsRestore = {
+      left: ws.classList.contains('tv-left-collapsed'),
+      right: ws.classList.contains('tv-right-collapsed'),
+      dock: ws.classList.contains('tv-dock-collapsed'),
+      expanded: document.body.classList.contains('tv-chart-expanded'),
+    };
+    // Delta/TradingView style: keep left drawing toolbar + top bar + 34px bottom dock tab strip visible
+    document.body.classList.remove('tv-chart-expanded');
+    ws.classList.remove('tv-left-collapsed');
+    ws.classList.add('tv-right-collapsed', 'tv-dock-collapsed');
+    document.getElementById('tvLeftToggleBtn')?.classList.add('is-active');
+    if (typeof _syncRightRailButtons === 'function') _syncRightRailButtons(true);
+    const tBtn = document.getElementById('tvDockToggle');
+    if (tBtn) { tBtn.textContent = '▸ Show'; tBtn.setAttribute('aria-expanded', 'false'); }
+  } else if (!next && wasFs && _fsRestore) {
+    ws.classList.toggle('tv-left-collapsed', _fsRestore.left);
+    ws.classList.toggle('tv-right-collapsed', _fsRestore.right);
+    ws.classList.toggle('tv-dock-collapsed', _fsRestore.dock);
+    document.body.classList.toggle('tv-chart-expanded', _fsRestore.expanded);
+    document.getElementById('tvLeftToggleBtn')?.classList.toggle('is-active', !_fsRestore.left);
+    if (typeof _syncRightRailButtons === 'function') _syncRightRailButtons(_fsRestore.right);
+    const tBtn = document.getElementById('tvDockToggle');
+    if (tBtn) {
+      tBtn.textContent = _fsRestore.dock ? '▸ Show' : '▾ Hide';
+      tBtn.setAttribute('aria-expanded', _fsRestore.dock ? 'false' : 'true');
+    }
+    _fsRestore = null;
+  }
+  ws.classList.toggle('is-fullscreen', next);
+  if (panel) panel.classList.remove('is-fullscreen');
   document.body.classList.toggle('chart-fs-lock', next);
   if (btn) {
     btn.classList.toggle('active', next);
-    btn.title = next ? 'Exit fullscreen (Esc)' : 'Fullscreen chart (Esc to exit)';
+    btn.title = next ? 'Exit fullscreen (Esc)' : 'True fullscreen — chart + tools + dock strip (Esc to exit)';
     btn.setAttribute('aria-pressed', next ? 'true' : 'false');
     btn.innerHTML = next
       ? '<svg viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>'
@@ -5146,18 +5261,66 @@ function toggleChartFullscreen(forceState) {
   if (headBtn) {
     headBtn.textContent = next ? '✕ Exit' : '⛶';
     headBtn.classList.toggle('active', next);
-    headBtn.title = next ? 'Exit fullscreen (Esc)' : 'Fullscreen chart (Esc to exit)';
+    headBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    headBtn.title = next ? 'Exit fullscreen (Esc)' : 'True fullscreen — chart + tools + dock strip (Esc to exit)';
   }
-  const cv = document.getElementById('coinDetailCanvas');
-  if (cv && detailChartLastKd) {
-    requestAnimationFrame(() => drawDetailChart(cv, detailChartLastKd));
+  _redrawAfterFullscreenTransition();
+}
+
+function toggleChartFullscreen(forceState) {
+  const ws = document.getElementById('tvWorkspace');
+  if (!ws) return;
+  const isNativeFs = _getActiveFullscreenEl() === ws;
+  const isActive = isNativeFs || ws.classList.contains('is-fullscreen');
+  const next = typeof forceState === 'boolean' ? forceState : !isActive;
+
+  if (next) {
+    _applyFullscreenUiState(true);
+    const req = ws.requestFullscreen || ws.webkitRequestFullscreen;
+    if (typeof req === 'function' && _getActiveFullscreenEl() !== ws) {
+      try {
+        const res = req.call(ws);
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => { /* Graceful CSS fixed-viewport fallback */ });
+        }
+      } catch (_err) { /* Graceful CSS fixed-viewport fallback */ }
+    }
+  } else {
+    if (isNativeFs) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (typeof exitFn === 'function') {
+        try {
+          const res = exitFn.call(document);
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        } catch (_err) {}
+      }
+    }
+    _applyFullscreenUiState(false);
   }
 }
 
+function _onBrowserFullscreenChange() {
+  const ws = document.getElementById('tvWorkspace');
+  if (!ws) return;
+  const isNativeFs = _getActiveFullscreenEl() === ws;
+  if (!isNativeFs && ws.classList.contains('is-fullscreen')) {
+    _applyFullscreenUiState(false);
+  } else if (isNativeFs && !ws.classList.contains('is-fullscreen')) {
+    _applyFullscreenUiState(true);
+  } else {
+    _redrawAfterFullscreenTransition();
+  }
+}
+document.addEventListener('fullscreenchange', _onBrowserFullscreenChange);
+document.addEventListener('webkitfullscreenchange', _onBrowserFullscreenChange);
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const ws = document.getElementById('tvWorkspace');
     const panel = document.getElementById('coinDetailPanel');
-    if (panel && panel.classList.contains('is-fullscreen')) {
+    if (ws && ws.classList.contains('is-fullscreen')) {
+      toggleChartFullscreen(false);
+    } else if (panel && panel.classList.contains('is-fullscreen')) {
       toggleChartFullscreen(false);
     } else if (document.body.classList.contains('tv-chart-expanded')) {
       toggleChartExpand();
@@ -5277,10 +5440,14 @@ function drawDetailChart(canvas, kd) {
   const wrapW = wrapEl ? Math.floor(wrapEl.clientWidth || wrapEl.getBoundingClientRect().width || 0) : 0;
   const wrapH = wrapEl ? Math.floor(wrapEl.clientHeight || wrapEl.getBoundingClientRect().height || 0) : 0;
   const W = Math.max(260, wrapW > 0 ? wrapW : measureCanvasLayoutWidth(canvas, 700));
-  const isFs = Boolean(document.getElementById('coinDetailPanel')?.classList.contains('is-fullscreen'));
+  const wsEl = document.getElementById('tvWorkspace');
+  const isFs = Boolean(
+    (wsEl && (wsEl.classList.contains('is-fullscreen') || document.fullscreenElement === wsEl || document.webkitFullscreenElement === wsEl)) ||
+    document.getElementById('coinDetailPanel')?.classList.contains('is-fullscreen')
+  );
   const isDesktop = window.innerWidth >= 1024;
   const H = isFs
-    ? Math.max(460, window.innerHeight - 150)
+    ? Math.max(300, wrapH > 120 ? wrapH : (window.innerHeight - 96))
     : (wrapH >= 220 ? Math.max(240, Math.min(760, wrapH)) : 300);
   const tf = String(signalTimeframe || '1h');
 
@@ -9461,6 +9628,7 @@ function setDetailChartTf(tf, skipSave) {
     moreBtn.textContent = isExtra ? `${signalTimeframe.toUpperCase()} ▾` : 'More ▾';
     moreBtn.classList.toggle('active', isExtra);
   }
+  if (typeof _syncClean4hBtnLabel === 'function') _syncClean4hBtnLabel();
   if (!skipSave) _saveTvLayout({ chartTf: signalTimeframe });
   void renderSelectedCoinChart();
   initBinanceKlineStream(selectedCoinSymbol, signalTimeframe);
@@ -11160,9 +11328,14 @@ function _renderPaperAlertsList(alerts, stObj) {
     const netRTxt = netR == null ? '—' : `${netR >= 0 ? '+' : ''}${Number(netR).toFixed(2)}R`;
     const wrTxt = stObj.win_rate_pct == null ? '—' : `${Number(stObj.win_rate_pct).toFixed(1)}%`;
     const avgRTxt = stObj.avg_r == null ? '—' : `${Number(stObj.avg_r) >= 0 ? '+' : ''}${Number(stObj.avg_r).toFixed(2)}R`;
-    const pfTxt = stObj.profit_factor == null ? '—' : Number(stObj.profit_factor).toFixed(2);
-    const feeTxt = stObj.avg_fee_drag_r != null ? ` · Fee/1R: ${Number(stObj.avg_fee_drag_r).toFixed(2)}R` : '';
     const closedCount = stObj.closed_r_trades || 0;
+    const pfMasked = closedCount < 30;
+    const pfTxt = (pfMasked || stObj.profit_factor == null) ? '—' : Number(stObj.profit_factor).toFixed(2);
+    const feeTxt = stObj.avg_fee_drag_r != null ? ` · Fee/1R: ${Number(stObj.avg_fee_drag_r).toFixed(2)}R` : '';
+    const pfTitle = pfMasked
+      ? 'Profit Factor masked until N>=30 closed trades (INSUFFICIENT_SAMPLE)'
+      : 'Gross Profit Factor (pre-fee R)';
+    const pfHtml = `<span title="${pfTitle}">PF: <b>${pfTxt}</b>${pfMasked ? ' <span style="color:var(--text-3);">(&lt;30)</span>' : ''}</span>`;
     const stratRows = Object.entries(stObj.by_strategy || {});
     const stratTxt = stratRows.length
       ? ' · ' + stratRows.map(([k, v]) => `${escapeHtml(k)} N=${v.trades}${v.sample_ok ? '' : ' (<30)'}`).join(' | ')
@@ -11180,7 +11353,7 @@ function _renderPaperAlertsList(alerts, stObj) {
     statsEl.innerHTML =
       `Open: <b>${activeTotal}</b> (Live: <b>${openRiskCnt}</b> · Pend: <b>${pendCnt}</b>) · ` +
       `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b>${liqStatHtml} · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
-      `Net R (N=${closedCount}): <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · PF: <b>${pfTxt}</b>${feeTxt}${stratTxt}`;
+      `<span title="Pre-fee gross price-move R; fees/slippage are NOT deducted from Booked R">Gross R (N=${closedCount})</span>: <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · ${pfHtml}${feeTxt}${stratTxt}`;
   }
   if (!box) return;
   const openSet = new Set(['PENDING', 'ACTIVE', 'TP1_HIT']);
@@ -11226,7 +11399,15 @@ function _renderPaperAlertsList(alerts, stObj) {
       const pct = (pts / entry) * 100;
       const rTxt = a.r_multiple != null ? `${Number(a.r_multiple) >= 0 ? '+' : ''}${Number(a.r_multiple).toFixed(2)}R ` : '';
       const col = pts > 0 ? 'var(--bull-text,#4ade80)' : (pts < 0 ? 'var(--bear-text,#f87171)' : 'var(--text-2)');
-      pnlHtml = `<span>Booked: <b style="color:${col}">${rTxt}(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</b></span>`;
+      const costOff = Number(a.cost_be_offset || 0);
+      const tightSl = (risk > 0 && (risk / entry) < 0.005);
+      const costRTxt = (costOff > 0 && risk > 0)
+        ? ` · Est Cost_R ${(costOff / risk).toFixed(2)}R`
+        : (tightSl ? ` · <span style="color:var(--warn-text,#f59e0b);">tight SL ${(risk / entry * 100).toFixed(2)}%</span>` : '');
+      const bookedTitle = tightSl
+        ? 'Pre-fee gross price-move R; tight stop (<0.5%) magnifies exchange fee/slippage drag in R terms'
+        : 'Pre-fee gross price-move R';
+      pnlHtml = `<span title="${bookedTitle}">Booked (gross): <b style="color:${col}">${rTxt}(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</b>${costRTxt}</span>`;
     }
     const evs = Array.isArray(a.events) ? a.events : [];
     const tfU = String(a.timeframe || '1h').toUpperCase();
@@ -11300,7 +11481,7 @@ function _renderPaperAlertsList(alerts, stObj) {
         `<span>TP1: <b>${fmtP(a.tp1)}</b></span>` +
         `<span>TP2: <b>${fmtP(a.tp2)}</b></span>` +
         `<span>R:R: <b>1:${a.rr_tp1 ?? '—'}</b></span>` +
-        `<span>Rem: <b>${a.remaining_pct ?? 100}%</b></span>` +
+        `<span>Rem: <b>${isOpen ? (a.remaining_pct ?? 100) : 0}%</b></span>` +
         liqNumHtml +
         liveMetaHtml +
         pnlHtml +

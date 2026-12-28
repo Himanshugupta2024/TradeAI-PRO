@@ -1874,25 +1874,53 @@ async def sector_heatmap():
 
 @router.get("/api/analytics/scorecard")
 async def get_scorecard(
-    bootstrap_if_empty: bool = Query(True, description="Auto-populate historical bar outcomes if sample size < 30"),
+    response: Response,
+    bootstrap_if_empty: bool = Query(False, description="Opt-in historical bar replay bootstrap (never mixed silently by default)"),
 ):
     """
-    Multi-dimensional win-rate and institutional mathematical expectancy scorecard from the trade journal.
-    Dimensions: regime, symbol, hour, confidence bucket, quality grade.
-    Metrics: win_rate, expectancy_r, profit_factor, payoff_ratio, max_drawdown_r, mfe_mae_diagnostics.
+    Multi-dimensional win-rate and expectancy scorecard from the trade journal.
+    Defaults to bootstrap_if_empty=False so historical bar-replay trades are never
+    silently mixed into live PAPER_FORWARD signal outcomes.
     """
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
     journal = get_journal()
     scorecard = await asyncio.to_thread(journal.get_scorecard)
+    bootstrap_used = False
     if bootstrap_if_empty and scorecard.get("resolved", 0) < 30:
         try:
             from agents.analytics.scorecard_bootstrapper import bootstrap_scorecard_from_history
             added = await bootstrap_scorecard_from_history(min_trades=40)
             if added > 0:
+                bootstrap_used = True
                 scorecard = await asyncio.to_thread(journal.get_scorecard)
         except Exception as exc:
             logger.debug("Automatic scorecard bootstrap attempt failed: %s", exc)
 
+    if isinstance(scorecard, dict):
+        scorecard = {
+            **scorecard,
+            "data_stream": "PAPER_FORWARD_WITH_OPT_IN_REPLAY" if bootstrap_used else "PAPER_FORWARD",
+            "historical_replay_included": bootstrap_used,
+            "is_win_probability": False,
+        }
     return scorecard
+
+
+@router.get("/api/analytics/scorecard/v2")
+async def get_scorecard_v2(response: Response):
+    """Pre-/Post-Trade Discipline Scorecard v2 (strictly PAPER_FORWARD, canonical Net P&L)."""
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    from agents.analytics.scorecard_engine import build_scorecard_v2
+    from agents.analytics.manual_journal import list_journal_entries
+
+    engine = svc._get_engine()
+    closed_trades = await asyncio.to_thread(engine.get_history, 1000)
+    try:
+        j_res = await asyncio.to_thread(list_journal_entries)
+        j_entries = j_res.get("entries") or []
+    except Exception:
+        j_entries = []
+    return build_scorecard_v2(closed_trades, j_entries)
 
 
 @router.post("/api/analytics/scorecard/bootstrap", dependencies=[Depends(require_admin)])
