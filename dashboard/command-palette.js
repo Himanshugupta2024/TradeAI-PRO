@@ -33,6 +33,7 @@
     { group: 'Performance Lab', label: 'AI Learning Outcomes', hint: 'Tab', action: 'tab', value: 'learning' },
     { group: 'Performance Lab', label: 'Trading Journal', hint: 'Tab', action: 'tab', value: 'journal' },
     { group: 'Performance Lab', label: 'Public Track Record', hint: 'Page', action: 'href', value: '/static/track-record.html' },
+    { group: 'System', label: 'Knowledge Center & User Guide', hint: '/learn', action: 'href', value: '/knowledge-center' },
     { group: 'System', label: 'Admin & System Console', hint: 'Page', action: 'href', value: '/admin.html' },
     { group: 'Actions', label: 'Toggle Dark / Light Theme', hint: 'Theme', action: 'fn', value: 'theme' },
     { group: 'Actions', label: 'Toggle Sidebar Collapse', hint: 'Layout', action: 'fn', value: 'sidebar' },

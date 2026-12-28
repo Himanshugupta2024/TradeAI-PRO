@@ -42,6 +42,7 @@ from api.routers.analytics_lab import router as analytics_lab_router
 from api.routers.backtest import router as backtest_router
 from api.routers.performance import router as performance_router
 from api.routers.session_radar import router as session_radar_router
+from api.routers.knowledge import router as knowledge_router
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +68,13 @@ router.include_router(analytics_lab_router)
 router.include_router(backtest_router)
 router.include_router(performance_router)
 router.include_router(session_radar_router)
+router.include_router(knowledge_router)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # RE-EXPORTS FOR BACKWARDS COMPATIBILITY & TEST SUITE INTEGRITY
 # ══════════════════════════════════════════════════════════════════════════════
 
+from api.routers.knowledge import serve_knowledge_center
 # Health & Telemetry
 from api.routers.health import (
     favicon,

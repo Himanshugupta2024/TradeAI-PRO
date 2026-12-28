@@ -182,6 +182,22 @@
         });
     }
 
+    function clearLoadingTables(note) {
+        var msg = esc(note || 'Unavailable');
+        var yb = document.getElementById('yearBody');
+        if (yb) yb.innerHTML = '<tr><td colspan="5" class="empty">' + msg + '</td></tr>';
+        var sb = document.getElementById('strategyBody');
+        if (sb) sb.innerHTML = '<tr><td colspan="4" class="empty">' + msg + '</td></tr>';
+        var tb = document.getElementById('tradeBody');
+        if (tb) tb.innerHTML = '<tr><td colspan="10" class="empty">' + msg + '</td></tr>';
+        setText('tradeCount', 'Unavailable');
+        var sample = document.getElementById('sampleBadge');
+        if (sample && sample.textContent === 'Loading…') {
+            sample.textContent = 'DB UNAVAILABLE';
+            sample.className = 'badge badge-sebi';
+        }
+    }
+
     function showError(message) {
         var el = document.getElementById('errorState');
         if (el) {
@@ -193,6 +209,7 @@
     function render(data) {
         if (!data || data.status === 'unavailable') {
             showError('Track record is temporarily unavailable. The dashboard is still up; this page needs the paper-trading database.');
+            clearLoadingTables('Paper-trading database unavailable');
             return;
         }
         if (!data.trades || data.trades.length === 0) {
@@ -208,14 +225,17 @@
     function applyTheme(mode) {
         var m = mode === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', m);
-        try { localStorage.setItem('tradeai_theme', m); } catch (_) {}
+        try {
+            localStorage.setItem('tradeai_theme', m);
+            localStorage.setItem('theme', m);
+        } catch (_) {}
         var btn = document.getElementById('trThemeToggle');
         if (btn) btn.textContent = m === 'light' ? 'Dark' : 'Light';
     }
 
     function initTheme() {
         var saved = 'dark';
-        try { saved = localStorage.getItem('tradeai_theme') || 'dark'; } catch (_) {}
+        try { saved = localStorage.getItem('theme') || localStorage.getItem('tradeai_theme') || 'dark'; } catch (_) {}
         applyTheme(saved);
         var btn = document.getElementById('trThemeToggle');
         if (btn) btn.addEventListener('click', function () {
@@ -284,6 +304,7 @@
             .then(render)
             .catch(function (err) {
                 showError('Could not load the track record: ' + err.message);
+                clearLoadingTables('Could not load track record (' + err.message + ')');
             });
     }
 

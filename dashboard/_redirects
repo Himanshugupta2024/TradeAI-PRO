@@ -8,4 +8,8 @@
 /legal/     /legal.html     200
 /track-record    /track-record.html    200
 /track-record/   /track-record.html    200
+/knowledge-center    /knowledge-center.html    200
+/knowledge-center/   /knowledge-center.html    200
+/learn    /knowledge-center.html    200
+/learn/   /knowledge-center.html    200
 /static/*   /:splat         200

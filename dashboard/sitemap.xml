@@ -16,6 +16,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://tradeai-pro.tradingpro.workers.dev/knowledge-center</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://tradeai-pro.tradingpro.workers.dev/landing</loc>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>

@@ -3093,6 +3093,17 @@ async def serve_legal():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=_DASH_HTML_HEADERS)
 
 
+@router.api_route("/track-record", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/track-record/", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/track-record.html", methods=["GET", "HEAD"], include_in_schema=False)
+async def serve_track_record():
+    """Serve the public paper-trading track record page."""
+    tr_path = os.path.join(STATIC_DIR, "track-record.html")
+    if os.path.exists(tr_path):
+        return FileResponse(tr_path, headers=_DASH_HTML_HEADERS)
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=_DASH_HTML_HEADERS)
+
+
 
 _NSE_NEWS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
 _NSE_NEWS_CACHE_TTL_SEC = 180.0

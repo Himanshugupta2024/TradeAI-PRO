@@ -1221,6 +1221,52 @@ export default {
         (assetResponse.headers.get("location") === url.pathname || (assetResponse.headers.get("location") || "").startsWith("/admin"));
 
       if ((assetResponse.status === 404 || isRedirectLoop) && isGetOrHead && wantsHtml) {
+        if (
+          url.pathname === "/knowledge-center" ||
+          url.pathname === "/knowledge-center/" ||
+          url.pathname === "/knowledge-center.html" ||
+          url.pathname === "/learn" ||
+          url.pathname === "/learn/"
+        ) {
+          const kcResponse = await env.ASSETS.fetch(
+            new Request(new URL("/knowledge-center.html", url), { method: "GET", headers: request.headers })
+          );
+          if (kcResponse.status === 200) {
+            const htmlHeaders = new Headers(kcResponse.headers);
+            htmlHeaders.set("Content-Type", "text/html; charset=utf-8");
+            htmlHeaders.set("Cache-Control", "public, max-age=0, must-revalidate");
+            return harden(
+              new Response(request.method === "HEAD" ? null : kcResponse.body, {
+                status: 200,
+                statusText: "OK",
+                headers: htmlHeaders,
+              })
+            );
+          }
+        }
+
+        if (
+          url.pathname === "/track-record" ||
+          url.pathname === "/track-record/" ||
+          url.pathname === "/track-record.html"
+        ) {
+          const trResponse = await env.ASSETS.fetch(
+            new Request(new URL("/track-record.html", url), { method: "GET", headers: request.headers })
+          );
+          if (trResponse.status === 200) {
+            const htmlHeaders = new Headers(trResponse.headers);
+            htmlHeaders.set("Content-Type", "text/html; charset=utf-8");
+            htmlHeaders.set("Cache-Control", "public, max-age=0, must-revalidate");
+            return harden(
+              new Response(request.method === "HEAD" ? null : trResponse.body, {
+                status: 200,
+                statusText: "OK",
+                headers: htmlHeaders,
+              })
+            );
+          }
+        }
+
         if (url.pathname === "/admin" || url.pathname === "/admin/" || url.pathname === "/admin.html") {
           const adminResponse = await env.ASSETS.fetch(
             new Request(new URL("/admin.html", url), { method: "GET", headers: request.headers })

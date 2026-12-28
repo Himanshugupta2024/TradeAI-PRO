@@ -48,12 +48,15 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 1.25rem;
 }
 
 .nav-logo {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 .nav-logo-icon {
     font-size: 1.5rem;
@@ -64,18 +67,22 @@ body {
     font-weight: 800;
     font-size: 1.15rem;
     letter-spacing: -0.5px;
+    white-space: nowrap;
 }
 
 .nav-links {
     display: flex;
     align-items: center;
-    gap: 2rem;
+    gap: 1.25rem;
+    flex-wrap: nowrap;
 }
 .nav-link {
     color: var(--text-secondary);
     text-decoration: none;
     font-size: 0.88rem;
     font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: color 0.2s;
 }
 .nav-link:hover { color: var(--text-primary); }
@@ -86,6 +93,8 @@ body {
     color: var(--accent-brand-ink, #FFFFFF);
     font-weight: 700;
     font-size: 0.84rem;
+    white-space: nowrap;
+    flex-shrink: 0;
     border-radius: var(--radius-md, 8px);
     text-decoration: none;
     transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
@@ -194,12 +203,13 @@ body {
     font-weight: 900;
     line-height: 1.15;
     letter-spacing: -1px;
+    color: var(--text-1, #E5E7EB);
     margin-bottom: 1.5rem;
-    animation: fadeSlideIn 0.7s ease 0.1s backwards;
+    animation: fadeSlideIn 0.45s ease;
 }
 
 .gradient-text {
-    background: linear-gradient(135deg, var(--accent-brand, #2962FF), var(--bull, #16A34A));
+    background: linear-gradient(135deg, var(--accent-brand-light, #5B8DEF), var(--bull-text, #4ADE80));
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -207,11 +217,11 @@ body {
 
 .hero-subtitle {
     font-size: 1.1rem;
-    color: var(--text-secondary);
+    color: var(--text-2, #CBD5E1);
     max-width: 600px;
     margin: 0 auto 2.5rem;
     line-height: 1.7;
-    animation: fadeSlideIn 0.7s ease 0.2s backwards;
+    animation: fadeSlideIn 0.45s ease;
 }
 
 .hero-actions {
@@ -940,10 +950,13 @@ body {
     .stats-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 960px) {
     .nav-links { display: none; }
     .mobile-menu-btn { display: flex; align-items: center; justify-content: center; }
     .mobile-menu { display: flex; }
+}
+
+@media (max-width: 768px) {
 
     .hero { min-height: 85vh; padding: 4.5rem 1.25rem 2.5rem; }
     .hero-title { font-size: 2rem; line-height: 1.25; }
