@@ -441,9 +441,10 @@ def _run_portfolio_backtest_sync(
         bars_data = loaded["bars"]
         sym_res = loaded["symbol"]
         eff_tf = loaded["effective_timeframe"]
-        # Record daily-aligned returns for cross-market correlation-regime check
+        # Record date-normalized daily returns so Crypto (UTC 00:00) & NSE (IST) align cleanly
         idx_ts = pd.to_datetime(bars_data["t"], utc=True)
         daily_close = pd.Series(bars_data["c"], index=idx_ts).resample("1D").last().dropna()
+        daily_close.index = daily_close.index.tz_convert("UTC").normalize()
         returns_map[sym_res] = daily_close.pct_change().dropna()
 
         # Resolve FX to INR honestly (never invent 1.0 for non-INR quotes)
@@ -522,7 +523,7 @@ def _run_portfolio_backtest_sync(
                 )
             )
 
-    returns_df = pd.DataFrame(returns_map).dropna(how="all") if len(returns_map) >= 2 else None
+    returns_df = pd.DataFrame(returns_map).dropna(how="any") if len(returns_map) >= 2 else None
     pbt = PortfolioBacktester(
         initial_capital=req.initial_capital_inr,
         max_positions=req.max_positions,
@@ -531,6 +532,7 @@ def _run_portfolio_backtest_sync(
         sector_cap_pct=req.sector_cap_pct,
         max_total_open_risk_pct=req.max_total_open_risk_pct,
         max_consecutive_losses=3,
+        asset_returns_df=returns_df,
         block_on_fused_regime=req.block_on_fused_regime,
     )
     res = pbt.run(candidates)

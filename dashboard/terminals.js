@@ -942,7 +942,7 @@
         ],
         variant: 'V3_DYNAMIC_SLTP',
         execution_scenario: document.getElementById('btLabScenario')?.value || 'BASE',
-        bars: 600,
+        bars: 1000,
         initial_capital_inr: Number(document.getElementById('btLabCapital')?.value || 100000),
         max_positions: 5,
         risk_per_trade_pct: Number(document.getElementById('btLabRiskPct')?.value || 0.75),
