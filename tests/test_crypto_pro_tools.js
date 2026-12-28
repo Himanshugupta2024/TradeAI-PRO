@@ -157,4 +157,111 @@ assert.throws(() => cpt.buildPaperBracketPayload({ symbol: 'BTCUSDT', side: 'LON
   }
 }
 
+// 9. ensureDrawingIds assigns unique stable IDs to legacy drawings
+{
+  const legacy = [{ type: 'hline', p1: 50000 }, { type: 'hline', p1: 51000 }, { id: 'keep_1', type: 'vline', t1: 1000 }, { id: 'keep_1', type: 'vline', t1: 2000 }];
+  const res = cpt.ensureDrawingIds(legacy);
+  assert.strictEqual(res.changed, true);
+  assert.strictEqual(res.list[2].id, 'keep_1');
+  const ids = new Set(res.list.map((d) => d.id));
+  assert.strictEqual(ids.size, 4, 'all drawings must have unique IDs');
+  const res2 = cpt.ensureDrawingIds(res.list);
+  assert.strictEqual(res2.changed, false, 'second pass must be idempotent');
+}
+
+// 10. hitTestDrawing covers all 9 drawing types + handles + locked flag
+{
+  const xFor = (ts) => (ts - 1000) / 10 + 100;
+  const pY = (px) => 500 - (px - 1000);
+  const all = [
+    { id: 'h1', type: 'hline', p1: 1200, color: '#38BDF8', locked: false },
+    { id: 'v1', type: 'vline', t1: 2000, color: '#94A3B8', locked: false },
+    { id: 'tl1', type: 'trendline', t1: 1500, p1: 1100, t2: 2500, p2: 1300 },
+    { id: 'r1', type: 'rect', t1: 1200, p1: 1250, t2: 2200, p2: 1150 },
+    { id: 'f1', type: 'fib', t1: 3000, p1: 1000, t2: 4000, p2: 1200 },
+    { id: 'tx1', type: 'text', t1: 3500, p1: 1350, text: 'Key Zone', locked: true },
+    { id: 'm1', type: 'measure', t1: 4200, p1: 1100, t2: 4800, p2: 1250 },
+    { id: 'lp1', type: 'longpos', direction: 'LONG', t1: 5000, t2: 6000, entry: 1200, sl: 1100, tp: 1400 },
+  ];
+  // r1 (rect) sits above h1/tl1 in z-order; xFor(2200) = 220 hits r1 east edge ('e')
+  assert.strictEqual(cpt.hitTestDrawing(all, 220, pY(1200), xFor, pY, 7)?.id, 'r1');
+  assert.strictEqual(cpt.hitTestDrawing(all, 220, pY(1200), xFor, pY, 7)?.handle, 'e');
+  // Test isolated hits
+  assert.strictEqual(cpt.hitTestDrawing([all[0]], 300, pY(1200) + 3, xFor, pY, 7)?.handle, 'hline');
+  assert.strictEqual(cpt.hitTestDrawing([all[1]], xFor(2000) - 2, 300, xFor, pY, 7)?.handle, 'vline');
+  assert.strictEqual(cpt.hitTestDrawing([all[2]], xFor(1500), pY(1100), xFor, pY, 7)?.handle, 'p1');
+  assert.strictEqual(cpt.hitTestDrawing([all[2]], xFor(2500), pY(1300), xFor, pY, 7)?.handle, 'p2');
+  assert.strictEqual(cpt.hitTestDrawing([all[2]], xFor(2000), pY(1200), xFor, pY, 7)?.handle, 'move');
+  assert.strictEqual(cpt.hitTestDrawing([all[3]], xFor(1200), pY(1250), xFor, pY, 7)?.handle, 'nw');
+  assert.strictEqual(cpt.hitTestDrawing([all[3]], xFor(2200), pY(1150), xFor, pY, 7)?.handle, 'se');
+  assert.strictEqual(cpt.hitTestDrawing([all[3]], xFor(1700), pY(1250), xFor, pY, 7)?.handle, 'n');
+  assert.strictEqual(cpt.hitTestDrawing([all[3]], xFor(1700), pY(1200), xFor, pY, 7)?.handle, 'move');
+  assert.strictEqual(cpt.hitTestDrawing([all[4]], xFor(3000), pY(1000), xFor, pY, 7)?.handle, 'p1');
+  assert.strictEqual(cpt.hitTestDrawing([all[4]], xFor(3500), pY(1100), xFor, pY, 7)?.handle, 'move'); // 50% fib
+  const txHit = cpt.hitTestDrawing([all[5]], xFor(3500) + 12, pY(1350) - 4, xFor, pY, 7);
+  assert.strictEqual(txHit?.id, 'tx1');
+  assert.strictEqual(txHit?.locked, true);
+  assert.strictEqual(cpt.hitTestDrawing([all[6]], xFor(4800), pY(1250), xFor, pY, 7)?.handle, 'p2');
+  assert.strictEqual(cpt.hitTestDrawing([all[7]], xFor(5000), pY(1200), xFor, pY, 7)?.handle, 'left');
+  assert.strictEqual(cpt.hitTestDrawing([all[7]], xFor(6000), pY(1200), xFor, pY, 7)?.handle, 'right');
+}
+
+// 11. dragDrawingHandle supports up/down, left/right, 2D anchored move, rect resize, locked guard
+{
+  const h = { id: 'h1', type: 'hline', p1: 50000, locked: false };
+  assert.strictEqual(cpt.dragDrawingHandle(h, 'hline', 51234.56, null, h).p1, 51234.56);
+  const hLocked = { id: 'h2', type: 'hline', p1: 50000, locked: true };
+  assert.strictEqual(cpt.dragDrawingHandle(hLocked, 'hline', 55000, null, hLocked).p1, 50000);
+
+  const v = { id: 'v1', type: 'vline', t1: 100000 };
+  assert.strictEqual(cpt.dragDrawingHandle(v, 'vline', null, 136000, v).t1, 136000);
+
+  const tl = { id: 'tl1', type: 'trendline', t1: 1000, p1: 100, t2: 2000, p2: 120 };
+  const tlMoved = cpt.dragDrawingHandle(tl, 'move', 130, 2500, tl, { startPrice: 110, startTime: 1500 });
+  assert.strictEqual(tlMoved.p1, 120);
+  assert.strictEqual(tlMoved.p2, 140);
+  assert.strictEqual(tlMoved.t1, 2000);
+  assert.strictEqual(tlMoved.t2, 3000);
+
+  const rc = { id: 'r1', type: 'rect', t1: 1000, p1: 200, t2: 2000, p2: 150 };
+  const rcResized = cpt.dragDrawingHandle(rc, 'se', 140, 2400, rc);
+  assert.strictEqual(rcResized.p1, 200);
+  assert.strictEqual(rcResized.p2, 140);
+  assert.strictEqual(rcResized.t2, 2400);
+
+  const lb = cpt.makePositionBox('LONG', 50000, 10000, 20000, 400);
+  const lbMoved2d = cpt.dragDrawingHandle(lb, 'move', 51500, 15000, lb, { startPrice: 50500, startTime: 12000 });
+  assert.strictEqual(lbMoved2d.entry, 51000);
+  assert.strictEqual(lbMoved2d.t1, 13000);
+  assert.strictEqual(lbMoved2d.t2, 23000);
+  assert.ok(lbMoved2d.sl < lbMoved2d.entry && lbMoved2d.entry < lbMoved2d.tp);
+  const lbLeft = cpt.dragDrawingHandle(lb, 'left', null, 8000, lb);
+  assert.strictEqual(lbLeft.t1, 8000);
+}
+
+// 12. nudgeDrawingPrice, duplicateDrawing, getHandleCursor, renderDrawingSelection
+{
+  const h = { id: 'h1', type: 'hline', p1: 100 };
+  assert.strictEqual(cpt.nudgeDrawingPrice(h, 5).p1, 105);
+  assert.strictEqual(cpt.nudgeDrawingPrice({ id: 'h2', type: 'hline', p1: 100, locked: true }, 5).p1, 100);
+  const v = { id: 'v1', type: 'vline', t1: 1000 };
+  assert.strictEqual(cpt.nudgeDrawingPrice(v, 5).t1, 1000);
+  const dup = cpt.duplicateDrawing({ id: 'h1', type: 'hline', p1: 100, locked: true }, 2, 1000);
+  assert.notStrictEqual(dup.id, 'h1');
+  assert.strictEqual(dup.locked, false);
+  assert.strictEqual(dup.p1, 102);
+  assert.strictEqual(cpt.getHandleCursor('hline'), 'ns-resize');
+  assert.strictEqual(cpt.getHandleCursor('vline'), 'ew-resize');
+  assert.strictEqual(cpt.getHandleCursor('nw'), 'nwse-resize');
+  assert.strictEqual(cpt.getHandleCursor('move'), 'move');
+
+  let strokes = 0;
+  const mockCtx = {
+    save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {},
+    stroke() { strokes++; }, strokeRect() { strokes++; }, measureText() { return { width: 42 }; },
+  };
+  cpt.renderDrawingSelection(mockCtx, { id: 'h1', type: 'hline', p1: 100 }, { L: 0, T: 0, plotW: 400, priceBot: 200 }, () => 50, () => 100, false, false);
+  assert.ok(strokes >= 3, 'selected hline must render line + handles');
+}
+
 console.log('ALL crypto_pro_tools.js unit tests PASSED!');

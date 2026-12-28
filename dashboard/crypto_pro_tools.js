@@ -45,6 +45,368 @@
     return 'pos_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   }
 
+  function makeDrawingId(type) {
+    const p = String(type || 'drw').replace(/[^a-z0-9]/gi, '').slice(0, 6).toLowerCase() || 'drw';
+    return p + '_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+  }
+
+  function ensureDrawingIds(drawings) {
+    if (!Array.isArray(drawings)) return { list: [], changed: false };
+    let changed = false;
+    const seen = new Set();
+    const list = drawings.map((d) => {
+      if (!d || typeof d !== 'object') return d;
+      if (d.id && typeof d.id === 'string' && !seen.has(d.id)) {
+        seen.add(d.id);
+        return d;
+      }
+      changed = true;
+      const nid = makeDrawingId(d.type);
+      seen.add(nid);
+      return Object.assign({}, d, { id: nid });
+    });
+    return { list, changed };
+  }
+
+  function getHandleCursor(handle) {
+    switch (handle) {
+      case 'sl':
+      case 'tp':
+      case 'entry':
+      case 'n':
+      case 's':
+      case 'hline':
+        return 'ns-resize';
+      case 'left':
+      case 'right':
+      case 'w':
+      case 'e':
+      case 'vline':
+        return 'ew-resize';
+      case 'nw':
+      case 'se':
+        return 'nwse-resize';
+      case 'ne':
+      case 'sw':
+        return 'nesw-resize';
+      case 'p1':
+      case 'p2':
+        return 'crosshair';
+      case 'move':
+        return 'move';
+      default:
+        return 'grab';
+    }
+  }
+
+  function _distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function _isPosType(t) {
+    return t === 'longpos' || t === 'shortpos';
+  }
+
+  const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+
+  function hitTestDrawing(drawings, mx, my, xForTime, priceY, tol = 7, measureTextWidth = null) {
+    if (!Array.isArray(drawings)) return null;
+    const hTol = Math.max(tol, 8);
+    for (let i = drawings.length - 1; i >= 0; i--) {
+      const d = drawings[i];
+      if (!d || typeof d !== 'object') continue;
+      const locked = Boolean(d.locked);
+      const t = d.type;
+
+      if (_isPosType(t)) {
+        const x1 = xForTime(d.t1);
+        const x2 = Math.max(x1 + 36, xForTime(d.t2));
+        const yE = priceY(d.entry);
+        const yS = priceY(d.sl);
+        const yT = priceY(d.tp);
+        const yMin = Math.min(yE, yS, yT);
+        const yMax = Math.max(yE, yS, yT);
+        if (mx >= x2 - tol && mx <= x2 + tol && my >= yMin - tol && my <= yMax + tol) {
+          return { index: i, id: d.id, type: t, handle: 'right', locked };
+        }
+        if (mx >= x1 - tol && mx <= x1 + tol && my >= yMin - tol && my <= yMax + tol) {
+          return { index: i, id: d.id, type: t, handle: 'left', locked };
+        }
+        if (mx >= x1 - 4 && mx <= x2 + 4) {
+          if (Math.abs(my - yS) <= tol) return { index: i, id: d.id, type: t, handle: 'sl', locked };
+          if (Math.abs(my - yT) <= tol) return { index: i, id: d.id, type: t, handle: 'tp', locked };
+          if (Math.abs(my - yE) <= tol) return { index: i, id: d.id, type: t, handle: 'entry', locked };
+          if (my >= yMin && my <= yMax) return { index: i, id: d.id, type: t, handle: 'move', locked };
+        }
+        continue;
+      }
+
+      if (t === 'hline') {
+        const y = priceY(d.p1);
+        if (Number.isFinite(y) && Math.abs(my - y) <= tol) {
+          return { index: i, id: d.id, type: t, handle: 'hline', locked };
+        }
+      } else if (t === 'vline') {
+        const x = xForTime(d.t1);
+        if (Number.isFinite(x) && Math.abs(mx - x) <= tol) {
+          return { index: i, id: d.id, type: t, handle: 'vline', locked };
+        }
+      } else if (t === 'text') {
+        const x = xForTime(d.t1);
+        const y = priceY(d.p1);
+        const txt = String(d.text || 'Note');
+        const tw = typeof measureTextWidth === 'function' ? measureTextWidth(txt) : Math.max(36, txt.length * 6.4);
+        if (mx >= x - 6 && mx <= x + tw + 6 && my >= y - 14 && my <= y + 6) {
+          return { index: i, id: d.id, type: t, handle: 'move', locked };
+        }
+      } else if (t === 'trendline') {
+        const x1 = xForTime(d.t1), y1 = priceY(d.p1);
+        const x2 = xForTime(d.t2), y2 = priceY(d.p2);
+        if (Math.hypot(mx - x1, my - y1) <= hTol) return { index: i, id: d.id, type: t, handle: 'p1', locked };
+        if (Math.hypot(mx - x2, my - y2) <= hTol) return { index: i, id: d.id, type: t, handle: 'p2', locked };
+        if (_distToSegment(mx, my, x1, y1, x2, y2) <= tol) return { index: i, id: d.id, type: t, handle: 'move', locked };
+      } else if (t === 'rect' || t === 'measure') {
+        const x1 = xForTime(d.t1), y1 = priceY(d.p1);
+        const x2 = xForTime(d.t2), y2 = priceY(d.p2);
+        if (t === 'measure') {
+          if (Math.hypot(mx - x1, my - y1) <= hTol) return { index: i, id: d.id, type: t, handle: 'p1', locked };
+          if (Math.hypot(mx - x2, my - y2) <= hTol) return { index: i, id: d.id, type: t, handle: 'p2', locked };
+        } else {
+          const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+          const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+          if (Math.hypot(mx - minX, my - minY) <= hTol) return { index: i, id: d.id, type: t, handle: 'nw', locked };
+          if (Math.hypot(mx - maxX, my - minY) <= hTol) return { index: i, id: d.id, type: t, handle: 'ne', locked };
+          if (Math.hypot(mx - minX, my - maxY) <= hTol) return { index: i, id: d.id, type: t, handle: 'sw', locked };
+          if (Math.hypot(mx - maxX, my - maxY) <= hTol) return { index: i, id: d.id, type: t, handle: 'se', locked };
+          if (mx >= minX && mx <= maxX && Math.abs(my - minY) <= tol) return { index: i, id: d.id, type: t, handle: 'n', locked };
+          if (mx >= minX && mx <= maxX && Math.abs(my - maxY) <= tol) return { index: i, id: d.id, type: t, handle: 's', locked };
+          if (my >= minY && my <= maxY && Math.abs(mx - minX) <= tol) return { index: i, id: d.id, type: t, handle: 'w', locked };
+          if (my >= minY && my <= maxY && Math.abs(mx - maxX) <= tol) return { index: i, id: d.id, type: t, handle: 'e', locked };
+        }
+        const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+        const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+        if (mx >= minX - 3 && mx <= maxX + 3 && my >= minY - 3 && my <= maxY + 3) {
+          return { index: i, id: d.id, type: t, handle: 'move', locked };
+        }
+      } else if (t === 'fib') {
+        const x1 = xForTime(d.t1);
+        const x2 = Math.max(x1 + 30, xForTime(d.t2));
+        const y1 = priceY(d.p1);
+        const y2 = priceY(d.p2);
+        if (Math.hypot(mx - x1, my - y1) <= hTol) return { index: i, id: d.id, type: t, handle: 'p1', locked };
+        if (Math.hypot(mx - x2, my - y2) <= hTol) return { index: i, id: d.id, type: t, handle: 'p2', locked };
+        if (mx >= x1 - 4 && mx <= x2 + 4) {
+          for (let k = 0; k < FIB_LEVELS.length; k++) {
+            const yf = priceY(d.p1 + (d.p2 - d.p1) * FIB_LEVELS[k]);
+            if (Math.abs(my - yf) <= tol) {
+              return { index: i, id: d.id, type: t, handle: 'move', locked };
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function _shiftRectCorner(orig, handle, nextPrice, nextTime) {
+    const out = Object.assign({}, orig);
+    const leftKey = _num(orig.t1) <= _num(orig.t2) ? 't1' : 't2';
+    const rightKey = leftKey === 't1' ? 't2' : 't1';
+    const hiKey = _num(orig.p1) >= _num(orig.p2) ? 'p1' : 'p2';
+    const loKey = hiKey === 'p1' ? 'p2' : 'p1';
+    const ref = Math.max(1e-8, Math.abs(_num(orig.p1, 1)));
+    const pOk = nextPrice != null && Number.isFinite(Number(nextPrice)) && Number(nextPrice) > 0;
+    const tOk = nextTime != null && Number.isFinite(Number(nextTime));
+    if (handle.includes('n') && pOk) out[hiKey] = _roundPx(nextPrice, ref);
+    if (handle.includes('s') && pOk) out[loKey] = _roundPx(nextPrice, ref);
+    if (handle.includes('w') && tOk) out[leftKey] = Number(nextTime);
+    if (handle.includes('e') && tOk) out[rightKey] = Number(nextTime);
+    return out;
+  }
+
+  function dragDrawingHandle(drawing, handle, nextPrice, nextTime, origDrawing, opts) {
+    if (!drawing) return drawing;
+    const orig = origDrawing || drawing;
+    if (orig.locked) return Object.assign({}, orig);
+    const t = orig.type;
+    if (_isPosType(t)) {
+      return dragPosHandle(orig, handle, nextPrice, nextTime, orig, opts);
+    }
+    const out = Object.assign({}, orig);
+    const pOk = nextPrice != null && Number.isFinite(Number(nextPrice)) && Number(nextPrice) > 0;
+    const tOk = nextTime != null && Number.isFinite(Number(nextTime));
+    const ref = Math.max(1e-8, Math.abs(_num(orig.p1, 1)));
+    const minGap = Math.max(ref * 0.0001, 1e-8);
+    const startP = (opts && Number.isFinite(Number(opts.startPrice))) ? Number(opts.startPrice) : _num(orig.p1, 0);
+    const startT = (opts && Number.isFinite(Number(opts.startTime))) ? Number(opts.startTime) : _num(orig.t1, 0);
+
+    if (t === 'hline') {
+      if (pOk) out.p1 = _roundPx(Math.max(minGap, Number(nextPrice)), ref);
+      return out;
+    }
+    if (t === 'vline') {
+      if (tOk) out.t1 = Number(nextTime);
+      return out;
+    }
+    if (t === 'text') {
+      if (pOk) out.p1 = _roundPx(Math.max(minGap, Number(nextPrice)), ref);
+      if (tOk) out.t1 = Number(nextTime);
+      return out;
+    }
+    if (t === 'rect' && ['nw', 'ne', 'sw', 'se', 'n', 's', 'w', 'e'].includes(handle)) {
+      return _shiftRectCorner(orig, handle, nextPrice, nextTime);
+    }
+    if (handle === 'p1') {
+      if (pOk) out.p1 = _roundPx(Math.max(minGap, Number(nextPrice)), ref);
+      if (tOk) out.t1 = Number(nextTime);
+      return out;
+    }
+    if (handle === 'p2') {
+      if (pOk) out.p2 = _roundPx(Math.max(minGap, Number(nextPrice)), ref);
+      if (tOk) out.t2 = Number(nextTime);
+      return out;
+    }
+    if (handle === 'move') {
+      if (pOk) {
+        const dy = Number(nextPrice) - startP;
+        const minP = Math.min(_num(orig.p1, 0), _num(orig.p2, orig.p1));
+        const clampedDy = (minP + dy <= minGap) ? (minGap - minP) : dy;
+        out.p1 = _roundPx(_num(orig.p1) + clampedDy, ref);
+        if (orig.p2 != null) out.p2 = _roundPx(_num(orig.p2) + clampedDy, ref);
+      }
+      if (tOk) {
+        const dt = Number(nextTime) - startT;
+        out.t1 = _num(orig.t1) + dt;
+        if (orig.t2 != null) out.t2 = _num(orig.t2) + dt;
+      }
+      return out;
+    }
+    return out;
+  }
+
+  function nudgeDrawingPrice(drawing, deltaPrice) {
+    if (!drawing || drawing.locked || !Number.isFinite(Number(deltaPrice)) || Number(deltaPrice) === 0) return drawing;
+    const d = Number(deltaPrice);
+    const out = Object.assign({}, drawing);
+    if (out.type === 'vline') return out;
+    if (_isPosType(out.type)) {
+      const ref = Math.max(1e-8, _num(out.entry, 1));
+      const minGap = Math.max(ref * 0.0005, 1e-7);
+      const minP = Math.min(_num(out.entry), _num(out.sl), _num(out.tp));
+      const cd = (minP + d <= minGap) ? (minGap - minP) : d;
+      out.entry = _roundPx(_num(out.entry) + cd, ref);
+      out.sl = _roundPx(_num(out.sl) + cd, ref);
+      out.tp = _roundPx(_num(out.tp) + cd, ref);
+      out.p1 = out.entry;
+      return out;
+    }
+    const ref = Math.max(1e-8, Math.abs(_num(out.p1, 1)));
+    const minGap = Math.max(ref * 0.0001, 1e-8);
+    const minP = out.p2 != null ? Math.min(_num(out.p1), _num(out.p2)) : _num(out.p1);
+    const cd = (minP + d <= minGap) ? (minGap - minP) : d;
+    out.p1 = _roundPx(_num(out.p1) + cd, ref);
+    if (out.p2 != null) out.p2 = _roundPx(_num(out.p2) + cd, ref);
+    return out;
+  }
+
+  function duplicateDrawing(drawing, priceOffset, timeOffset) {
+    if (!drawing) return null;
+    const clone = Object.assign({}, drawing, { id: makeDrawingId(drawing.type), locked: false });
+    const dp = Number.isFinite(Number(priceOffset)) ? Number(priceOffset) : 0;
+    const dt = Number.isFinite(Number(timeOffset)) ? Number(timeOffset) : 0;
+    if (_isPosType(clone.type)) {
+      clone.t1 = _num(clone.t1) + dt;
+      clone.t2 = _num(clone.t2) + dt;
+      return dp ? nudgeDrawingPrice(clone, dp) : clone;
+    }
+    if (clone.t1 != null) clone.t1 = _num(clone.t1) + dt;
+    if (clone.t2 != null) clone.t2 = _num(clone.t2) + dt;
+    if (clone.type !== 'vline' && dp) return nudgeDrawingPrice(clone, dp);
+    return clone;
+  }
+
+  function renderDrawingSelection(ctx, drawing, lay, xForTime, priceY, isLight, isHover) {
+    if (!ctx || !drawing || !lay || _isPosType(drawing.type)) return;
+    const t = drawing.type;
+    const accent = drawing.locked ? '#F59E0B' : (drawing.color || '#38BDF8');
+    const drawDot = (x, y) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    };
+    ctx.save();
+    if (isHover) {
+      ctx.globalAlpha = 0.55;
+    }
+    if (t === 'hline') {
+      const y = priceY(drawing.p1);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = isHover ? 2 : 2.2;
+      ctx.beginPath(); ctx.moveTo(lay.L, y); ctx.lineTo(lay.L + lay.plotW, y); ctx.stroke();
+      if (!isHover) {
+        drawDot(lay.L + lay.plotW * 0.25, y);
+        drawDot(lay.L + lay.plotW * 0.75, y);
+      }
+    } else if (t === 'vline') {
+      const x = xForTime(drawing.t1);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = isHover ? 2 : 2.2;
+      ctx.beginPath(); ctx.moveTo(x, lay.T); ctx.lineTo(x, lay.priceBot); ctx.stroke();
+      if (!isHover) {
+        drawDot(x, lay.T + (lay.priceBot - lay.T) * 0.35);
+        drawDot(x, lay.T + (lay.priceBot - lay.T) * 0.7);
+      }
+    } else if (t === 'trendline') {
+      const x1 = xForTime(drawing.t1), y1 = priceY(drawing.p1);
+      const x2 = xForTime(drawing.t2), y2 = priceY(drawing.p2);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      if (!isHover) { drawDot(x1, y1); drawDot(x2, y2); }
+    } else if (t === 'rect' || t === 'measure') {
+      const x1 = xForTime(drawing.t1), y1 = priceY(drawing.p1);
+      const x2 = xForTime(drawing.t2), y2 = priceY(drawing.p2);
+      const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+      const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(minX, minY, Math.max(2, maxX - minX), Math.max(2, maxY - minY));
+      if (!isHover) {
+        if (t === 'measure') { drawDot(x1, y1); drawDot(x2, y2); }
+        else { drawDot(minX, minY); drawDot(maxX, minY); drawDot(minX, maxY); drawDot(maxX, maxY); }
+      }
+    } else if (t === 'fib') {
+      const x1 = xForTime(drawing.t1), y1 = priceY(drawing.p1);
+      const x2 = Math.max(x1 + 30, xForTime(drawing.t2)), y2 = priceY(drawing.p2);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.setLineDash([]);
+      if (!isHover) { drawDot(x1, y1); drawDot(x2, y2); }
+    } else if (t === 'text') {
+      const x = xForTime(drawing.t1), y = priceY(drawing.p1);
+      const txt = String(drawing.text || 'Note');
+      ctx.font = 'bold 10px sans-serif';
+      const tw = ctx.measureText ? ctx.measureText(txt).width : txt.length * 6.4;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(x - 4, y - 12, tw + 8, 16);
+      if (!isHover) drawDot(x - 4, y - 4);
+    }
+    ctx.restore();
+  }
+
   function makePositionBox(dir, entry, tStart, tEnd, atr) {
     const d = String(dir || 'LONG').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
     const e = Math.max(1e-8, _num(entry, 0));
@@ -87,25 +449,42 @@
     return { valid, direction: dir, entry, sl, tp, risk, reward, rr, riskPct, rewardPct };
   }
 
-  function dragPosHandle(box, handle, nextPrice, nextTime, origBox) {
+  function dragPosHandle(box, handle, nextPrice, nextTime, origBox, opts) {
     if (!box) return box;
+    const orig = origBox || box;
+    if (orig.locked) return Object.assign({}, orig);
     const out = Object.assign({}, box);
     const dir = (out.type === 'shortpos' || String(out.direction || '').toUpperCase() === 'SHORT') ? 'SHORT' : 'LONG';
     const ref = Math.max(1e-8, _num(out.entry, 1));
     const minGap = Math.max(ref * 0.0005, 1e-7);
 
     if (handle === 'right' && nextTime != null && Number.isFinite(Number(nextTime))) {
-      out.t2 = Math.max(_num(out.t1, 0) + 60000, Number(nextTime));
+      const spanMinR = Math.max(1, Math.min(60000, Math.abs(_num(orig.t2) - _num(orig.t1)) * 0.25 || 60000));
+      out.t2 = Math.max(_num(orig.t1, 0) + spanMinR, Number(nextTime));
       return out;
     }
-    if (handle === 'move' && origBox && nextPrice != null && Number.isFinite(Number(nextPrice))) {
-      const dy = Number(nextPrice) - _num(origBox.entry, 0);
-      const minP = Math.min(_num(origBox.entry), _num(origBox.sl), _num(origBox.tp));
-      const clampedDy = (minP + dy <= minGap) ? (minGap - minP) : dy;
-      out.entry = _roundPx(_num(origBox.entry) + clampedDy, ref);
-      out.sl = _roundPx(_num(origBox.sl) + clampedDy, ref);
-      out.tp = _roundPx(_num(origBox.tp) + clampedDy, ref);
-      out.p1 = out.entry;
+    if (handle === 'left' && nextTime != null && Number.isFinite(Number(nextTime))) {
+      const spanMinL = Math.max(1, Math.min(60000, Math.abs(_num(orig.t2) - _num(orig.t1)) * 0.25 || 60000));
+      out.t1 = Math.min(_num(orig.t2, Number(nextTime) + spanMinL) - spanMinL, Number(nextTime));
+      return out;
+    }
+    if (handle === 'move' && origBox) {
+      const startP = (opts && Number.isFinite(Number(opts.startPrice))) ? Number(opts.startPrice) : _num(origBox.entry, 0);
+      const startT = (opts && Number.isFinite(Number(opts.startTime))) ? Number(opts.startTime) : _num(origBox.t1, 0);
+      if (nextPrice != null && Number.isFinite(Number(nextPrice))) {
+        const dy = Number(nextPrice) - startP;
+        const minP = Math.min(_num(origBox.entry), _num(origBox.sl), _num(origBox.tp));
+        const clampedDy = (minP + dy <= minGap) ? (minGap - minP) : dy;
+        out.entry = _roundPx(_num(origBox.entry) + clampedDy, ref);
+        out.sl = _roundPx(_num(origBox.sl) + clampedDy, ref);
+        out.tp = _roundPx(_num(origBox.tp) + clampedDy, ref);
+        out.p1 = out.entry;
+      }
+      if (nextTime != null && Number.isFinite(Number(nextTime)) && opts && Number.isFinite(Number(opts.startTime))) {
+        const dt = Number(nextTime) - startT;
+        out.t1 = _num(origBox.t1) + dt;
+        out.t2 = _num(origBox.t2) + dt;
+      }
       return out;
     }
     if (nextPrice == null || !Number.isFinite(Number(nextPrice)) || Number(nextPrice) <= 0) return out;
@@ -497,6 +876,12 @@
       .cx-pos-bar button:hover { border-color: var(--accent-brand); color: var(--accent-brand); }
       .cx-pos-bar button.is-track { background: var(--bull); color: #fff; border-color: transparent; }
       .cx-pos-bar button.is-del { color: var(--bear-text); }
+      .cx-pos-bar button.is-lock { border-color: var(--warn); color: var(--warn-text); }
+      .cx-pos-bar .cx-swatch {
+        width: 11px; height: 11px; min-width: 11px; padding: 0; border-radius: 99px;
+        border: 1.5px solid transparent; cursor: pointer; display: inline-block;
+      }
+      .cx-pos-bar .cx-swatch.is-active { border-color: var(--text-1); transform: scale(1.12); }
       .cx-ot-wrap {
         display: flex; flex-direction: column; gap: 7px; padding: 8px;
         font-family: var(--font-sans); font-size: 0.68rem; color: var(--text-1);
@@ -884,6 +1269,14 @@
   }
 
   const api = {
+    makeDrawingId,
+    ensureDrawingIds,
+    getHandleCursor,
+    hitTestDrawing,
+    dragDrawingHandle,
+    nudgeDrawingPrice,
+    duplicateDrawing,
+    renderDrawingSelection,
     makePositionBox,
     computePosMetrics,
     dragPosHandle,

@@ -2446,12 +2446,9 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-subtle) transparent;
+  scrollbar-width: none;
 }
-.tv-tool-rail::-webkit-scrollbar { width: 3px; }
-.tv-tool-rail::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 3px; }
-.tv-tool-rail::-webkit-scrollbar-track { background: transparent; }
+.tv-tool-rail::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .tv-tool-btn {
   width: 32px;
   height: 30px;
@@ -3808,7 +3805,7 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
           <canvas id="coinDetailCanvas" class="coin-detail-canvas" role="img" aria-label="OHLC candles and volume from Binance"></canvas>
           <div class="coin-detail-chart-hud" id="coinDetailChartHud" aria-hidden="true"></div>
           <div class="cx-draw-hint" id="cxDrawHint"></div>
-          <div class="cx-pos-bar" id="cxPosActionBar" role="toolbar" aria-label="Selected position box actions"></div>
+          <div class="cx-pos-bar" id="cxPosActionBar" role="toolbar" aria-label="Selected drawing actions"></div>
           <div class="cx-entry-banner" id="cxEntryBanner" role="status" aria-live="polite"></div>
         </div>
         <div id="cxReplayBar" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 10px;background:var(--surface-2);border-top:1px solid var(--border-subtle);font-size:0.68rem;">
@@ -4260,7 +4257,7 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 <script src="/static/command-palette.js?v=1" defer></script>
 <script src="/static/breakout_overlay.js?v=21"></script>
 <script src="/static/chart_engine.js?v=5"></script>
-<script src="/static/crypto_pro_tools.js?v=3"></script>
+<script src="/static/crypto_pro_tools.js?v=4"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
 const API = (window.__TRADEAI_CONFIG__ && window.__TRADEAI_CONFIG__.API_BASE_URL) || "";
@@ -4728,18 +4725,107 @@ const _chartPrefs = {
   colors: { ema50: '#ef4444', ema200: '#2962ff', sma: '#f59e0b', vwap: '#a855f7', bb: '#38bdf8' },
 };
 
+const _drawUndoStacks = Object.create(null);
+const _drawingsLiveMem = Object.create(null);
+const _DRAW_COLORS = ['#38BDF8', '#F59E0B', '#10B981', '#EF4444', '#94A3B8'];
+let _hoverDrawId = null;
+
+function _pushDrawUndoSnapshot(sym, snapshot) {
+  const key = sym || 'BTCUSDT';
+  const stack = _drawUndoStacks[key] || (_drawUndoStacks[key] = []);
+  stack.push(JSON.stringify(Array.isArray(snapshot) ? snapshot : []));
+  if (stack.length > 30) stack.shift();
+}
 function _loadSymbolDrawings(sym) {
+  const key = sym || 'BTCUSDT';
+  if (Array.isArray(_drawingsLiveMem[key])) return _drawingsLiveMem[key];
   try {
     const all = JSON.parse(localStorage.getItem(DRAWINGS_KEY) || '{}');
-    return Array.isArray(all[sym]) ? all[sym] : [];
+    const raw = Array.isArray(all[key]) ? all[key] : [];
+    const cpt = window.CryptoProTools;
+    if (cpt && typeof cpt.ensureDrawingIds === 'function') {
+      const res = cpt.ensureDrawingIds(raw);
+      if (res.changed) {
+        all[key] = res.list;
+        localStorage.setItem(DRAWINGS_KEY, JSON.stringify(all));
+      }
+      return res.list;
+    }
+    return raw;
   } catch (_) { return []; }
 }
 function _saveSymbolDrawings(sym, list) {
+  const key = sym || 'BTCUSDT';
+  const trimmed = Array.isArray(list) ? list.slice(-40) : [];
+  delete _drawingsLiveMem[key];
   try {
     const all = JSON.parse(localStorage.getItem(DRAWINGS_KEY) || '{}');
-    all[sym] = Array.isArray(list) ? list.slice(-40) : [];
+    all[key] = trimmed;
     localStorage.setItem(DRAWINGS_KEY, JSON.stringify(all));
   } catch (_) {}
+}
+function _commitDrawingList(sym, nextList, prevSnapshot) {
+  if (Array.isArray(prevSnapshot)) _pushDrawUndoSnapshot(sym, prevSnapshot);
+  _saveSymbolDrawings(sym, nextList);
+}
+function _getVisiblePriceStep(pct) {
+  const lay = _detailChartLayout;
+  if (lay && Number.isFinite(lay.yToPrice(lay.T)) && Number.isFinite(lay.yToPrice(lay.priceBot))) {
+    const span = Math.abs(lay.yToPrice(lay.T) - lay.yToPrice(lay.priceBot));
+    if (span > 0) return span * pct;
+  }
+  const px = Number(_getLivePriceForSym(selectedCoinSymbol || 'BTCUSDT') || 0);
+  return px > 0 ? px * (pct * 0.5) : 1;
+}
+function _editSelectedDrawing(d) {
+  if (!d || d.locked) return;
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  const list = _loadSymbolDrawings(sym);
+  const idx = list.findIndex((x) => x && x.id === d.id);
+  if (idx < 0) return;
+  if (d.type === 'text') {
+    const nextTxt = window.prompt('Edit annotation text (max 36 chars):', d.text || 'Key Zone');
+    if (nextTxt != null && nextTxt.trim()) {
+      const prev = list.slice();
+      list[idx] = Object.assign({}, d, { text: nextTxt.trim().slice(0, 36) });
+      _commitDrawingList(sym, list, prev);
+      _syncPosActionBar();
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+    }
+  } else if (d.type === 'hline') {
+    const raw = window.prompt('Set exact H-Line price:', String(d.p1));
+    const pv = Number(raw);
+    if (raw != null && Number.isFinite(pv) && pv > 0) {
+      const prev = list.slice();
+      list[idx] = Object.assign({}, d, { p1: pv });
+      _commitDrawingList(sym, list, prev);
+      _syncPosActionBar();
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+    }
+  }
+}
+function _deleteSelectedDrawing() {
+  const sym = selectedCoinSymbol || 'BTCUSDT';
+  if (!_selectedPosId) return false;
+  const list = _loadSymbolDrawings(sym);
+  const target = list.find((d) => d && d.id === _selectedPosId);
+  if (!target) return false;
+  if (target.locked) {
+    if (typeof showToast === 'function') showToast('Drawing is locked — unlock it first to delete.', 'warn');
+    return false;
+  }
+  const prev = list.slice();
+  const next = list.filter((d) => d && d.id !== _selectedPosId);
+  _commitDrawingList(sym, next, prev);
+  _selectedPosId = null;
+  _hoverDrawId = null;
+  _syncPosActionBar();
+  if (typeof showToast === 'function') showToast('Drawing removed (Ctrl+Z to undo).', 'info');
+  const cv = document.getElementById('coinDetailCanvas');
+  if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  return true;
 }
 function setDrawTool(tool) {
   _drawTool = tool || 'pan';
@@ -4768,10 +4854,27 @@ function setDrawTool(tool) {
 }
 function undoLastDrawing() {
   const sym = selectedCoinSymbol || 'BTCUSDT';
+  const stack = _drawUndoStacks[sym];
+  if (stack && stack.length) {
+    try {
+      const restored = JSON.parse(stack.pop());
+      _saveSymbolDrawings(sym, Array.isArray(restored) ? restored : []);
+      if (_selectedPosId && !(restored || []).some((d) => d && d.id === _selectedPosId)) {
+        _selectedPosId = null;
+      }
+      _syncPosActionBar();
+      if (typeof showToast === 'function') showToast(`Undid last drawing change (${sym})`, 'info');
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+      return;
+    } catch (_) {}
+  }
   const list = _loadSymbolDrawings(sym);
   if (!list.length) return;
   list.pop();
   _saveSymbolDrawings(sym, list);
+  if (_selectedPosId && !list.some((d) => d && d.id === _selectedPosId)) _selectedPosId = null;
+  _syncPosActionBar();
   if (typeof showToast === 'function') showToast(`Undid last drawing (${sym})`, 'info');
   const cv = document.getElementById('coinDetailCanvas');
   if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
@@ -4835,11 +4938,14 @@ function setBarReplaySpeed(ms) {
 }
 function clearSymbolDrawings() {
   const sym = selectedCoinSymbol || 'BTCUSDT';
+  const prev = _loadSymbolDrawings(sym).slice();
+  if (prev.length) _pushDrawUndoSnapshot(sym, prev);
   _saveSymbolDrawings(sym, []);
   _drawPending = null;
   _selectedPosId = null;
+  _hoverDrawId = null;
   _syncPosActionBar();
-  if (typeof showToast === 'function') showToast(`Cleared drawings on ${sym}`, 'info');
+  if (typeof showToast === 'function') showToast(`Cleared drawings on ${sym} (Ctrl+Z to undo)`, 'info');
   const cv = document.getElementById('coinDetailCanvas');
   if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
 }
@@ -4873,39 +4979,128 @@ function _syncPosActionBar() {
   const cpt = window.CryptoProTools;
   const sym = selectedCoinSymbol || 'BTCUSDT';
   const list = _loadSymbolDrawings(sym);
-  const box = _selectedPosId ? list.find((d) => d && d.id === _selectedPosId) : null;
-  if (!cpt || !box) {
+  const item = _selectedPosId ? list.find((d) => d && d.id === _selectedPosId) : null;
+  if (!cpt || !item) {
     bar.classList.remove('is-on');
     bar.innerHTML = '';
     return;
   }
-  const m = cpt.computePosMetrics(box);
-  const rrCol = (!m.valid || m.rr < 1.5) ? 'var(--warn-text)' : (m.direction === 'LONG' ? 'var(--bull-text)' : 'var(--bear-text)');
-  bar.innerHTML = `<span style="color:${rrCol};font-weight:700;">${escapeHtml(m.direction)} ${m.valid ? '1:' + m.rr.toFixed(2) : 'INVALID'}</span>`
-    + `<span>SL ${m.riskPct}% · TP ${m.rewardPct}%</span>`
-    + `<button type="button" class="is-track" data-pos-act="track">Track Paper</button>`
-    + `<button type="button" data-pos-act="load">Order Ticket</button>`
-    + `<button type="button" class="is-del" data-pos-act="del">Delete</button>`
-    + `<button type="button" data-pos-act="close" title="Deselect">✕</button>`;
-  bar.querySelector('[data-pos-act="track"]')?.addEventListener('click', () => { void _trackDrawnPosBox(box); });
+  const isPos = (item.type === 'longpos' || item.type === 'shortpos');
+  const isLocked = Boolean(item.locked);
+  const bo = window.TradeAIBreakout;
+  const fmtP = (v) => (v != null && Number.isFinite(Number(v)) ? (bo && bo.fmtPrice ? bo.fmtPrice(Number(v)) : Number(v).toFixed(2)) : '—');
+  const redrawNow = () => {
+    _syncPosActionBar();
+    const cv = document.getElementById('coinDetailCanvas');
+    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  };
+
+  let labelHtml = '';
+  if (isPos) {
+    const m = cpt.computePosMetrics(item);
+    const rrCol = (!m.valid || m.rr < 1.5) ? 'var(--warn-text)' : (m.direction === 'LONG' ? 'var(--bull-text)' : 'var(--bear-text)');
+    labelHtml = `<span style="color:${rrCol};font-weight:700;">${escapeHtml(m.direction)} ${m.valid ? '1:' + m.rr.toFixed(2) : 'INVALID'}</span>`
+      + `<span>SL ${m.riskPct}% · TP ${m.rewardPct}%</span>`;
+  } else {
+    const typeLbl = { hline: 'H-Line', vline: 'V-Line', trendline: 'Trendline', rect: 'Rect Zone', fib: 'Fib', text: 'Note', measure: 'Ruler' }[item.type] || 'Drawing';
+    let info = '';
+    if (item.type === 'hline') info = fmtP(item.p1);
+    else if (item.type === 'text') info = String(item.text || '').slice(0, 14);
+    else if (item.type === 'measure' && Number(item.p1) > 0 && Number.isFinite(Number(item.p2))) {
+      const pct = ((Number(item.p2) - Number(item.p1)) / Number(item.p1)) * 100;
+      info = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+    } else if (item.type === 'trendline' && item.p1 != null && item.p2 != null) {
+      info = `${fmtP(item.p1)}→${fmtP(item.p2)}`;
+    }
+    labelHtml = `<span style="font-weight:700;color:${escapeHtml(item.color || 'var(--text-1)')};">${escapeHtml(typeLbl)}${isLocked ? ' (Locked)' : ''}</span>`
+      + (info ? `<span>${escapeHtml(info)}</span>` : '');
+  }
+
+  const canNudge = !isLocked && item.type !== 'vline';
+  const nudgeHtml = canNudge
+    ? `<button type="button" data-pos-act="up" title="Move up (ArrowUp)">▲</button><button type="button" data-pos-act="down" title="Move down (ArrowDown)">▼</button>`
+    : '';
+  const swatchHtml = (!isPos && !isLocked)
+    ? _DRAW_COLORS.map((col) => `<button type="button" class="cx-swatch${String(item.color || '#38BDF8').toUpperCase() === col.toUpperCase() ? ' is-active' : ''}" data-pos-col="${col}" style="background:${col};" title="Color ${col}" aria-label="Set drawing color ${col}"></button>`).join('')
+    : '';
+  const editHtml = (!isLocked && (item.type === 'text' || item.type === 'hline'))
+    ? `<button type="button" data-pos-act="edit" title="${item.type === 'text' ? 'Edit note text' : 'Set exact price'}">Edit</button>`
+    : '';
+  const posActsHtml = isPos
+    ? `<button type="button" class="is-track" data-pos-act="track">Track Paper</button><button type="button" data-pos-act="load">Order Ticket</button>`
+    : '';
+
+  bar.innerHTML = labelHtml
+    + nudgeHtml
+    + swatchHtml
+    + editHtml
+    + posActsHtml
+    + `<button type="button" class="${isLocked ? 'is-lock' : ''}" data-pos-act="lock" title="${isLocked ? 'Unlock drawing' : 'Lock drawing'}">${isLocked ? 'Unlock' : 'Lock'}</button>`
+    + `<button type="button" data-pos-act="dup" title="Duplicate drawing">Dup</button>`
+    + `<button type="button" class="is-del" data-pos-act="del" title="Delete selected drawing (Delete key)"${isLocked ? ' disabled style="opacity:.45;cursor:not-allowed;"' : ''}>Delete</button>`
+    + `<button type="button" data-pos-act="close" title="Deselect (Esc)">✕</button>`;
+
+  bar.querySelector('[data-pos-act="track"]')?.addEventListener('click', () => { void _trackDrawnPosBox(item); });
   bar.querySelector('[data-pos-act="load"]')?.addEventListener('click', () => {
     _ensureOrderTicket();
-    if (_orderTicketCtrl) _orderTicketCtrl.loadFromBox(box);
+    if (_orderTicketCtrl) _orderTicketCtrl.loadFromBox(item);
     setTvWatchTab('order');
   });
-  bar.querySelector('[data-pos-act="del"]')?.addEventListener('click', () => {
-    const next = _loadSymbolDrawings(sym).filter((d) => d && d.id !== box.id);
-    _saveSymbolDrawings(sym, next);
-    _selectedPosId = null;
-    _syncPosActionBar();
-    const cv = document.getElementById('coinDetailCanvas');
-    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+  bar.querySelector('[data-pos-act="up"]')?.addEventListener('click', () => {
+    const cur = _loadSymbolDrawings(sym);
+    const ix = cur.findIndex((d) => d && d.id === item.id);
+    if (ix < 0) return;
+    const prev = cur.slice();
+    cur[ix] = cpt.nudgeDrawingPrice(cur[ix], _getVisiblePriceStep(0.015));
+    _commitDrawingList(sym, cur, prev);
+    redrawNow();
   });
+  bar.querySelector('[data-pos-act="down"]')?.addEventListener('click', () => {
+    const cur = _loadSymbolDrawings(sym);
+    const ix = cur.findIndex((d) => d && d.id === item.id);
+    if (ix < 0) return;
+    const prev = cur.slice();
+    cur[ix] = cpt.nudgeDrawingPrice(cur[ix], -_getVisiblePriceStep(0.015));
+    _commitDrawingList(sym, cur, prev);
+    redrawNow();
+  });
+  bar.querySelectorAll('[data-pos-col]').forEach((sw) => {
+    sw.addEventListener('click', () => {
+      const col = sw.getAttribute('data-pos-col');
+      const cur = _loadSymbolDrawings(sym);
+      const ix = cur.findIndex((d) => d && d.id === item.id);
+      if (ix < 0 || !col) return;
+      const prev = cur.slice();
+      cur[ix] = Object.assign({}, cur[ix], { color: col });
+      _commitDrawingList(sym, cur, prev);
+      redrawNow();
+    });
+  });
+  bar.querySelector('[data-pos-act="edit"]')?.addEventListener('click', () => { _editSelectedDrawing(item); });
+  bar.querySelector('[data-pos-act="lock"]')?.addEventListener('click', () => {
+    const cur = _loadSymbolDrawings(sym);
+    const ix = cur.findIndex((d) => d && d.id === item.id);
+    if (ix < 0) return;
+    const prev = cur.slice();
+    cur[ix] = Object.assign({}, cur[ix], { locked: !cur[ix].locked });
+    _commitDrawingList(sym, cur, prev);
+    redrawNow();
+  });
+  bar.querySelector('[data-pos-act="dup"]')?.addEventListener('click', () => {
+    const cur = _loadSymbolDrawings(sym);
+    const stepMs = (_detailChartLayout && Array.isArray(_detailChartLayout.t)) ? _barStepMs(_detailChartLayout.t, signalTimeframe || '1h') : 3600000;
+    const clone = cpt.duplicateDrawing(item, _getVisiblePriceStep(0.025), stepMs * 2);
+    if (!clone) return;
+    const prev = cur.slice();
+    cur.push(clone);
+    _commitDrawingList(sym, cur, prev);
+    _selectedPosId = clone.id;
+    redrawNow();
+  });
+  bar.querySelector('[data-pos-act="del"]')?.addEventListener('click', () => { _deleteSelectedDrawing(); });
   bar.querySelector('[data-pos-act="close"]')?.addEventListener('click', () => {
     _selectedPosId = null;
-    _syncPosActionBar();
-    const cv = document.getElementById('coinDetailCanvas');
-    if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+    redrawNow();
   });
   bar.classList.add('is-on');
 }
@@ -5316,6 +5511,7 @@ document.addEventListener('webkitfullscreenchange', _onBrowserFullscreenChange);
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (_drawTool !== 'pan' || _selectedPosId) return;
     const ws = document.getElementById('tvWorkspace');
     const panel = document.getElementById('coinDetailPanel');
     if (ws && ws.classList.contains('is-fullscreen')) {
@@ -5879,15 +6075,18 @@ function drawDetailChart(canvas, kd) {
         ctx.beginPath(); ctx.moveTo(_xForTime(d.t1), priceY(d.p1)); ctx.lineTo(_xForTime(d.t2), priceY(d.p2)); ctx.stroke();
       } else if (d.type === 'rect') {
         const x1 = _xForTime(d.t1), x2 = _xForTime(d.t2), y1 = priceY(d.p1), y2 = priceY(d.p2);
-        ctx.fillStyle = 'rgba(56,189,248,0.12)';
+        ctx.save();
+        ctx.fillStyle = d.color || '#38BDF8';
+        ctx.globalAlpha = 0.12;
         ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.max(2, Math.abs(x2 - x1)), Math.max(2, Math.abs(y2 - y1)));
+        ctx.restore();
         ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.max(2, Math.abs(x2 - x1)), Math.max(2, Math.abs(y2 - y1)));
       } else if (d.type === 'fib') {
         const x1 = _xForTime(d.t1), x2 = Math.max(x1 + 30, _xForTime(d.t2));
         [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].forEach((r) => {
           const pv = d.p1 + (d.p2 - d.p1) * r;
           const yf = priceY(pv);
-          ctx.strokeStyle = r === 0.618 ? '#F59E0B' : 'rgba(148,163,184,0.6)';
+          ctx.strokeStyle = r === 0.618 ? (d.color || '#F59E0B') : 'rgba(148,163,184,0.6)';
           ctx.beginPath(); ctx.moveTo(x1, yf); ctx.lineTo(x2, yf); ctx.stroke();
           ctx.font = '8px ui-monospace, monospace'; ctx.fillStyle = isLightTheme ? '#334155' : '#E2E8F0';
           ctx.fillText(`${(r * 100).toFixed(1)}% ${fmtAxisPrice(pv)}`, x1 + 3, yf - 2);
@@ -5905,6 +6104,17 @@ function drawDetailChart(canvas, kd) {
         window.TradeAIChartEngine.drawRulerOverlay(ctx, x1, y1, x2, y2, delta, isLightTheme, fmtAxisPrice);
       }
     });
+    if (window.CryptoProTools && typeof window.CryptoProTools.renderDrawingSelection === 'function') {
+      const selLay = { L, T, plotW, priceBot };
+      if (_hoverDrawId && _hoverDrawId !== _selectedPosId) {
+        const hd = drawings.find((x) => x && x.id === _hoverDrawId);
+        if (hd) window.CryptoProTools.renderDrawingSelection(ctx, hd, selLay, _xForTime, priceY, isLightTheme, true);
+      }
+      if (_selectedPosId) {
+        const sd = drawings.find((x) => x && x.id === _selectedPosId);
+        if (sd) window.CryptoProTools.renderDrawingSelection(ctx, sd, selLay, _xForTime, priceY, isLightTheme, false);
+      }
+    }
     ctx.restore();
     if (window.CryptoProTools && typeof window.CryptoProTools.renderSelectedBoxAxisPills === 'function') {
       window.CryptoProTools.renderSelectedBoxAxisPills(ctx, drawings, { L, R, T, plotW, priceBot }, priceY, fmtAxisPrice, isLightTheme, _selectedPosId);
@@ -7366,33 +7576,44 @@ function attachDetailChartHover() {
       const ix = clamp(Math.floor((mx - lay.L) / lay.slotW), 0, lay.n - 1);
       const pt = { t: lay.t[ix], p: lay.yToPrice(my) };
       const sym = selectedCoinSymbol || 'BTCUSDT';
+      const cpt = window.CryptoProTools;
       const list = _loadSymbolDrawings(sym);
+      const mkId = (tp) => (cpt && typeof cpt.makeDrawingId === 'function') ? cpt.makeDrawingId(tp) : (tp + '_' + Date.now().toString(36));
       if (_drawTool === 'hline') {
-        list.push({ type: 'hline', p1: pt.p, color: '#38BDF8' });
-        _saveSymbolDrawings(sym, list); setDrawTool('pan'); _redraw(); return;
+        const prev = list.slice();
+        const item = { id: mkId('hline'), type: 'hline', p1: pt.p, color: '#38BDF8', locked: false };
+        list.push(item);
+        _commitDrawingList(sym, list, prev);
+        _selectedPosId = item.id; _syncPosActionBar(); setDrawTool('pan'); _redraw(); return;
       }
       if (_drawTool === 'vline') {
-        list.push({ type: 'vline', t1: pt.t, color: '#94A3B8' });
-        _saveSymbolDrawings(sym, list); setDrawTool('pan'); _redraw(); return;
+        const prev = list.slice();
+        const item = { id: mkId('vline'), type: 'vline', t1: pt.t, color: '#94A3B8', locked: false };
+        list.push(item);
+        _commitDrawingList(sym, list, prev);
+        _selectedPosId = item.id; _syncPosActionBar(); setDrawTool('pan'); _redraw(); return;
       }
       if (_drawTool === 'text') {
         const txt = window.prompt('Annotation text (max 36 chars):', 'Key Zone');
         if (txt && txt.trim()) {
-          list.push({ type: 'text', t1: pt.t, p1: pt.p, text: txt.trim().slice(0, 36), color: '#FBBF24' });
-          _saveSymbolDrawings(sym, list);
+          const prev = list.slice();
+          const item = { id: mkId('text'), type: 'text', t1: pt.t, p1: pt.p, text: txt.trim().slice(0, 36), color: '#FBBF24', locked: false };
+          list.push(item);
+          _commitDrawingList(sym, list, prev);
+          _selectedPosId = item.id; _syncPosActionBar();
         }
         setDrawTool('pan'); _redraw(); return;
       }
       if (_drawTool === 'longpos' || _drawTool === 'shortpos') {
-        const cpt = window.CryptoProTools;
         if (cpt) {
           const norm = normalizeKlineKd(detailChartLastKd);
           const bo = window.TradeAIBreakout;
           const atr = (bo && norm && norm.closes.length >= 15) ? bo.calcAtr14(norm.highs, norm.lows, norm.closes) : 0;
           const stepMs = _barStepMs(lay.t, signalTimeframe || '4h');
           const box = cpt.makePositionBox(_drawTool === 'shortpos' ? 'SHORT' : 'LONG', pt.p, pt.t, pt.t + stepMs * 16, atr);
+          const prev = list.slice();
           list.push(box);
-          _saveSymbolDrawings(sym, list);
+          _commitDrawingList(sym, list, prev);
           _selectedPosId = box.id;
           _syncPosActionBar();
           if (typeof showToast === 'function') showToast(`${box.direction} R:R box placed — drag SL/TP handles or click Track Paper.`, 'info');
@@ -7405,24 +7626,48 @@ function attachDetailChartHover() {
         if (hint) hint.textContent = 'Click second point to finish · Esc cancels';
         return;
       } else {
-        list.push({ type: _drawPending.type, t1: _drawPending.t1, p1: _drawPending.p1, t2: pt.t, p2: pt.p, color: _drawPending.type === 'fib' ? '#F59E0B' : '#38BDF8' });
-        _saveSymbolDrawings(sym, list);
+        const prev = list.slice();
+        const item = { id: mkId(_drawPending.type), type: _drawPending.type, t1: _drawPending.t1, p1: _drawPending.p1, t2: pt.t, p2: pt.p, color: _drawPending.type === 'fib' ? '#F59E0B' : '#38BDF8', locked: false };
+        list.push(item);
+        _commitDrawingList(sym, list, prev);
+        _selectedPosId = item.id; _syncPosActionBar();
         _drawPending = null; setDrawTool('pan'); _redraw(); return;
       }
     }
 
-    // Interactive position R:R box handle dragging (pan mode)
+    // Unified interactive drawing selection & 2D dragging (all 9 drawing types, pan mode)
     if (_drawTool === 'pan' && lay && zone === 'plot' && window.CryptoProTools && mx >= lay.L && my >= lay.T && my <= lay.priceBot) {
       const sym = selectedCoinSymbol || 'BTCUSDT';
       const list = _loadSymbolDrawings(sym);
       const xForT = (ts) => _xForChartTime(ts, lay.t, lay.L, lay.slotW, lay.n, signalTimeframe || '4h');
-      const hit = window.CryptoProTools.hitTestPosBox(list, mx, my, xForT, lay.priceY, 7);
+      const hitFn = window.CryptoProTools.hitTestDrawing || window.CryptoProTools.hitTestPosBox;
+      const hit = hitFn(list, mx, my, xForT, lay.priceY, 7);
       if (hit) {
         _selectedPosId = hit.id;
-        posDrag = { sym, index: hit.index, id: hit.id, handle: hit.handle, origBox: { ...list[hit.index] } };
+        _hoverDrawId = hit.id;
         _syncPosActionBar();
-        wrap.classList.add('is-dragging');
-        _setCursor(hit.handle === 'right' ? 'ew-resize' : (hit.handle === 'move' ? 'move' : 'ns-resize'));
+        if (!hit.locked) {
+          const ixStart = clamp(Math.floor((mx - lay.L) / lay.slotW), 0, lay.n - 1);
+          const stepMs = _barStepMs(lay.t, signalTimeframe || '4h');
+          const barFrac = ((mx - lay.L) / Math.max(1, lay.slotW)) - ixStart;
+          const startTime = lay.t[ixStart] + (ixStart === lay.n - 1 && barFrac > 1 ? (barFrac - 1) * stepMs : 0);
+          const liveList = list.map((x) => (x ? Object.assign({}, x) : x));
+          _drawingsLiveMem[sym] = liveList;
+          posDrag = {
+            sym,
+            index: hit.index,
+            id: hit.id,
+            handle: hit.handle,
+            origBox: Object.assign({}, list[hit.index]),
+            preSnapshot: list.map((x) => (x ? Object.assign({}, x) : x)),
+            startPrice: lay.yToPrice(my),
+            startTime,
+            moved: false,
+          };
+          wrap.classList.add('is-dragging');
+          const cur = window.CryptoProTools.getHandleCursor ? window.CryptoProTools.getHandleCursor(hit.handle) : 'move';
+          _setCursor(cur);
+        }
         _redraw();
         return;
       }
@@ -7465,7 +7710,14 @@ function attachDetailChartHover() {
 
   const _endDrag = () => {
     if (posDrag) {
+      const { sym, moved, preSnapshot } = posDrag;
+      const liveList = _drawingsLiveMem[sym];
       posDrag = null;
+      if (moved && Array.isArray(liveList)) {
+        _commitDrawingList(sym, liveList, preSnapshot);
+      } else {
+        delete _drawingsLiveMem[sym];
+      }
       wrap.classList.remove('is-dragging');
       _setCursor(_drawTool === 'pan' ? 'grab' : 'crosshair');
       _syncPosActionBar();
@@ -7481,23 +7733,68 @@ function attachDetailChartHover() {
   window.addEventListener('mouseup', _endDrag);
   window.addEventListener('blur', _endDrag);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && _drawTool !== 'pan') setDrawTool('pan');
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(e.key).toLowerCase() === 'z') {
-      const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
-      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
-        e.preventDefault();
-        undoLastDrawing();
+    const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+    const typing = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable));
+    if (e.key === 'Escape') {
+      if (_drawTool !== 'pan') { setDrawTool('pan'); return; }
+      if (_selectedPosId) {
+        _selectedPosId = null;
+        _hoverDrawId = null;
+        _syncPosActionBar();
+        _redraw();
+        return;
       }
+    }
+    if (typing) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && _selectedPosId) {
+      e.preventDefault();
+      _deleteSelectedDrawing();
+      return;
+    }
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && _selectedPosId && window.CryptoProTools) {
+      const sym = selectedCoinSymbol || 'BTCUSDT';
+      const list = _loadSymbolDrawings(sym);
+      const ix = list.findIndex((d) => d && d.id === _selectedPosId);
+      if (ix >= 0 && list[ix] && !list[ix].locked && list[ix].type !== 'vline') {
+        e.preventDefault();
+        const prev = list.slice();
+        const pct = e.shiftKey ? 0.05 : 0.01;
+        const delta = _getVisiblePriceStep(pct) * (e.key === 'ArrowUp' ? 1 : -1);
+        list[ix] = window.CryptoProTools.nudgeDrawingPrice(list[ix], delta);
+        _commitDrawingList(sym, list, prev);
+        _syncPosActionBar();
+        _redraw();
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(e.key).toLowerCase() === 'z') {
+      e.preventDefault();
+      undoLastDrawing();
     }
   });
 
   wrap.addEventListener('dblclick', (e) => {
-    const zone = _hitZone(e, _detailChartLayout);
+    const lay = _detailChartLayout;
+    const zone = _hitZone(e, lay);
     if (zone === 'price-axis') {
       _chartYScale = 1.0;
       _chartYOffset = 0.0;
       _redraw();
       return;
+    }
+    if (zone === 'plot' && lay && window.CryptoProTools) {
+      const rect = wrap.getBoundingClientRect();
+      const mx = (e.clientX - rect.left) * (lay.W / Math.max(rect.width, 1));
+      const my = (e.clientY - rect.top) * (lay.H / Math.max(rect.height, 1));
+      const sym = selectedCoinSymbol || 'BTCUSDT';
+      const list = _loadSymbolDrawings(sym);
+      const xForT = (ts) => _xForChartTime(ts, lay.t, lay.L, lay.slotW, lay.n, signalTimeframe || '4h');
+      const hit = window.CryptoProTools.hitTestDrawing(list, mx, my, xForT, lay.priceY, 8);
+      if (hit && list[hit.index] && (list[hit.index].type === 'text' || list[hit.index].type === 'hline')) {
+        _selectedPosId = hit.id;
+        _editSelectedDrawing(list[hit.index]);
+        return;
+      }
     }
     resetChartScaleAndLive();
   });
@@ -7514,10 +7811,18 @@ function attachDetailChartHover() {
       const stepMs = _barStepMs(last.t, signalTimeframe || '4h');
       const barFrac = ((mxP - last.L) / Math.max(1, last.slotW)) - ixP;
       const nextT = last.t[ixP] + (ixP === last.n - 1 && barFrac > 1 ? (barFrac - 1) * stepMs : 0);
-      const list = _loadSymbolDrawings(posDrag.sym);
-      if (list[posDrag.index]) {
-        list[posDrag.index] = window.CryptoProTools.dragPosHandle(list[posDrag.index], posDrag.handle, last.yToPrice(myP), nextT, posDrag.origBox);
-        _saveSymbolDrawings(posDrag.sym, list);
+      const list = _drawingsLiveMem[posDrag.sym];
+      if (list && list[posDrag.index]) {
+        const dragFn = window.CryptoProTools.dragDrawingHandle || window.CryptoProTools.dragPosHandle;
+        list[posDrag.index] = dragFn(
+          list[posDrag.index],
+          posDrag.handle,
+          last.yToPrice(myP),
+          nextT,
+          posDrag.origBox,
+          { startPrice: posDrag.startPrice, startTime: posDrag.startTime }
+        );
+        posDrag.moved = true;
         _syncPosActionBar();
         drawDetailChart(cv, detailChartLastKd);
       }
@@ -7560,12 +7865,28 @@ function attachDetailChartHover() {
       return;
     }
     const zone = _hitZone(e, last);
-    if (zone === 'price-axis') _setCursor('ns-resize');
-    else if (zone === 'time-axis') _setCursor('ew-resize');
-    else _setCursor(_drawTool === 'pan' ? 'grab' : 'crosshair');
     const rect = wrap.getBoundingClientRect();
     const mx = (e.clientX - rect.left) * (last.W / Math.max(rect.width, 1));
     const my = (e.clientY - rect.top) * (last.H / Math.max(rect.height, 1));
+    let nextHoverId = null;
+    if (zone === 'price-axis') _setCursor('ns-resize');
+    else if (zone === 'time-axis') _setCursor('ew-resize');
+    else if (_drawTool === 'pan' && window.CryptoProTools && mx >= last.L && my >= last.T && my <= last.priceBot) {
+      const sym = selectedCoinSymbol || 'BTCUSDT';
+      const list = _loadSymbolDrawings(sym);
+      const xForT = (ts) => _xForChartTime(ts, last.t, last.L, last.slotW, last.n, signalTimeframe || '4h');
+      const hHit = window.CryptoProTools.hitTestDrawing(list, mx, my, xForT, last.priceY, 7);
+      if (hHit) {
+        nextHoverId = hHit.id;
+        _setCursor(hHit.locked ? 'pointer' : window.CryptoProTools.getHandleCursor(hHit.handle));
+      } else {
+        _setCursor('grab');
+      }
+    } else {
+      _setCursor(_drawTool === 'pan' ? 'grab' : 'crosshair');
+    }
+    const hoverChanged = nextHoverId !== _hoverDrawId;
+    _hoverDrawId = nextHoverId;
     let i = Math.floor((mx - last.L) / last.slotW);
     i = clamp(i, 0, last.n - 1);
     if (_drawPending && _drawTool !== 'pan') {
@@ -7574,7 +7895,7 @@ function attachDetailChartHover() {
       return;
     }
     _drawHoverPt = null;
-    if (i !== detailChartHoverIx) {
+    if (i !== detailChartHoverIx || hoverChanged) {
       detailChartHoverIx = i;
       drawDetailChart(cv, detailChartLastKd);
     }
@@ -7587,7 +7908,7 @@ function attachDetailChartHover() {
     }
   });
 
-  // Mobile 2-finger pinch-to-zoom + 1-finger pan
+  // Mobile 2-finger pinch-to-zoom + 1-finger drawing drag / chart pan
   wrap.addEventListener('touchstart', (e) => {
     if (!detailChartLastKd) return;
     if (e.touches.length === 2) {
@@ -7596,7 +7917,44 @@ function attachDetailChartHover() {
       pinchDist = Math.hypot(dx, dy);
       pinchStartBars = _chartVisibleBars;
       dragging = false;
+      if (posDrag) {
+        delete _drawingsLiveMem[posDrag.sym];
+        posDrag = null;
+      }
     } else if (e.touches.length === 1) {
+      const lay = _detailChartLayout;
+      if (_drawTool === 'pan' && lay && window.CryptoProTools) {
+        const rect = wrap.getBoundingClientRect();
+        const mx = (e.touches[0].clientX - rect.left) * (lay.W / Math.max(rect.width, 1));
+        const my = (e.touches[0].clientY - rect.top) * (lay.H / Math.max(rect.height, 1));
+        if (mx >= lay.L && mx <= lay.L + lay.plotW && my >= lay.T && my <= lay.priceBot) {
+          const sym = selectedCoinSymbol || 'BTCUSDT';
+          const list = _loadSymbolDrawings(sym);
+          const xForT = (ts) => _xForChartTime(ts, lay.t, lay.L, lay.slotW, lay.n, signalTimeframe || '4h');
+          const hit = window.CryptoProTools.hitTestDrawing(list, mx, my, xForT, lay.priceY, 12);
+          if (hit && !hit.locked && hit.id === _selectedPosId) {
+            const ixStart = clamp(Math.floor((mx - lay.L) / lay.slotW), 0, lay.n - 1);
+            const stepMs = _barStepMs(lay.t, signalTimeframe || '4h');
+            const barFrac = ((mx - lay.L) / Math.max(1, lay.slotW)) - ixStart;
+            const startTime = lay.t[ixStart] + (ixStart === lay.n - 1 && barFrac > 1 ? (barFrac - 1) * stepMs : 0);
+            _drawingsLiveMem[sym] = list.map((x) => (x ? Object.assign({}, x) : x));
+            posDrag = {
+              sym,
+              index: hit.index,
+              id: hit.id,
+              handle: hit.handle,
+              origBox: Object.assign({}, list[hit.index]),
+              preSnapshot: list.map((x) => (x ? Object.assign({}, x) : x)),
+              startPrice: lay.yToPrice(my),
+              startTime,
+              moved: false,
+            };
+            dragging = false;
+            pinchDist = null;
+            return;
+          }
+        }
+      }
       dragging = true;
       dragStartX = e.touches[0].clientX;
       dragStartPan = _chartPanOffset;
@@ -7607,6 +7965,27 @@ function attachDetailChartHover() {
   wrap.addEventListener('touchmove', (e) => {
     if (!detailChartLastKd) return;
     const last = _detailChartLayout;
+    if (e.touches.length === 1 && posDrag && last && window.CryptoProTools) {
+      e.preventDefault();
+      const rectP = wrap.getBoundingClientRect();
+      const mxP = (e.touches[0].clientX - rectP.left) * (last.W / Math.max(rectP.width, 1));
+      const myP = (e.touches[0].clientY - rectP.top) * (last.H / Math.max(rectP.height, 1));
+      const ixP = clamp(Math.floor((mxP - last.L) / last.slotW), 0, last.n - 1);
+      const stepMs = _barStepMs(last.t, signalTimeframe || '4h');
+      const barFrac = ((mxP - last.L) / Math.max(1, last.slotW)) - ixP;
+      const nextT = last.t[ixP] + (ixP === last.n - 1 && barFrac > 1 ? (barFrac - 1) * stepMs : 0);
+      const list = _drawingsLiveMem[posDrag.sym];
+      if (list && list[posDrag.index]) {
+        list[posDrag.index] = window.CryptoProTools.dragDrawingHandle(
+          list[posDrag.index], posDrag.handle, last.yToPrice(myP), nextT, posDrag.origBox,
+          { startPrice: posDrag.startPrice, startTime: posDrag.startTime }
+        );
+        posDrag.moved = true;
+        _syncPosActionBar();
+        _redraw();
+      }
+      return;
+    }
     if (e.touches.length === 2 && pinchDist && pinchDist > 0) {
       e.preventDefault();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -7633,7 +8012,7 @@ function attachDetailChartHover() {
   }, { passive: false });
 
   wrap.addEventListener('touchend', () => {
-    dragging = false;
+    _endDrag();
     pinchDist = null;
   });
 }
