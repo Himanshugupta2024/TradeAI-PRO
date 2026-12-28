@@ -266,6 +266,7 @@ def build_commodity_overview(
 def scan_commodity_mtf_setups(
     symbols: Optional[List[str]] = None,
     *,
+    exec_tf: str = "15m",
     force_refresh: bool = False,
     risk_state: Optional[Dict[str, Any]] = None,
     capital_inr: Optional[float] = None,
@@ -273,9 +274,13 @@ def scan_commodity_mtf_setups(
     fx_provider: Optional[Callable[[], Tuple[Optional[float], str]]] = None,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Evaluate commodities across 1D + resampled 4H + 15m SMC + 7-Step Paper Gatekeeper."""
+    """Evaluate commodities across 1D + resampled 4H + execution SMC TF (15m/1h/4h) + 7-Step Paper Gatekeeper."""
     catalog: Dict[str, Dict[str, Any]] = dict(getattr(settings, "COMMODITY_SYMBOLS", {}))
     sym_list = [s for s in (symbols or list(catalog.keys())) if s in catalog][:6]
+    tf_clean = str(exec_tf or "15m").strip().lower()
+    if tf_clean not in ("15m", "1h", "4h"):
+        tf_clean = "15m"
+    age_limits = {"15m": (1800.0, 7200.0), "1h": (5400.0, 14400.0), "4h": (18000.0, 43200.0)}[tf_clean]
     ref_now = now_utc or datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
@@ -292,17 +297,19 @@ def scan_commodity_mtf_setups(
         df_1d = b.get("1d") if isinstance(b.get("1d"), pd.DataFrame) else pd.DataFrame()
         df_4h = b.get("4h") if isinstance(b.get("4h"), pd.DataFrame) else pd.DataFrame()
         df_15m = b.get("15m") if isinstance(b.get("15m"), pd.DataFrame) else pd.DataFrame()
+        df_1h = b.get("1h") if isinstance(b.get("1h"), pd.DataFrame) else pd.DataFrame()
+        exec_df = {"15m": df_15m, "1h": df_1h, "4h": df_4h}[tf_clean]
 
         htf = compute_htf_bias(df_1d, df_4h)
         pref_dir = htf["htf_trend"] if htf["htf_trend"] in ("BULLISH", "BEARISH") else None
 
         cleaned_15m, dq_env = evaluate_ohlcv_quality_envelope(
-            df_15m,
+            exec_df,
             symbol=sym,
-            timeframe="15m",
+            timeframe=tf_clean,
             source=f"yfinance:{meta['yahoo_ticker']}",
-            max_live_age_sec=1800.0,
-            max_stale_age_sec=7200.0,
+            max_live_age_sec=age_limits[0],
+            max_stale_age_sec=age_limits[1],
             now_utc=ref_now,
             enforce_live_freshness=True,
         )
@@ -320,11 +327,12 @@ def scan_commodity_mtf_setups(
             })
             setups.append({
                 "symbol": sym,
+                "exec_tf": tf_clean,
                 "yahoo_ticker": meta["yahoo_ticker"],
                 "usd_unit": meta["usd_unit"],
                 "mcx_unit": meta["mcx_unit"],
                 "status": "unavailable",
-                "reason": "KLINES_15M_UNAVAILABLE",
+                "reason": f"KLINES_{tf_clean.upper()}_UNAVAILABLE",
                 "ltp_usd": None,
                 "mcx_parity_inr": None,
                 "htf": htf,
@@ -351,7 +359,7 @@ def scan_commodity_mtf_setups(
             cleaned_15m,
             preferred_direction=pref_dir,
             drop_incomplete=False,
-            timeframe="15m",
+            timeframe=tf_clean,
             news_context=news_ctx,
         )
         active = ob.get("active_setup")
@@ -405,7 +413,7 @@ def scan_commodity_mtf_setups(
             "symbol": sym,
             "market": "COMMODITY",
             "direction": direction,
-            "strategy_mode": "INTRADAY",
+            "strategy_mode": "SWING" if tf_clean in ("1h", "4h") else "INTRADAY",
             "regime": regime_gate,
             "htf_trend": htf_gate_val,
             "has_ob_zone": bool(active),
@@ -436,7 +444,7 @@ def scan_commodity_mtf_setups(
 
         # MTF Discipline Gate: never approve sideways chop with weak volume or disabled 15m signals
         from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
-        if bool(_get_rule_switches().get("disable_15m_signals", True)):
+        if tf_clean == "15m" and bool(_get_rule_switches().get("disable_15m_signals", True)):
             checklist["decision"] = "NO_TRADE"
             checklist.setdefault("blocking_reasons", []).append(
                 "TIMEFRAME_15M_DISABLED: 15m signals are turned off (rule_switches.disable_15m_signals=true)."
@@ -444,11 +452,12 @@ def scan_commodity_mtf_setups(
             checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
         elif htf["htf_trend"] in ("SIDEWAYS", "CONFLICTED", "UNKNOWN") and not vol_ok and checklist["decision"] == "APPROVED_PAPER":
             checklist["decision"] = "NO_TRADE"
-            checklist["blocking_reasons"].append(f"MTF Discipline Gate: HTF is {htf['htf_trend']} without 15m volume confirmation ({vol_ratio}x).")
+            checklist["blocking_reasons"].append(f"MTF Discipline Gate: HTF is {htf['htf_trend']} without {tf_clean} volume confirmation ({vol_ratio}x).")
             checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
 
         setups.append({
             "symbol": sym,
+            "exec_tf": tf_clean,
             "yahoo_ticker": meta["yahoo_ticker"],
             "name": meta["name"],
             "usd_unit": meta["usd_unit"],

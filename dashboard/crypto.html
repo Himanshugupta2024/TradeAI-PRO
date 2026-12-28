@@ -3499,6 +3499,11 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
         <span class="bar-val skeleton num" id="btcDom">Loading</span>
       </div>
       <div class="bar-divider"></div>
+      <a class="bar-item" id="cxSessionPill" href="/#overview" title="Session Radar status (click for overview)" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center;gap:4px;">
+        <span class="bar-label">Session</span>
+        <span class="bar-val num" id="cxSessionPillVal">—</span>
+      </a>
+      <div class="bar-divider"></div>
       <div class="bar-item">
         <span class="bar-label">F&amp;G</span>
         <span class="bar-val num" id="fearGreed">—</span>
@@ -4393,7 +4398,8 @@ function _currentMoodLabel() {
 
 function togglePreviewLiveOverLocked() {
   _previewLiveOverLocked = !_previewLiveOverLocked;
-  const cv = document.getElementById('detailChartCanvas');
+  _lastCardSig = '';
+  const cv = document.getElementById('coinDetailCanvas');
   if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
 }
 
@@ -9883,9 +9889,10 @@ let _slTpPrefs = (() => {
       riskPct: Number.isFinite(Number(raw.riskPct)) ? Math.max(0.5, Math.min(1.0, Number(raw.riskPct))) : 0.5,
       capitalInr: Number.isFinite(Number(raw.capitalInr)) && Number(raw.capitalInr) > 0 ? Number(raw.capitalInr) : 100000,
       leverage: Number.isFinite(rawLev) ? Math.max(1, Math.min(20, Math.round(rawLev))) : 1,
+      executionMode: ['TAKER', 'MAKER_LIMIT'].includes(raw.executionMode) ? raw.executionMode : 'TAKER',
     };
   } catch (_) {
-    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000, leverage: 1 };
+    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000, leverage: 1, executionMode: 'TAKER' };
   }
 })();
 function updateSlTpPref(key, val) {
@@ -9894,6 +9901,7 @@ function updateSlTpPref(key, val) {
   if (key === 'riskPct') _slTpPrefs.riskPct = Math.max(0.5, Math.min(1.0, Number(val) || 0.5));
   if (key === 'capitalInr') _slTpPrefs.capitalInr = Math.max(1000, Number(val) || 100000);
   if (key === 'leverage') _slTpPrefs.leverage = Math.max(1, Math.min(20, Math.round(Number(val) || 1)));
+  if (key === 'executionMode' && ['TAKER', 'MAKER_LIMIT'].includes(val)) _slTpPrefs.executionMode = val;
   try { localStorage.setItem(_SLTP_PREFS_KEY, JSON.stringify(_slTpPrefs)); } catch (_) {}
   _lastCardSig = '';
   const cv = document.getElementById('coinDetailCanvas');
@@ -10297,6 +10305,10 @@ function renderTvSignalCard(sym, tf, box, tl) {
           <option value="15"${levVal === 15 ? ' selected' : ''}>Leverage: 15× Isolated (extreme)</option>
           <option value="20"${levVal === 20 ? ' selected' : ''}>Leverage: 20× Isolated (extreme)</option>
         </select>
+        <select class="tv-wl-select" style="grid-column:1/-1;" aria-label="Execution fee mode" onchange="updateSlTpPref('executionMode', this.value)">
+          <option value="TAKER"${(_slTpPrefs.executionMode || 'TAKER') === 'TAKER' ? ' selected' : ''}>Exec: Taker / Market (conservative default)</option>
+          <option value="MAKER_LIMIT"${_slTpPrefs.executionMode === 'MAKER_LIMIT' ? ' selected' : ''}>Exec: Maker Limit (8 bps est · fill not guaranteed)</option>
+        </select>
       </div>
       <div style="display:flex;gap:4px;margin-top:4px;">
         <button type="button" class="mtf-btn" style="flex:1;font-size:.62rem;" onclick="validateSignalWithServer()">Validate (Server)</button>
@@ -10342,6 +10354,7 @@ async function validateSignalWithServer() {
         risk_pct: Math.min(1.0, _slTpPrefs.riskPct),
         mode: _slTpPrefs.mode,
         trail_mode: _slTpPrefs.trailMode,
+        execution_mode: _slTpPrefs.executionMode || 'TAKER',
         include_live_news: true,
       }),
     });
@@ -10349,9 +10362,23 @@ async function validateSignalWithServer() {
     if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
     const q = d.quality_score || {};
     const nc = d.news_context || {};
+    const tc = d.trend_context || {};
+    const ec = d.execution_cost_comparison || {};
     const dec = d.signal_decision || d.verdict || 'NO_TRADE';
     const qLabel = q.status === 'not validated' || q.validated === false ? 'not validated' : (q.label || '');
-    out.innerHTML = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong> · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}<br>${escapeHtml(d.explanation || '')}`;
+    const trendTxt = tc.trend_stack
+      ? ` · Trend: <strong>${escapeHtml(tc.trend_stack)}</strong>${tc.counter_trend_ema50 ? ' <span style="color:var(--warn-text,#fbbf24);">(counter-EMA50)</span>' : ''}${(tc.tp1_crosses_ema50 || tc.tp2_crosses_ema50) ? ' <span style="color:var(--warn-text,#fbbf24);">(crosses EMA50)</span>' : ''}`
+      : '';
+    const feeCompTxt = (ec.taker_rt_bps != null && ec.maker_rt_bps != null)
+      ? `<br>Fees (${escapeHtml(ec.execution_mode || 'TAKER')}): Taker ${ec.taker_rt_bps} bps → <strong>${ec.taker_net_rr1 ?? '—'}R</strong> vs Maker ${ec.maker_rt_bps} bps → <strong>${ec.maker_net_rr1 ?? '—'}R</strong> (${ec.saved_r_with_maker >= 0 ? '+' : ''}${ec.saved_r_with_maker ?? 0}R)`
+      : '';
+    const keyWarns = (Array.isArray(d.warnings) ? d.warnings : [])
+      .filter((w) => /COUNTER_TREND|EMA50_BARRIER|HTF_4H|FEE_SENSITIVE|MAKER_LIMIT/.test(String(w || '')))
+      .slice(0, 3);
+    const warnHtml = keyWarns.length
+      ? `<div style="margin-top:2px;color:var(--warn-text,#fbbf24);">⚠ ${keyWarns.map((w) => escapeHtml(w)).join(' · ')}</div>`
+      : '';
+    out.innerHTML = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong> · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}${trendTxt}${feeCompTxt}<br>${escapeHtml(d.explanation || '')}${warnHtml}`;
   } catch (err) {
     out.textContent = `Server validation unavailable: ${err.message}`;
   }
@@ -11338,6 +11365,37 @@ document.addEventListener('DOMContentLoaded', () => {
   loadCryptoMtfSetups(false);
   loadCryptoOrderflow('BTCUSDT', false);
   loadPaperAlerts(false);
+  const _refreshCxSessionPill = () => {
+    const valEl = document.getElementById('cxSessionPillVal');
+    const pillEl = document.getElementById('cxSessionPill');
+    if (!valEl) return;
+    fetch(`${API}/api/session-radar`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || !Array.isArray(d.markets)) return;
+        const cr = d.markets.find((m) => m && m.market === 'CRYPTO');
+        if (!cr) {
+          valEl.textContent = 'OFF';
+          valEl.style.color = 'var(--text-3)';
+          return;
+        }
+        const ev = cr.event_risk || {};
+        const evTag = ev.status === 'EVENT_CAUTION' ? ' · ⚠ EVENT' : '';
+        valEl.textContent = `${cr.status || 'LIVE'}${evTag}`;
+        valEl.style.color = ev.status === 'EVENT_CAUTION'
+          ? 'var(--warn-text, #fbbf24)'
+          : (cr.status === 'PEAK' ? 'var(--bull-text, #4ade80)' : 'var(--accent-brand-light, #60a5fa)');
+        if (pillEl) {
+          pillEl.title = `${cr.session_label || ''}${ev.title ? ` · ${ev.impact}: ${ev.title}` : ''}`.trim();
+        }
+      })
+      .catch(() => {});
+  };
+  _refreshCxSessionPill();
+  setInterval(() => {
+    if (document.hidden) return;
+    _refreshCxSessionPill();
+  }, 180000);
   setInterval(() => {
     if (document.hidden || !detailChartLastKd) return;
     const cv = document.getElementById('coinDetailCanvas');

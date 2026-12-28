@@ -69,6 +69,7 @@ jobs:
               "api.routers.checklist",
               "api.routers.journal",
               "api.routers.commodity",
+              "api.routers.session_radar",
               "api.routers.orderblock",
               "api.routers.prediction",
               "api.routers.selector",

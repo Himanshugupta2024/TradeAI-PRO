@@ -7,6 +7,7 @@ to empty results + explicit provider status when offline/blocked.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -21,6 +22,17 @@ logger = logging.getLogger(__name__)
 # Per-source backoff cooldown (e.g. CoinDesk HTTP 429) so rate limits don't spam warnings/calls
 _SOURCE_COOLDOWN_UNTIL: Dict[str, float] = {}
 _COOLDOWN_429_SEC = 600.0
+_RSS_CACHE_LOCK = threading.Lock()
+_RSS_URL_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]], str]] = {}
+_RSS_CACHE_TTL_SEC = 300.0
+_RSS_CACHE_MAX = 64
+
+
+def reset_rss_url_cache() -> None:
+    """Clear per-URL RSS cache and 429 cooldowns (for unit tests)."""
+    with _RSS_CACHE_LOCK:
+        _RSS_URL_CACHE.clear()
+        _SOURCE_COOLDOWN_UNTIL.clear()
 
 _GOOGLE_QUERY_HINTS: Dict[str, str] = {
     "BTCUSDT": "Bitcoin BTC crypto",
@@ -227,12 +239,19 @@ def fetch_public_rss_news(
     headers = {"User-Agent": "Mozilla/5.0 TradeAI-PRO/1.2 (paper-research-reader)"}
     for src in sources:
         name = src["name"]
+        url = src["url"]
         cd_until = _SOURCE_COOLDOWN_UNTIL.get(name, 0.0)
         if cd_until > now_mono:
             source_health[name] = "COOLDOWN_429"
             continue
+        with _RSS_CACHE_LOCK:
+            cached = _RSS_URL_CACHE.get(url)
+            if cached and (now_mono - cached[0]) < _RSS_CACHE_TTL_SEC:
+                collected.extend(cached[1])
+                source_health[name] = cached[2]
+                continue
         try:
-            resp = httpx.get(src["url"], headers=headers, timeout=timeout_sec, follow_redirects=True, verify=True)
+            resp = httpx.get(url, headers=headers, timeout=timeout_sec, follow_redirects=True, verify=True)
             if resp.status_code == 429:
                 _SOURCE_COOLDOWN_UNTIL[name] = now_mono + _COOLDOWN_429_SEC
                 source_health[name] = "HTTP_429_COOLDOWN"
@@ -241,8 +260,14 @@ def fetch_public_rss_news(
                 source_health[name] = f"HTTP_{resp.status_code}"
                 continue
             parsed = _parse_rss_xml(resp.text, name, src["category"], float(src["reliability"]))
+            status_val = "OK" if parsed else "EMPTY"
+            with _RSS_CACHE_LOCK:
+                if len(_RSS_URL_CACHE) >= _RSS_CACHE_MAX and url not in _RSS_URL_CACHE:
+                    oldest_url = min(_RSS_URL_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _RSS_URL_CACHE.pop(oldest_url, None)
+                _RSS_URL_CACHE[url] = (now_mono, parsed, status_val)
             collected.extend(parsed)
-            source_health[name] = "OK" if parsed else "EMPTY"
+            source_health[name] = status_val
         except Exception as exc:
             logger.debug("[NewsSources] %s failed: %s", name, exc)
             source_health[name] = "UNAVAILABLE"

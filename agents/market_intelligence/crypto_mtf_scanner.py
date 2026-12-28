@@ -253,18 +253,22 @@ def evaluate_crypto_mtf_symbol(
     symbol: str,
     *,
     mode: str = "spot",
+    exec_tf: str = "15m",
     risk_state: Optional[Dict[str, Any]] = None,
     capital_inr: Optional[float] = None,
     spot_fetcher: Optional[Callable[[str, float], Any]] = None,
     deriv_fetcher: Optional[Callable[[str], Dict[str, Any]]] = None,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Evaluate one Crypto pair across 1D + 4H + 15m SMC + FAPI + 7-Step Gatekeeper."""
+    """Evaluate one Crypto pair across 1D + 4H + execution SMC TF (15m/1h/4h) + FAPI + 7-Step Gatekeeper."""
     norm_syms = normalize_mtf_symbols([symbol])
     if not norm_syms:
         return {"symbol": str(symbol or "").upper(), "status": "unavailable", "reason": "INVALID_SYMBOL", "decision": "NO_TRADE"}
     sym = norm_syms[0]
     m_clean = "perp" if str(mode or "spot").strip().lower() == "perp" else "spot"
+    tf_clean = str(exec_tf or "15m").strip().lower()
+    if tf_clean not in ("15m", "1h", "4h"):
+        tf_clean = "15m"
     ref_now = now_utc or datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
@@ -277,21 +281,23 @@ def evaluate_crypto_mtf_symbol(
     kl_1d = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1d&limit=100")
     kl_4h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=4h&limit=100")
     kl_1h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1h&limit=100")
-    kl_15m = _spot_get(f"/api/v3/klines?symbol={sym}&interval=15m&limit=100")
+    kl_15m = _spot_get(f"/api/v3/klines?symbol={sym}&interval=15m&limit=100") if tf_clean == "15m" else []
 
     df_1d = _klines_to_completed_df(kl_1d, drop_last_forming=True)
     df_4h = _klines_to_completed_df(kl_4h, drop_last_forming=True)
     df_1h = _klines_to_completed_df(kl_1h, drop_last_forming=True)
-    df_15m = _klines_to_completed_df(kl_15m, drop_last_forming=True)
+    df_15m = _klines_to_completed_df(kl_15m, drop_last_forming=True) if tf_clean == "15m" else pd.DataFrame()
     h1_summary = _tf_trend_summary(df_1h, "1h")
 
+    exec_df = {"15m": df_15m, "1h": df_1h, "4h": df_4h}[tf_clean]
+    age_limits = {"15m": (1200.0, 3600.0), "1h": (5400.0, 14400.0), "4h": (18000.0, 43200.0)}[tf_clean]
     cleaned_15m, dq_env = evaluate_ohlcv_quality_envelope(
-        df_15m,
+        exec_df,
         symbol=sym,
-        timeframe="15m",
-        source="binance_spot_15m",
-        max_live_age_sec=1200.0,
-        max_stale_age_sec=3600.0,
+        timeframe=tf_clean,
+        source=f"binance_spot_{tf_clean}",
+        max_live_age_sec=age_limits[0],
+        max_stale_age_sec=age_limits[1],
         now_utc=ref_now,
         enforce_live_freshness=True,
     )
@@ -308,8 +314,9 @@ def evaluate_crypto_mtf_symbol(
         return {
             "symbol": sym,
             "mode": m_clean,
+            "exec_tf": tf_clean,
             "status": "unavailable",
-            "reason": "KLINES_15M_UNAVAILABLE",
+            "reason": f"KLINES_{tf_clean.upper()}_UNAVAILABLE",
             "ltp": None,
             "htf": htf,
             "derivatives": deriv,
@@ -346,9 +353,9 @@ def evaluate_crypto_mtf_symbol(
         preferred_direction=pref_dir,
         drop_incomplete=False,
         now_utc=ref_now,
-        timeframe="15m",
+        timeframe=tf_clean,
         news_context=news_ctx,
-        max_signal_age_sec=default_max_signal_age_sec("15m"),
+        max_signal_age_sec=default_max_signal_age_sec(tf_clean),
     )
     active = ob.get("active_setup")
     open_fvgs = [f for f in (ob.get("fvg_zones") or []) if not f.get("filled")]
@@ -434,7 +441,7 @@ def evaluate_crypto_mtf_symbol(
         "symbol": sym,
         "market": "CRYPTO",
         "direction": direction,
-        "strategy_mode": "SWING" if m_clean == "spot" else "INTRADAY",
+        "strategy_mode": "SWING" if (m_clean == "spot" or tf_clean in ("1h", "4h")) else "INTRADAY",
         "regime": regime_for_gate,
         "htf_trend": htf_gate_val,
         "has_ob_zone": bool(active),
@@ -500,7 +507,7 @@ def evaluate_crypto_mtf_symbol(
 
     final_decision = checklist["decision"]
     from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
-    if bool(_get_rule_switches().get("disable_15m_signals", True)):
+    if tf_clean == "15m" and bool(_get_rule_switches().get("disable_15m_signals", True)):
         final_decision = "NO_TRADE"
         checklist["decision"] = "NO_TRADE"
         checklist.setdefault("blocking_reasons", []).append(
@@ -525,7 +532,7 @@ def evaluate_crypto_mtf_symbol(
         final_decision = "NO_TRADE"
         checklist["decision"] = "NO_TRADE"
         checklist.setdefault("blocking_reasons", []).append(
-            f"MTF Discipline Gate: HTF is SIDEWAYS and 15m volume is unconfirmed ({vol_ratio}x < 1.25x)."
+            f"MTF Discipline Gate: HTF is SIDEWAYS and {tf_clean} volume is unconfirmed ({vol_ratio}x < 1.25x)."
         )
         checklist["fail_count"] = int(checklist.get("fail_count") or 0) + 1
 
@@ -537,6 +544,7 @@ def evaluate_crypto_mtf_symbol(
     return {
         "symbol": sym,
         "mode": m_clean,
+        "exec_tf": tf_clean,
         "status": "ok",
         "ltp": ltp,
         "decision": final_decision,
@@ -568,6 +576,7 @@ def scan_crypto_mtf_setups(
     symbols: Optional[Sequence[str] | str] = None,
     *,
     mode: str = "spot",
+    exec_tf: str = "15m",
     risk_state: Optional[Dict[str, Any]] = None,
     force_refresh: bool = False,
     spot_fetcher: Optional[Callable[[str, float], Any]] = None,
@@ -577,7 +586,10 @@ def scan_crypto_mtf_setups(
     """Run MTF evaluation across up to 8 liquid USDT pairs with bounded 60s caching."""
     sym_list = normalize_mtf_symbols(symbols)
     m_clean = "perp" if str(mode or "spot").strip().lower() == "perp" else "spot"
-    cache_key = f"{m_clean}:{','.join(sym_list)}"
+    tf_clean = str(exec_tf or "15m").strip().lower()
+    if tf_clean not in ("15m", "1h", "4h"):
+        tf_clean = "15m"
+    cache_key = f"{m_clean}:{tf_clean}:{','.join(sym_list)}"
     use_cache = (not force_refresh) and (spot_fetcher is None) and (deriv_fetcher is None) and (risk_state is None)
 
     now_mono = time.monotonic()
@@ -594,6 +606,7 @@ def scan_crypto_mtf_setups(
             res = evaluate_crypto_mtf_symbol(
                 sym,
                 mode=m_clean,
+                exec_tf=tf_clean,
                 risk_state=risk_state,
                 spot_fetcher=spot_fetcher,
                 deriv_fetcher=deriv_fetcher,

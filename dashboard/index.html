@@ -2922,6 +2922,367 @@
 
         .p4-scan-time { font-size: 0.70rem; color: var(--text-muted, #94a3b8); font-family: var(--font-mono, monospace); }
 
+        /* ── Session Radar (Time-Aware Cross-Market Strip) ── */
+        .sr-card {
+            background: var(--surface-1);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-lg);
+            padding: 12px 14px;
+            margin-bottom: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .sr-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .sr-title-grp {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            flex-wrap: wrap;
+            min-width: 0;
+        }
+        .sr-title {
+            font-family: var(--font-sans);
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: var(--text-1);
+        }
+        .sr-num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+        .sr-clock {
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: var(--accent-brand-light);
+            background: var(--accent-brand-soft);
+            border: 1px solid var(--border-accent);
+            border-radius: var(--radius-xs);
+            padding: 1px 6px;
+        }
+        .sr-paper-tag {
+            font-size: 0.62rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            color: var(--warn-text);
+            background: var(--warn-soft);
+            border: 1px solid var(--warn);
+            border-radius: var(--radius-xs);
+            padding: 1px 5px;
+        }
+        .sr-meta { font-size: 0.69rem; color: var(--text-2); }
+        .sr-scan-btn {
+            background: var(--accent-brand);
+            color: var(--accent-brand-ink);
+            border: 1px solid var(--accent-brand);
+            border-radius: var(--radius-sm);
+            padding: 6px 12px;
+            font-family: var(--font-sans);
+            font-size: 0.74rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: opacity 0.14s ease, background 0.14s ease;
+        }
+        .sr-scan-btn:hover:not(:disabled) { background: var(--accent-brand-strong); }
+        .sr-scan-btn:disabled { opacity: 0.58; cursor: not-allowed; }
+        .sr-markets {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+            gap: 8px;
+        }
+        .sr-mkt-card {
+            text-align: left;
+            background: var(--surface-2);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 8px 10px;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            transition: border-color 0.14s ease, background 0.14s ease;
+        }
+        .sr-mkt-card:hover { background: var(--surface-3); border-color: var(--border-strong); }
+        .sr-mkt-card.is-peak { border-color: var(--bull); }
+        .sr-mkt-card.is-live { border-color: var(--border-accent); }
+        .sr-mkt-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+        .sr-mkt-name { font-family: var(--font-sans); font-size: 0.78rem; font-weight: 700; color: var(--text-1); }
+        .sr-pill {
+            font-family: var(--font-num);
+            font-size: 0.59rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 1px 6px;
+            border-radius: var(--radius-pill);
+            border: 1px solid var(--border-subtle);
+            color: var(--text-2);
+            background: var(--surface-3);
+            white-space: nowrap;
+        }
+        .sr-pill.is-peak { color: var(--bull-text); background: var(--bull-soft); border-color: var(--bull); }
+        .sr-pill.is-live { color: var(--accent-brand-light); background: var(--accent-brand-soft); border-color: var(--border-accent); }
+        .sr-pill.is-offpeak { color: var(--warn-text); background: var(--warn-soft); border-color: var(--warn); }
+        .sr-pill.is-mkt { color: var(--text-1); background: var(--surface-3); border-color: var(--border-strong); }
+        .sr-mkt-sess { font-size: 0.69rem; font-weight: 600; color: var(--text-1); line-height: 1.3; }
+        .sr-mkt-syms { font-size: 0.66rem; color: var(--text-2); }
+        .sr-mkt-meta { font-size: 0.63rem; color: var(--text-2); line-height: 1.3; }
+        .sr-results { display: flex; flex-direction: column; gap: 8px; }
+        .sr-idle-note, .sr-empty-line, .sr-skeleton {
+            font-size: 0.72rem;
+            color: var(--text-2);
+            padding: 7px 10px;
+            background: var(--surface-2);
+            border: 1px dashed var(--border-subtle);
+            border-radius: var(--radius-sm);
+        }
+        .sr-standdown {
+            font-size: 0.75rem;
+            color: var(--warn-text);
+            background: var(--warn-soft);
+            border: 1px solid var(--warn);
+            border-radius: var(--radius-sm);
+            padding: 8px 11px;
+        }
+        .sr-setups-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 8px;
+        }
+        .sr-setup-card {
+            background: var(--surface-2);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-md);
+            padding: 9px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .sr-setup-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+        .sr-setup-id { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+        .sr-setup-sym { font-family: var(--font-num); font-size: 0.8rem; color: var(--text-1); }
+        .sr-dir { font-size: 0.64rem; font-weight: 700; color: var(--text-2); }
+        .sr-dir.is-bull { color: var(--bull-text); }
+        .sr-dir.is-bear { color: var(--bear-text); }
+        .sr-tf { font-size: 0.63rem; color: var(--text-2); }
+        .sr-score { font-size: 0.72rem; font-weight: 700; color: var(--bull-text); }
+        .sr-setup-nums { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 0.68rem; color: var(--text-2); }
+        .sr-setup-nums b { color: var(--text-1); }
+        .sr-setup-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+        .sr-src { font-size: 0.62rem; color: var(--text-2); }
+        .sr-open-btn {
+            background: var(--surface-3);
+            color: var(--text-1);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-xs);
+            padding: 3px 8px;
+            font-size: 0.66rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .sr-open-btn:hover { border-color: var(--border-accent); color: var(--accent-brand-light); }
+        .sr-watch-wrap { display: flex; flex-direction: column; gap: 6px; }
+        .sr-watch-title {
+            font-size: 0.69rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            text-transform: uppercase;
+            color: var(--text-2);
+        }
+        .sr-watch-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 8px;
+        }
+        .sr-watch-card {
+            background: var(--surface-2);
+            border: 1px dashed var(--border-strong);
+            border-radius: var(--radius-md);
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        .sr-pill.is-watch {
+            color: var(--warn-text);
+            background: var(--warn-soft);
+            border-color: var(--warn);
+        }
+        .sr-watch-why {
+            font-size: 0.67rem;
+            color: var(--text-1);
+            line-height: 1.35;
+        }
+        .sr-mkt-summary {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .sr-ms-chip {
+            font-size: 0.65rem;
+            padding: 2px 8px;
+            border-radius: var(--radius-pill);
+            border: 1px solid var(--border-subtle);
+            background: var(--surface-2);
+            color: var(--text-2);
+            line-height: 1.3;
+        }
+        .sr-ms-chip b { color: var(--text-1); }
+        .sr-ms-chip.is-ok { border-color: var(--bull); background: var(--bull-soft); color: var(--bull-text); }
+        .sr-ms-chip.is-ok b { color: var(--bull-text); }
+        .sr-ms-chip.is-err { border-color: var(--bear); background: var(--bear-soft); color: var(--bear-text); }
+        .sr-ms-chip.is-err b { color: var(--bear-text); }
+        .sr-err-strip {
+            font-size: 0.67rem;
+            color: var(--bear-text);
+            background: var(--bear-soft);
+            border: 1px solid var(--bear);
+            border-radius: var(--radius-xs);
+            padding: 5px 8px;
+        }
+        .sr-blocked {
+            background: var(--surface-2);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 5px 9px;
+            font-size: 0.69rem;
+            color: var(--text-2);
+        }
+        .sr-blocked summary { cursor: pointer; font-weight: 600; color: var(--text-1); }
+        .sr-blocked-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+        .sr-blocked-row { line-height: 1.35; }
+        .sr-blocked-why { color: var(--text-2); }
+        .sr-nav-dot {
+            display: none;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            margin-left: 4px;
+            background: var(--text-3);
+        }
+        .sr-nav-dot.is-peak { background: var(--bull); box-shadow: 0 0 0 2px var(--bull-soft); }
+        .sr-nav-dot.is-live { background: var(--accent-brand); }
+        .sr-nav-dot.is-offpeak { background: var(--warn); }
+        @media (max-width: 640px) {
+            .sr-card { padding: 10px; }
+            .sr-scan-btn { width: 100%; }
+            .sr-markets { grid-template-columns: 1fr; }
+        }
+
+        /* ── Global Markets News Strip (Crypto · Forex · Commodities, Free RSS) ── */
+        .gmn-box {
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border-subtle);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .gmn-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .gmn-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .gmn-title {
+            font-family: var(--font-sans);
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: var(--text-1);
+        }
+        .gmn-sub { font-size: 0.63rem; color: var(--text-2); }
+        .gmn-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+        .gmn-tab {
+            background: var(--surface-2);
+            color: var(--text-2);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-pill);
+            padding: 3px 9px;
+            font-family: var(--font-sans);
+            font-size: 0.66rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .gmn-tab:hover { color: var(--text-1); background: var(--surface-3); }
+        .gmn-tab.is-active {
+            color: var(--accent-brand-ink);
+            background: var(--accent-brand);
+            border-color: var(--accent-brand);
+        }
+        .gmn-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 6px;
+        }
+        .gmn-row {
+            background: var(--surface-2);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 7px 9px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+        .gmn-badges { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+        .gmn-pill {
+            font-family: var(--font-num);
+            font-size: 0.56rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 1px 5px;
+            border-radius: var(--radius-xs);
+            border: 1px solid var(--border-subtle);
+            color: var(--text-2);
+            background: var(--surface-3);
+        }
+        .gmn-pill.is-bull { color: var(--bull-text); background: var(--bull-soft); border-color: var(--bull); }
+        .gmn-pill.is-bear { color: var(--bear-text); background: var(--bear-soft); border-color: var(--bear); }
+        .gmn-pill.is-high { color: var(--warn-text); background: var(--warn-soft); border-color: var(--warn); }
+        .gmn-link {
+            font-size: 0.72rem;
+            font-weight: 500;
+            color: var(--text-1);
+            text-decoration: none;
+            line-height: 1.35;
+            overflow-wrap: anywhere;
+        }
+        .gmn-link:hover { color: var(--accent-brand-light); text-decoration: underline; }
+        .gmn-link.is-nolink:hover { color: var(--text-1); text-decoration: none; }
+        .gmn-meta { font-size: 0.61rem; color: var(--text-2); }
+        .gmn-num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+        .gmn-empty {
+            grid-column: 1 / -1;
+            font-size: 0.7rem;
+            color: var(--text-2);
+            padding: 6px 8px;
+            background: var(--surface-2);
+            border: 1px dashed var(--border-subtle);
+            border-radius: var(--radius-sm);
+        }
+        .gmn-retry {
+            margin-left: 6px;
+            background: var(--surface-3);
+            color: var(--text-1);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-xs);
+            padding: 2px 7px;
+            font-size: 0.64rem;
+            cursor: pointer;
+        }
+        @media (max-width: 640px) {
+            .gmn-list { grid-template-columns: 1fr; }
+        }
+
         .p4-ms-row {
 
             display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem;
@@ -3899,6 +4260,7 @@
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M10 8h3a2 2 0 0 1 0 4h-3"></path><path d="M10 12h3.5a2 2 0 0 1 0 4H10"></path><line x1="10" y1="6" x2="10" y2="18"></line><line x1="12" y1="6" x2="12" y2="8"></line><line x1="12" y1="16" x2="12" y2="18"></line></svg>
                 </span>
                 <span class="sidebar-label">Crypto</span>
+                <span class="sr-nav-dot" id="navDotCrypto" aria-hidden="true"></span>
                 <span class="sidebar-badge">24/7</span>
             </a>
             <button class="sidebar-item tab-btn" data-tab="forex" id="tabForex" title="Forex (Global Majors)">
@@ -3906,12 +4268,14 @@
                     <svg viewBox="0 0 24 24"><path d="M7 10h14l-4-4"></path><path d="M17 14H3l4 4"></path></svg>
                 </span>
                 <span class="sidebar-label">Forex</span>
+                <span class="sr-nav-dot" id="navDotForex" aria-hidden="true"></span>
             </button>
             <button class="sidebar-item tab-btn" data-tab="commodity" id="tabCommodity" title="Commodities (Global COMEX/NYMEX/Gold Proxy)">
                 <span class="sidebar-icon">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
                 </span>
                 <span class="sidebar-label">Commodities</span>
+                <span class="sr-nav-dot" id="navDotCommodity" aria-hidden="true"></span>
                 <span class="sidebar-badge">Global</span>
             </button>
             <div class="sidebar-group-label" style="margin-top:8px;opacity:0.72;">India (Secondary)</div>
@@ -4116,7 +4480,22 @@
 
             <div id="marketSessionBanner" class="terminal-session-alert" style="display:none;"></div>
 
-
+            <!-- ── Session Radar (Time-Aware Cross-Market Scanner · Paper-Only) ── -->
+            <section id="sessionRadarCard" class="sr-card" aria-label="Session Radar cross-market scanner">
+                <div class="sr-head">
+                    <div class="sr-title-grp">
+                        <span class="sr-title">Session Radar</span>
+                        <span class="sr-clock sr-num" id="srClock">— IST</span>
+                        <span class="sr-paper-tag">PAPER ONLY</span>
+                        <span class="sr-meta" id="srScanMeta">Loading session clock…</span>
+                    </div>
+                    <button type="button" class="sr-scan-btn" id="srScanBtn">Scan Open Markets</button>
+                </div>
+                <div class="sr-markets" id="srMarkets">
+                    <div class="sr-skeleton">Checking DST-aware market sessions…</div>
+                </div>
+                <div class="sr-results" id="srResults"></div>
+            </section>
 
             <!-- ── Hero Capital & Performance Metric Strip ── -->
 
@@ -4248,6 +4627,24 @@
 
                         <span style="font-size: 0.72rem;color:var(--text-muted);">Scanning breaking energy & financial news...</span>
 
+                    </div>
+
+                    <div class="gmn-box" id="globalMarketsNewsBox" aria-label="Global Markets News">
+                        <div class="gmn-head">
+                            <div class="gmn-title-row">
+                                <span class="gmn-title">Global Markets News</span>
+                                <span class="gmn-sub" id="gmnMeta">Free RSS · Crypto · Forex · Commodities</span>
+                            </div>
+                            <div class="gmn-tabs" id="gmnTabs" role="tablist" aria-label="Global news market filter">
+                                <button type="button" class="gmn-tab is-active" role="tab" aria-selected="true" data-gmn-tab="ALL">All</button>
+                                <button type="button" class="gmn-tab" role="tab" aria-selected="false" data-gmn-tab="CRYPTO">Crypto 24/7</button>
+                                <button type="button" class="gmn-tab" role="tab" aria-selected="false" data-gmn-tab="FOREX">Forex</button>
+                                <button type="button" class="gmn-tab" role="tab" aria-selected="false" data-gmn-tab="COMMODITY">Commodities · Global</button>
+                            </div>
+                        </div>
+                        <div class="gmn-list" id="gmnList">
+                            <div class="gmn-empty">Loading verified free-RSS headlines…</div>
+                        </div>
                     </div>
 
                 </div>
@@ -5558,6 +5955,22 @@
 
             </div>
 
+            <div class="ob-card" id="vlPerfValidationHost" style="padding:12px;margin-bottom:1rem;">
+                <div class="ob-empty">Open Performance to load Monte Carlo permutation &amp; Bootstrap 95% Sharpe CI…</div>
+            </div>
+
+            <div class="ob-card" style="padding:12px;margin-bottom:1rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                    <strong style="font-size:0.82rem;">Portfolio Risk X-Ray &amp; Drawdown Episodes</strong>
+                    <div style="display:flex;gap:4px;">
+                        <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('FOREX','vlPerfXRayHost')">Forex</button>
+                        <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('CRYPTO','vlPerfXRayHost')">Crypto</button>
+                        <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('COMMODITY','vlPerfXRayHost')">Commodity</button>
+                    </div>
+                </div>
+                <div id="vlPerfXRayHost"><div class="ob-empty">Loading Risk X-Ray…</div></div>
+            </div>
+
 
 
             <!-- Equity Curve + Breakdown -->
@@ -5806,6 +6219,14 @@
 
                 <div id="lsHealthHint" style="font-size:0.72rem;color:var(--text-muted);margin-top:0.75rem;">Learning gets more stable after enough closed trades across different regimes.</div>
 
+            </div>
+
+            <div class="ob-card" id="vlLearnShadowHost" style="padding:12px;margin-bottom:1.2rem;">
+                <div class="ob-empty">Loading Shadow Account discipline &amp; mistake-leak diagnostic…</div>
+            </div>
+
+            <div class="ob-card" id="vlLearnValidationHost" style="padding:12px;margin-bottom:1.2rem;">
+                <div class="ob-empty">Loading Monte Carlo &amp; Walk-Forward calibration summary…</div>
             </div>
 
 
@@ -6074,6 +6495,10 @@
                 <div class="kpi-card" id="scProfitFactor"><span class="kpi-val" style="color:#10b981;">—</span><span class="kpi-lbl">Profit Factor</span></div>
                 <div class="kpi-card" id="scBestRegime"><span class="kpi-val">—</span><span class="kpi-lbl">Best Regime</span></div>
                 <div class="kpi-card" id="scPending"><span class="kpi-val">—</span><span class="kpi-lbl">Pending Outcomes</span></div>
+            </div>
+
+            <div class="ob-card" id="vlScoreShadowHost" style="padding:12px;margin-bottom:1.25rem;">
+                <div class="ob-empty">Loading Shadow Account Replay &amp; rule-filtered R delta…</div>
             </div>
 
 
@@ -6522,6 +6947,10 @@
               <div class="ob-card"><strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">P&amp;L by Mistake</strong><div id="journalMistakeTable"></div></div>
             </div>
 
+            <div class="ob-card" id="vlShadowReplayHost" style="padding:12px;">
+              <div class="ob-empty">Loading Shadow Account Replay…</div>
+            </div>
+
             <div class="ob-card" style="overflow:auto;">
               <strong style="font-size:.8rem;display:block;margin-bottom:.4rem;">Recorded Trades</strong>
               <table class="ob-table">
@@ -6560,6 +6989,13 @@
                     <a href="/crypto" class="toggle-btn" style="font-size:0.74rem;padding:0.3rem 0.75rem;text-decoration:none;display:inline-flex;align-items:center;gap:4px;" title="Open live <1s Binance WebSocket crypto & PAXG gold proxy terminal">⚡ Crypto &lt;1s ↗</a>
                 </div>
             </div>
+
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 11px;margin-bottom:.9rem;border:1px solid rgba(245,158,11,0.38);background:var(--warn-soft,rgba(245,158,11,0.09));border-radius:7px;font-size:.71rem;color:var(--text-1);">
+                <span class="ob-badge warn">FOREX 1D WF: DSR 0.00</span>
+                <span>Paper research &amp; macro context only · No live broker integration ever · Zero-cost free APIs · Completed-bar 4H/1D feed · Unvalidated scores labeled.</span>
+            </div>
+
+            <div id="vlFxPipCalcHost"></div>
 
             <!-- Global Live FX & Spot Metals Strip (Twelve Data paced + Yahoo fallback) -->
             <div class="ob-card" id="fxLiveQuotesCard" style="margin-bottom:1.25rem;">
@@ -8288,6 +8724,8 @@
                         <button type="button" class="terminal-ghost-btn" data-bt-preset="NSE_EQUITY|RELIANCE|1d">RELIANCE 1d</button>
                         <button type="button" class="terminal-ghost-btn" data-bt-preset="NSE_EQUITY|TCS|1d">TCS 1d</button>
                         <button type="button" class="terminal-ghost-btn" data-bt-preset="FOREX|EUR/USD|1h">EUR/USD 1h</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="FOREX|EUR/USD|1d">EUR/USD 1d</button>
+                        <button type="button" class="terminal-ghost-btn" data-bt-preset="FOREX|USD/JPY|4h">USD/JPY 4h</button>
                         <button type="button" class="terminal-ghost-btn" data-bt-preset="COMMODITY|GOLD|1h">GOLD 1h</button>
                         <button type="button" class="terminal-ghost-btn" data-bt-preset="COMMODITY|SILVER|1h">SILVER 1h</button>
                     </div>
@@ -8295,6 +8733,22 @@
 
                 <div id="btLabStatusStrip" class="ob-card" style="padding:10px 14px;font-size:0.74rem;color:var(--text-2);font-family:var(--font-num);">
                     Select a market/symbol and click <strong>Run Backtest</strong>, or click <strong>Load Saved Benchmark</strong>.
+                </div>
+
+                <div class="ob-card" style="padding:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                        <strong style="font-size:0.82rem;">Portfolio Risk X-Ray &amp; Correlation Regime (Vibe-Trading)</strong>
+                        <div style="display:flex;gap:4px;">
+                            <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('FOREX','vlRiskXRayHost')">Forex</button>
+                            <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('CRYPTO','vlRiskXRayHost')">Crypto</button>
+                            <button type="button" class="terminal-ghost-btn" onclick="window.VibeLab && window.VibeLab.loadRiskXRayPanel('COMMODITY','vlRiskXRayHost')">Commodity</button>
+                        </div>
+                    </div>
+                    <div id="vlRiskXRayHost"><div class="ob-empty">Open Backtest Lab or pick a market above to inspect Risk X-Ray &amp; Top-5 Drawdown Episodes.</div></div>
+                </div>
+
+                <div class="ob-card" id="vlValidationHost" style="padding:12px;">
+                    <div class="ob-empty">Loading Monte Carlo permutation &amp; Bootstrap Sharpe CI…</div>
                 </div>
 
                 <div class="ob-card" style="padding:12px;">
@@ -9291,14 +9745,17 @@
 
     <script src="/static/tradeflow_helper.js"></script>
 
-    <script src="/static/app.js?v=mw_52"></script>
+    <script src="/static/app.js?v=mw_56"></script>
 
     <script src="/static/orderblock.js?v=6"></script>
 
     <script src="/static/breakout_overlay.js?v=21"></script>
 <script src="/static/chart_engine.js?v=5"></script>
-<script src="/static/terminals.js?v=14"></script>
+<script src="/static/terminals.js?v=15"></script>
 <script src="/static/paper_desk.js?v=4"></script>
+<script src="/static/session_radar.js?v=5"></script>
+<script src="/static/global_markets_news.js?v=2"></script>
+<script src="/static/vibe_lab.js?v=3"></script>
 
     <script src="/static/shoonya_modal.js?v=1"></script>
 

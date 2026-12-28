@@ -969,8 +969,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     setTimeout(() => updateAiModelHealthBadge(), 1800);
     setInterval(() => { if (!document.hidden) updateAiModelHealthBadge(); }, 30000);
-    setTimeout(() => loadNsePredictionTab(), 2000);
-    setInterval(() => { if (!document.hidden && currentTab === 'overview') loadNsePredictionTab(); }, 60000);
+    setTimeout(() => loadNsePredictionTab({ auto: true }), 2000);
+    setInterval(() => { if (!document.hidden && currentTab === 'overview') loadNsePredictionTab({ auto: true }); }, 60000);
     setInterval(() => { if (!document.hidden) { fetchMarketFocusConfig(); } }, 90000);
     setTimeout(() => connectPriceWebSocket(), 2400);
 
@@ -3439,11 +3439,12 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
     // Fetch screener opportunities for Overview tab with a 2-minute cadence
     const shouldFetchOpps = (currentTab === 'overview' || currentTab === 'opportunities') && (nowTs - (_lastOppsFetchTs || 0) > 120000);
     const _focusStr = String((typeof _marketFocusConfig === 'object' && _marketFocusConfig && _marketFocusConfig.active_focus) || 'all').toLowerCase();
+    const _nseAllowed = (!_marketFocusLoaded || isFocusMarketEnabled('nse'));
     const _controlReady = Boolean(typeof _marketControlState === 'object' && _marketControlState && _marketControlState._loaded);
     const _controlCryptoAllowed = Boolean(_controlReady && (_marketControlState.crypto_forex_enabled || _marketControlState.crypto_research_allowed));
     const _cryptoAllowed = Boolean(!_cryptoResearchBlocked && typeof _marketFocusLoaded !== 'undefined' && _marketFocusLoaded && _marketFocusConfig && _marketFocusConfig.crypto_enabled !== false && _focusStr !== 'nse' && _focusStr !== 'forex' && _controlCryptoAllowed);
     const shouldFetchCrypto = (currentTab === 'crypto' && !_cryptoResearchBlocked && _controlReady && _controlCryptoAllowed) || (_cryptoAllowed && !isColdBoot && (nowTs - (_lastCryptoFetchTs || 0) > 180000));
-    const shouldFetchMorning = (currentTab === 'morning-scan') || (!isColdBoot && (nowTs - (_lastMorningFetchTs || 0) > 300000));
+    const shouldFetchMorning = _nseAllowed && ((currentTab === 'morning-scan') || (!isColdBoot && (nowTs - (_lastMorningFetchTs || 0) > 300000)));
 
 
 
@@ -3454,11 +3455,11 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
         () => fetchWithTimeout(`${API}/api/stats`, reqOpts, 25000).then((r) => parseJsonResponse(r)),
 
-        () => fetchWithTimeout(`${API}/api/nse/dashboard`, reqOpts, 25000).then((r) => parseJsonResponse(r)),
+        () => _nseAllowed ? fetchWithTimeout(`${API}/api/nse/dashboard`, reqOpts, 25000).then((r) => parseJsonResponse(r)) : Promise.resolve(null),
 
-        () => shouldFetchOpps ? fetchWithTimeout(`${API}/api/screener/opportunities`, reqOpts, 25000).then((r) => { if (r.ok) _lastOppsFetchTs = nowTs; return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
+        () => (_nseAllowed && shouldFetchOpps) ? fetchWithTimeout(`${API}/api/screener/opportunities`, reqOpts, 25000).then((r) => { if (r.ok) _lastOppsFetchTs = nowTs; return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
 
-        () => fetchWithTimeout(`${API}/api/overview/intelligence`, reqOpts, 60000).then((r) => parseJsonResponse(r)).catch(() => null),
+        () => _nseAllowed ? fetchWithTimeout(`${API}/api/overview/intelligence`, reqOpts, 60000).then((r) => parseJsonResponse(r)).catch(() => null) : Promise.resolve(null),
 
         () => shouldFetchMorning ? fetchWithTimeout(`${API}/api/morning-scan`, reqOpts, 20000).then((r) => { _lastMorningFetchTs = nowTs; return parseJsonResponse(r); }).catch(() => null) : Promise.resolve(null),
 
@@ -9826,45 +9827,18 @@ function _nextNseOpenLabel() {
 
 
 function updateMarketSessionBanner() {
-
-
-
     const banner = document.getElementById('marketSessionBanner');
-
-
-
     if (!banner) return;
-
-
-
-    if (_isNseMarketOpen()) {
-
-
-
+    const focusCfg = (typeof _marketFocusConfig === 'object' && _marketFocusConfig) ? _marketFocusConfig : null;
+    const activeFocus = String((focusCfg && focusCfg.active_focus) || 'all').toLowerCase();
+    const nseDisabled = Boolean(focusCfg && (focusCfg.nse_enabled === false || activeFocus === 'crypto' || activeFocus === 'forex'));
+    if (nseDisabled || _isNseMarketOpen()) {
         banner.style.display = 'none';
-
-
-
         banner.textContent = '';
-
-
-
         return;
-
-
-
     }
-
-
-
     banner.style.display = 'flex';
-
-
-
     banner.textContent = `Market Closed · Opens at 9:15 AM IST · Showing last session signals (next open: ${_nextNseOpenLabel()})`;
-
-
-
 }
 
 
@@ -10222,14 +10196,25 @@ function renderSignals(signals) {
 
 
     const activeFocus = String(_marketFocusConfig && _marketFocusConfig.active_focus || 'all').toLowerCase();
-    let scopedSignals = signals;
-    if (activeFocus === 'nse') {
-        scopedSignals = signals.filter(sig => !String(sig.symbol || '').includes('/'));
-    } else if (activeFocus === 'crypto') {
-        scopedSignals = signals.filter(sig => String(sig.symbol || '').includes('/'));
-    } else if (activeFocus === 'forex') {
-        scopedSignals = signals.filter(sig => String(sig.symbol || '').includes('/') && !String(sig.symbol || '').includes('USDT'));
-    }
+    const nseOnCfg = !(_marketFocusConfig && _marketFocusConfig.nse_enabled === false) && activeFocus !== 'crypto' && activeFocus !== 'forex';
+    const isForexSym = (s) => /^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY|INR|SGD|HKD|XAU|XAG)\/[A-Z]{3}$/.test(String(s || '').trim().toUpperCase());
+    const isCryptoSym = (s) => {
+        const u = String(s || '').trim().toUpperCase();
+        if (isForexSym(u)) return false;
+        return u.includes('USDT') || u.includes('USDC') || (u.includes('/') && (u.endsWith('USD') || u.endsWith('BTC') || u.endsWith('ETH')));
+    };
+    let scopedSignals = signals.filter(sig => {
+        const sym = sig && sig.symbol;
+        const isC = isCryptoSym(sym);
+        const isF = isForexSym(sym);
+        if (activeFocus === 'nse') return !isC && !isF;
+        if (activeFocus === 'crypto') return isC;
+        if (activeFocus === 'forex') return isF;
+        if (!nseOnCfg && !isC && !isF) return false;
+        if (_marketFocusConfig && _marketFocusConfig.crypto_enabled === false && isC) return false;
+        if (_marketFocusConfig && _marketFocusConfig.forex_enabled === false && isF) return false;
+        return true;
+    });
 
     let visibleSignals = _showSkipSignals
         ? scopedSignals
@@ -23259,6 +23244,7 @@ async function refreshMoodStrip(force = false) {
     // tab refreshing every 60s adds up across users on a 0.1-CPU origin. The
     // visibilitychange handler runs a full refresh when the tab returns.
     if (document.hidden && !force) return;
+    if (!force && _marketFocusLoaded && !isFocusMarketEnabled('nse')) return;
 
 
 
@@ -25346,11 +25332,12 @@ function renderTopForexSetups(topSetups) {
 
         const score = Number(s.strength_score || 0);
 
-        const winProb = Number(s.win_probability || 65).toFixed(1);
-
-        const pattern = _escHtml(s.pattern || 'Trend Setup');
-
         const consensus = _escHtml(s.ai_consensus || '—');
+        const winProbHtml = (s.win_probability != null && Number.isFinite(Number(s.win_probability)))
+            ? `<strong style="color:var(--green);">${Number(s.win_probability).toFixed(1)}%</strong> (${consensus})`
+            : `<strong style="color:var(--amber,#f59e0b);">ML GATED</strong> (${consensus})`;
+        const costBadge = (s.cost_r != null && Number(s.cost_r) > 0) ? ` · Cost: <strong>${Number(s.cost_r).toFixed(2)}R</strong>` : '';
+        const evBadge = (s.event_risk && s.event_risk !== 'CLEAR') ? ` · Event: <strong>${_escHtml(s.event_risk)}</strong>` : '';
 
 
 
@@ -25436,29 +25423,30 @@ function renderTopForexSetups(topSetups) {
 
 
 
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.85rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.85rem;flex-wrap:wrap;gap:4px;">
 
-                    <span>Pattern: <strong style="color:var(--text-primary);">${pattern}</strong></span>
+                    <span>Pattern: <strong style="color:var(--text-primary);">${_escHtml(s.pattern || 'Trend Setup')}</strong>${costBadge}${evBadge}</span>
 
-                    <span>AI Win Prob: <strong style="color:var(--green);">${winProb}%</strong> (${consensus})</span>
+                    <span>AI Prob: ${winProbHtml} · <small>score not validated</small></span>
 
                 </div>
 
 
 
-                <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
 
                     <span style="font-size: 0.72rem;font-weight:700;color:var(--green);background:rgba(16,185,129,0.12);padding:3px 8px;border-radius:4px;border:1px solid rgba(16,185,129,0.3);">
 
-                        ● QUALIFIED SETUP
+                        ● QUALIFIED (${_escHtml(s.stop_mode || 'HYBRID')})
 
                     </span>
 
-                    <button type="button" class="btn btn-primary" style="padding:0.35rem 0.9rem;font-size:0.75rem;" onclick="event.stopPropagation();takePaperTrade('${s.symbol}', '${dir}', ${entry}, ${sl}, ${tp1}, ${atr}, 'FOREX_SWING', this, {confidence: ${score}, rsi: ${rsi}})">
-
-                        ⚡ Paper Trade
-
-                    </button>
+                    <div style="display:flex;gap:4px;">
+                        <button type="button" class="toggle-btn" style="padding:0.25rem 0.6rem;font-size:0.71rem;" onclick="event.stopPropagation();window.VibeLab && window.VibeLab.trackForexSetup('${_escHtml(s.symbol)}','${dir}',${Number(s.entry || s.entry_price)},${Number(s.sl || s.stop_loss)},${Number(s.tp1 || s.take_profit)},${Number(s.tp2 || 0)},${atr},${Number(s.entry || 0) * Number(s.spread_bps_est || 4.5) / 10000},'FOREX_SWING_4H')">◎ Track</button>
+                        <button type="button" class="btn btn-primary" style="padding:0.35rem 0.9rem;font-size:0.75rem;" onclick="event.stopPropagation();takePaperTrade('${s.symbol}', '${dir}', ${entry}, ${sl}, ${tp1}, ${atr}, 'FOREX_SWING', this, {confidence: ${score}, rsi: ${rsi}})">
+                            ⚡ Paper Trade
+                        </button>
+                    </div>
 
                 </div>
 
@@ -25601,7 +25589,9 @@ function renderForexSignals(setups, filter = 'all') {
 
         const score = Number(s.strength_score || 0);
 
-        const winProb = Number(s.win_probability || 50).toFixed(0);
+        const winProbText = (s.win_probability != null && Number.isFinite(Number(s.win_probability)))
+            ? `${Number(s.win_probability).toFixed(1)}%`
+            : 'ML GATED';
 
         const pattern = _escHtml(s.pattern || 'Trend Monitor');
 
@@ -25711,7 +25701,13 @@ function renderForexSignals(setups, filter = 'all') {
 
                     <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">ATR: <strong style="color:var(--text-primary);">${atrVal}</strong></span>
 
-                    <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">AI Prob: <strong style="color:var(--text-primary);">${winProb}%</strong></span>
+                    <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">AI Prob: <strong style="color:${winProbText === 'ML GATED' ? 'var(--amber,#f59e0b)' : 'var(--text-primary)'};">${winProbText}</strong></span>
+
+                    <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">Cost_R: <strong style="color:${Number(s.cost_r || 0) > 0.2 ? 'var(--red)' : 'var(--text-primary)'};">${s.cost_r != null ? Number(s.cost_r).toFixed(2) + 'R' : '—'}</strong></span>
+
+                    <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">Event: <strong style="color:${s.event_risk === 'EVENT_RISK_SKIP' ? 'var(--red)' : (s.event_risk === 'CLEAR' ? 'var(--green)' : 'var(--amber,#f59e0b)')};">${_escHtml(s.event_risk || 'UNAVAILABLE')}</strong></span>
+
+                    <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">Stop: <strong style="color:var(--text-primary);">${_escHtml(s.stop_mode || 'HYBRID')}</strong></span>
 
                     <span style="background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:3px;">Consensus: <strong style="color:var(--text-primary);">${_escHtml(s.ai_consensus || '—')}</strong></span>
 
@@ -25729,11 +25725,12 @@ function renderForexSignals(setups, filter = 'all') {
 
                         </span>
 
-                        <button type="button" class="btn btn-primary" style="padding:0.25rem 0.75rem;font-size:0.72rem;" onclick="event.stopPropagation();takePaperTrade('${s.symbol}', '${dir}', ${s.entry || s.entry_price}, ${s.sl || s.stop_loss}, ${s.tp1 || s.take_profit}, ${atr}, 'FOREX_SWING', this, {confidence: ${score}, rsi: ${rsiNum}})">
-
-                            ⚡ Paper Trade
-
-                        </button>
+                        <div style="display:flex;gap:4px;">
+                            <button type="button" class="toggle-btn" style="padding:0.2rem 0.55rem;font-size:0.7rem;" onclick="event.stopPropagation();window.VibeLab && window.VibeLab.trackForexSetup('${_escHtml(s.symbol)}','${dir}',${Number(s.entry || s.entry_price)},${Number(s.sl || s.stop_loss)},${Number(s.tp1 || s.take_profit)},${Number(s.tp2 || 0)},${atr},${Number(s.entry || 0) * Number(s.spread_bps_est || 4.5) / 10000},'FOREX_SWING_4H')">◎ Track</button>
+                            <button type="button" class="btn btn-primary" style="padding:0.25rem 0.75rem;font-size:0.72rem;" onclick="event.stopPropagation();takePaperTrade('${s.symbol}', '${dir}', ${s.entry || s.entry_price}, ${s.sl || s.stop_loss}, ${s.tp1 || s.take_profit}, ${atr}, 'FOREX_SWING', this, {confidence: ${score}, rsi: ${rsiNum}})">
+                                ⚡ Paper Trade
+                            </button>
+                        </div>
 
                     ` : `
 
@@ -25782,7 +25779,8 @@ window.getForexRetryCount = getForexRetryCount;
 
 
 let _nsePredInFlight = false;
-async function loadNsePredictionTab() {
+async function loadNsePredictionTab(opts) {
+    if (opts && opts.auto && _marketFocusLoaded && !isFocusMarketEnabled('nse')) return;
     if (_nsePredInFlight) return;
     _nsePredInFlight = true;
     try {
@@ -26958,6 +26956,17 @@ async function fetchMarketControlStatus() {
 
 let _lastMarketFocusFetchTs = 0;
 let _marketFocusLoaded = false;
+function isFocusMarketEnabled(mkt) {
+    const cfg = (typeof _marketFocusConfig === 'object' && _marketFocusConfig) ? _marketFocusConfig : null;
+    if (!cfg) return true;
+    const focus = String(cfg.active_focus || 'all').toLowerCase();
+    const k = String(mkt || '').toLowerCase();
+    if (k === 'nse') return cfg.nse_enabled !== false && focus !== 'crypto' && focus !== 'forex';
+    if (k === 'crypto') return cfg.crypto_enabled !== false && focus !== 'nse' && focus !== 'forex';
+    if (k === 'forex') return cfg.forex_enabled !== false && focus !== 'nse' && focus !== 'crypto';
+    if (k === 'commodity') return cfg.commodity_enabled !== false && focus === 'all';
+    return true;
+}
 async function fetchMarketFocusConfig(force = false) {
     const now = Date.now();
     if (!force && (now - _lastMarketFocusFetchTs) < 60000) return;
@@ -26980,10 +26989,18 @@ async function fetchMarketFocusConfig(force = false) {
 function applyMarketFocusToDashboard(config) {
     if (!config || typeof config !== 'object') return;
     const focus = String(config.active_focus || 'all').toLowerCase();
+    const nseOn = isFocusMarketEnabled('nse');
     const cryptoOn = config.crypto_enabled !== false && focus !== 'nse' && focus !== 'forex';
     const forexOn = config.forex_enabled !== false && focus !== 'nse' && focus !== 'crypto';
 
+    // Pause automatic intraday polling when NSE is disabled in Admin
+    if (!nseOn && _intradayAutoPollTimer) {
+        clearInterval(_intradayAutoPollTimer);
+        _intradayAutoPollTimer = null;
+    }
+
     // 1. Sidebar Nav Visibility & Badges
+    if (typeof updateMarketSessionBanner === 'function') updateMarketSessionBanner();
     const cryptoTab = document.getElementById("tabCryptoMain");
     if (cryptoTab) {
         cryptoTab.style.display = cryptoOn ? "" : "none";
@@ -26998,7 +27015,8 @@ function applyMarketFocusToDashboard(config) {
 
     const forexTab = document.getElementById("tabForex");
     if (forexTab) {
-        forexTab.style.display = forexOn ? "" : "none";
+        // Keep Forex accessible for read-only / paper research even when operator trading switch is OFF (matches Crypto Section 6A)
+        forexTab.style.display = "";
         if (focus === 'forex') {
             forexTab.style.borderColor = "var(--purple, #a855f7)";
             forexTab.style.boxShadow = "0 0 10px rgba(168,85,247,0.25)";
@@ -27066,6 +27084,14 @@ function applyMarketFocusToDashboard(config) {
     // 6. Re-render signals if cached signals are present
     if (typeof allSignals !== 'undefined' && allSignals && allSignals.length) {
         if (typeof renderSignals === 'function') renderSignals(allSignals);
+    }
+
+    // 7. Keep Session Radar synced immediately when admin toggles NSE / Crypto / Forex focus
+    if (typeof window.refreshSessionRadar === 'function') {
+        window.refreshSessionRadar();
+    }
+    if (typeof window.refreshGlobalMarketsNews === 'function') {
+        window.refreshGlobalMarketsNews();
     }
 }
 

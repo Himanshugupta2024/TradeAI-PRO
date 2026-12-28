@@ -162,6 +162,7 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/research/next-day-picks/history",
   "/api/nse/prediction",
   "/api/nse/news",
+  "/api/intelligence/news",
   "/api/context/v3",
   "/api/intraday/latest",
   "/api/intraday/stats",
@@ -207,6 +208,7 @@ const HEAVY_ANALYTICS_PATHS = new Set([
 const NEWS_AND_EOD_PATHS = new Set([
   "/api/nse/news",
   "/api/crypto/news",
+  "/api/intelligence/news",
   "/api/context/events",
   "/api/morning-scan",
   "/api/swing/shortlist",
@@ -256,6 +258,7 @@ function isPrivateStatePath(pathname) {
     pathname.startsWith("/api/analytics/quant-validation") ||
     pathname.startsWith("/api/crypto/mtf-setups") ||
     pathname.startsWith("/api/commodity/mtf-setups") ||
+    pathname.startsWith("/api/session-radar") ||
     pathname.startsWith("/api/capital") ||
     pathname.startsWith("/api/risk") ||
     pathname === "/api/admin" ||

@@ -1,0 +1,165 @@
+/* Security & rendering smoke test for dashboard/session_radar.js */
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'session_radar.js'), 'utf8');
+
+// 1. Assert zero inline event handlers in JS source
+assert.strictEqual(/\bonclick\s*=|\bonerror\s*=|\bonload\s*=/i.test(src), false, 'Found unsafe inline event handler');
+
+// 2. Load inside minimal DOM sandbox
+const elements = {};
+const sandbox = {
+  window: { API: '', location: { href: '/', hash: '' }, switchTab: () => {} },
+  document: {
+    readyState: 'loading',
+    addEventListener: () => {},
+    getElementById: (id) => elements[id] || null,
+  },
+  fetch: () => Promise.reject(new Error('offline')),
+  setInterval,
+  clearInterval,
+  console,
+};
+vm.runInNewContext(src, sandbox, { filename: 'session_radar.js' });
+
+const ui = sandbox.window.SessionRadarUI;
+assert.ok(ui, 'SessionRadarUI missing');
+
+// 3. Adversarial XSS escape test
+const xss = ui._renderResults({
+  posture: 'ACTIONABLE',
+  top_setups: [
+    {
+      market: 'FOREX',
+      symbol: "EUR/USD'\"<img src=x onerror=alert(1)>",
+      direction: 'LONG',
+      timeframe: '4h',
+      entry: 1.05,
+      sl: 1.04,
+      tp1: 1.07,
+      rr: 2.0,
+      score: 84,
+      data_source: 'Twelve Data',
+      freshness: 'CACHED',
+      target_tab: 'forex',
+      target_url: '/#forex',
+    },
+  ],
+  blocked_setups: [
+    {
+      market: 'CRYPTO',
+      symbol: '<script>evil()</script>',
+      direction: 'WATCH',
+      reason_codes: ["BAD'\"REASON"],
+    },
+  ],
+  errors: { CRYPTO: '<svg onload=alert(2)>' },
+});
+assert.ok(!xss.includes('<img src=x'), 'Unescaped img tag leaked');
+assert.ok(!xss.includes('<script>evil'), 'Unescaped script tag leaked');
+assert.ok(!xss.includes('<svg onload'), 'Unescaped svg tag leaked');
+assert.ok(xss.includes('&lt;script&gt;evil()&lt;/script&gt;'), 'Missing escaped symbol');
+
+// 4. STAND DOWN state check (without blocked rows -> no WATCH ONLY cards)
+const sd = ui._renderResults({ posture: 'STAND_DOWN', top_setups: [], blocked_setups: [], errors: {} });
+assert.ok(sd.includes('STAND DOWN'), 'Missing STAND DOWN message');
+assert.ok(!sd.includes('Closest to Watch'), 'Unexpected WATCH ONLY section on empty blocked');
+
+// 4b. STAND DOWN with blocked rows -> top 3 WATCH ONLY prioritized (directional + R:R>=1.5 first) & XSS-safe
+const sdWatch = ui._renderResults({
+  posture: 'STAND_DOWN',
+  top_setups: [],
+  blocked_setups: [
+    { market: 'FOREX', symbol: 'EUR/USD', direction: 'SHORT', timeframe: '4h', rr: 1.5, score: 65, reason_codes: ['Fill R:R 1.31x < 1.50x'], target_tab: 'forex', target_url: '/#forex' },
+    { market: 'COMMODITY', symbol: 'SILVER', direction: 'WATCH', timeframe: '15m/MTF', rr: 2.0, score: 50, reason_codes: ['TIMEFRAME_15M_DISABLED'], target_tab: 'commodity', target_url: '/#commodity' },
+    { market: 'FOREX', symbol: 'USD/JPY', direction: 'LONG', timeframe: '4h', rr: 1.2, score: 60, reason_codes: ["<img src=x onerror=alert(9)>"], target_tab: 'forex', target_url: '/#forex' },
+    { market: 'CRYPTO', symbol: 'BTCUSDT', direction: 'SHORT', timeframe: '15m/MTF', rr: 2.0, score: 70, reason_codes: ['Net R:R 0.07x'], target_tab: 'crypto', target_url: '/crypto' },
+  ],
+  errors: {},
+});
+assert.ok(sdWatch.includes('Closest to Watch'), 'Missing Closest to Watch section');
+assert.ok(sdWatch.includes('WATCH ONLY'), 'Missing WATCH ONLY badge');
+assert.strictEqual((sdWatch.match(/sr-watch-card/g) || []).length, 3, 'Expected max 3 watch cards');
+assert.ok(!sdWatch.includes('<img src=x'), 'Unescaped tag inside watch reason');
+assert.ok(sdWatch.indexOf('BTCUSDT') < sdWatch.indexOf('USD/JPY'), 'Directional R:R>=1.5 card should rank ahead of R:R<1.5');
+
+// 5. ACTIONABLE state omits WATCH ONLY block and renders escaped per-market summary strip
+assert.ok(!xss.includes('Closest to Watch'), 'WATCH ONLY should not show when ACTIONABLE');
+const withSummary = ui._renderResults({
+  posture: 'ACTIONABLE',
+  market_summary: [
+    { market: 'FOREX', label: 'Forex', scanned: 15, approved: 1, blocked: 14, top_blocker: '' },
+    { market: 'CRYPTO', label: 'Crypto', scanned: 8, approved: 0, blocked: 8, top_blocker: 'ETHUSDT: <img src=x>' },
+  ],
+  top_setups: [],
+  blocked_setups: [],
+  errors: {},
+});
+assert.ok(withSummary.includes('sr-mkt-summary'), 'Missing market summary strip');
+assert.ok(withSummary.includes('1/15 ok'), 'Missing Forex count');
+assert.ok(withSummary.includes('0/8 ok'), 'Missing Crypto count');
+assert.ok(!withSummary.includes('<img src=x'), 'Unescaped tag inside market summary');
+const idleHtml = ui._renderResults({ posture: 'IDLE', market_summary: [{ market: 'FOREX', label: 'Forex', scanned: 15, approved: 1 }] });
+assert.ok(!idleHtml.includes('sr-mkt-summary'), 'Summary strip should stay hidden on IDLE');
+
+// 6. FX 5-decimal and NATURALGAS 3-decimal precision checks
+assert.strictEqual(ui._fmtNum(1.27725, 'FOREX', 'GBP/USD'), '1.27725', 'Expected 5 decimals for GBP/USD');
+assert.strictEqual(ui._fmtNum(173.70599, 'FOREX', 'EUR/JPY'), '173.706', 'Expected 3 decimals for EUR/JPY');
+assert.strictEqual(ui._fmtNum(2.958, 'COMMODITY', 'NATURALGAS'), '2.958', 'Expected 3 decimals for NATURALGAS');
+
+// 5. Empty markets check (e.g. admin disabled everything)
+const em = ui._renderMarketCards([]);
+assert.ok(em.includes('No markets enabled'), 'Missing empty markets notice');
+
+// 6. Verify EVENT_CAUTION pill, STALE age label, context chips & XSS escaping
+const evCards = ui._renderMarketCards([
+  {
+    market: 'FOREX',
+    label: 'Forex',
+    status: 'PEAK',
+    session_label: 'London + NY Overlap',
+    best_symbols: ['EUR/USD'],
+    event_risk: { status: 'EVENT_CAUTION', impact: 'HIGH_IMPACT', title: 'CPI <script>x</script>', starts_in_min: 15 },
+    target_tab: 'forex',
+    target_url: '/#forex',
+  },
+]);
+assert.ok(evCards.includes('EVENT'), 'Missing EVENT_CAUTION badge on market card');
+assert.ok(!evCards.includes('<script>x'), 'Unescaped event title leaked');
+
+const badgeHtml = ui._renderResults({
+  posture: 'ACTIONABLE',
+  top_setups: [
+    {
+      market: 'CRYPTO',
+      symbol: 'SOLUSDT',
+      direction: 'LONG',
+      timeframe: '1h',
+      entry: 58.8,
+      sl: 57.5,
+      tp1: 60.8,
+      rr: 1.54,
+      score: 68,
+      cache_age_min: 42,
+      badges: ['COUNTER_EMA50', 'FEE_SENSITIVE'],
+      data_source: 'Binance Spot',
+      freshness: 'CACHED',
+      target_tab: 'crypto',
+      target_url: '/crypto',
+    },
+  ],
+  blocked_setups: [],
+  errors: {},
+});
+assert.ok(badgeHtml.includes('COUNTER_EMA50'), 'Missing COUNTER_EMA50 chip');
+assert.ok(badgeHtml.includes('FEE_SENSITIVE'), 'Missing FEE_SENSITIVE chip');
+assert.ok(badgeHtml.includes('(42m)'), 'Missing cache_age_min label');
+
+// 7. Verify src/worker.js keeps /api/session-radar strictly private
+const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'worker.js'), 'utf8');
+assert.ok(workerSrc.includes('pathname.startsWith("/api/session-radar")'), 'Worker missing /api/session-radar private bypass');
+
+console.log('ALL session_radar.js security & rendering tests PASSED!');

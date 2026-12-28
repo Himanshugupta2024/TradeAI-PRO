@@ -38,6 +38,8 @@ from api.routers.orderblock import router as orderblock_router
 from api.routers.journal import router as journal_router
 from api.routers.checklist import router as checklist_router
 from api.routers.commodity import router as commodity_router
+from api.routers.analytics_lab import router as analytics_lab_router
+from api.routers.session_radar import router as session_radar_router
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,8 @@ router.include_router(orderblock_router)
 router.include_router(journal_router)
 router.include_router(checklist_router)
 router.include_router(commodity_router)
+router.include_router(analytics_lab_router)
+router.include_router(session_radar_router)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # RE-EXPORTS FOR BACKWARDS COMPATIBILITY & TEST SUITE INTEGRITY

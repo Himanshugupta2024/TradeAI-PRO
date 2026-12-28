@@ -204,49 +204,64 @@ def _lifespan_context():
             except Exception as exc:
                 svc.logger.warning("Database schema initialization warning (non-fatal): %s", exc)
 
+            nse_boot_on = True
             try:
-                from db.runtime_state import get_runtime_state
-                from agents.market_intelligence.market_data import restore_tradeflow_cache
-                snapshot = await asyncio.to_thread(get_runtime_state, "tradeflow_snapshot:v1")
-                if restore_tradeflow_cache(snapshot):
-                    svc.logger.info("Restored persisted NSE institutional flow cache on startup.")
-            except Exception as exc:
-                svc.logger.debug("Tradeflow startup restoration skipped: %s", exc)
+                from agents.execution.market_control import get_market_focus_state, is_market_enabled
 
-            try:
-                await svc._hydrate_swing_cache_from_db()
-            except Exception as exc:
-                svc.logger.warning("Swing cache hydration raised on startup: %s", exc)
+                boot_focus = await asyncio.wait_for(asyncio.to_thread(get_market_focus_state), timeout=2.0)
+                nse_boot_on = is_market_enabled("NSE", boot_focus)
+            except Exception as fc_exc:
+                svc.logger.debug("Boot market focus check failed (defaulting NSE ON): %s", fc_exc)
+                nse_boot_on = True
 
-            try:
-                await svc._hydrate_signals_cache_from_db()
-            except Exception as exc:
-                svc.logger.warning("Signals cache hydration raised on startup: %s", exc)
+            if nse_boot_on:
+                try:
+                    from db.runtime_state import get_runtime_state
+                    from agents.market_intelligence.market_data import restore_tradeflow_cache
+                    snapshot = await asyncio.to_thread(get_runtime_state, "tradeflow_snapshot:v1")
+                    if restore_tradeflow_cache(snapshot):
+                        svc.logger.info("Restored persisted NSE institutional flow cache on startup.")
+                except Exception as exc:
+                    svc.logger.debug("Tradeflow startup restoration skipped: %s", exc)
 
-            try:
-                from agents.ai_engine.prediction_engine import hydrate_prediction_cache_from_db
-                await asyncio.wait_for(asyncio.to_thread(hydrate_prediction_cache_from_db), timeout=3.0)
-            except Exception as exc:
-                svc.logger.debug("Prediction cache startup hydration skipped: %s", exc)
+                try:
+                    await svc._hydrate_swing_cache_from_db()
+                except Exception as exc:
+                    svc.logger.warning("Swing cache hydration raised on startup: %s", exc)
 
-            try:
-                await svc._hydrate_context_v3_from_db()
-                if svc._derivatives_context.get("status") != "ok":
-                    from agents.data_ingestion.derivatives_oi import get_derivatives_intelligence
-                    oi = await asyncio.wait_for(get_derivatives_intelligence("NIFTY"), timeout=5.0)
-                    if isinstance(oi, dict) and oi.get("status") == "ok":
-                        svc._derivatives_context.clear()
-                        svc._derivatives_context.update(oi)
-            except Exception as exc:
-                svc.logger.debug("Data Brain V3 startup context hydration skipped: %s", exc)
+                try:
+                    await svc._hydrate_signals_cache_from_db()
+                except Exception as exc:
+                    svc.logger.warning("Signals cache hydration raised on startup: %s", exc)
 
-            try:
-                from agents.market_intelligence.watchlist_analyzer import hydrate_watchlist_cache_from_db
-                hydrated_wl = await asyncio.to_thread(hydrate_watchlist_cache_from_db)
-                if hydrated_wl > 0:
-                    svc.logger.info("Restored %d watchlist EOD quotes from Supabase on startup.", hydrated_wl)
-            except Exception as exc:
-                svc.logger.debug("Watchlist EOD startup restoration skipped: %s", exc)
+                try:
+                    from agents.ai_engine.prediction_engine import hydrate_prediction_cache_from_db
+                    await asyncio.wait_for(asyncio.to_thread(hydrate_prediction_cache_from_db), timeout=3.0)
+                except Exception as exc:
+                    svc.logger.debug("Prediction cache startup hydration skipped: %s", exc)
+
+                try:
+                    await svc._hydrate_context_v3_from_db()
+                    if svc._derivatives_context.get("status") != "ok":
+                        from agents.data_ingestion.derivatives_oi import get_derivatives_intelligence
+                        oi = await asyncio.wait_for(get_derivatives_intelligence("NIFTY"), timeout=5.0)
+                        if isinstance(oi, dict) and oi.get("status") == "ok":
+                            svc._derivatives_context.clear()
+                            svc._derivatives_context.update(oi)
+                except Exception as exc:
+                    svc.logger.debug("Data Brain V3 startup context hydration skipped: %s", exc)
+
+                try:
+                    from agents.market_intelligence.watchlist_analyzer import hydrate_watchlist_cache_from_db
+                    hydrated_wl = await asyncio.to_thread(hydrate_watchlist_cache_from_db)
+                    if hydrated_wl > 0:
+                        svc.logger.info("Restored %d watchlist EOD quotes from Supabase on startup.", hydrated_wl)
+                except Exception as exc:
+                    svc.logger.debug("Watchlist EOD startup restoration skipped: %s", exc)
+            else:
+                svc.logger.info(
+                    "NSE disabled in Admin -> skipping NSE cache hydration (tradeflow, swing, signals, prediction, OI, watchlist) to save RAM."
+                )
 
             try:
                 from agents.analytics.feedback_loop import backfill_missing_paper_trades
@@ -264,7 +279,9 @@ def _lifespan_context():
                 svc.logger.debug("Paper trade outcomes startup backfill skipped: %s", bf_err)
 
             is_lightweight = _env_flag("LIGHTWEIGHT_API_MODE", False)
-            if not is_lightweight:
+            if not nse_boot_on:
+                svc.logger.info("NSE disabled in Admin -> skipping ModelRegistry warmup to save RAM.")
+            elif not is_lightweight:
                 try:
                     from agents.ai_engine.model_registry import get_model_registry
                     await asyncio.to_thread(get_model_registry().warmup_all)
@@ -274,7 +291,9 @@ def _lifespan_context():
             else:
                 svc.logger.info("LIGHTWEIGHT_API_MODE=true -> skipping ML model warmup to preserve RAM.")
 
-            if not _env_flag("INITIAL_LOAD_ENABLED", True):
+            if not nse_boot_on:
+                svc._loading_status = {"phase": "nse_disabled", "loaded": 0, "total": 0, "ready": True}
+            elif not _env_flag("INITIAL_LOAD_ENABLED", True):
                 svc._loading_status["ready"] = True
                 svc._loading_status["phase"] = "ready_on_demand"
                 svc.logger.info("Service initialized in on-demand mode. Readiness probe READY.")
@@ -290,12 +309,20 @@ def _lifespan_context():
 
         svc.logger.info("Starting server — market data will load in background...")
 
-        if _env_flag("INITIAL_LOAD_ENABLED", True):
+        boot_nse_enabled = True
+        try:
+            from agents.execution.market_control import is_market_enabled
 
+            boot_nse_enabled = is_market_enabled("NSE")
+        except Exception:
+            boot_nse_enabled = True
+
+        if not boot_nse_enabled:
+            svc._loading_status = {"phase": "nse_disabled", "loaded": 0, "total": 0, "ready": True}
+            svc.logger.info("NSE disabled in Admin -> skipping initial_load task to save RAM.")
+        elif _env_flag("INITIAL_LOAD_ENABLED", True):
             _spawn_task(svc._initial_load(), name="initial_load")
-
         else:
-
             svc.logger.info("INITIAL_LOAD_ENABLED=false -> skipping initial data warm-up task")
 
 
@@ -373,6 +400,11 @@ def _lifespan_context():
 
         async def _warm_bar_probe():
             try:
+                from agents.execution.market_control import is_market_enabled
+                if not await asyncio.to_thread(is_market_enabled, "NSE"):
+                    svc.logger.info("NSE disabled in Admin -> skipping NIFTY 50 warm bar probe.")
+                    return
+
                 from db.runtime_state import get_runtime_state, set_runtime_state
                 from api.data_honesty import IST
                 from datetime import datetime, timezone
@@ -597,6 +629,7 @@ def create_app() -> FastAPI:
             "/api/analytics/quant-validation",
             "/api/crypto/mtf-setups",
             "/api/commodity/mtf-setups",
+            "/api/session-radar",
             "/api/risk",
             "/api/admin",
             "/api/orders",
