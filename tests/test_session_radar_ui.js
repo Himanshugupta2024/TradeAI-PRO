@@ -162,4 +162,19 @@ assert.ok(badgeHtml.includes('(42m)'), 'Missing cache_age_min label');
 const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'worker.js'), 'utf8');
 assert.ok(workerSrc.includes('pathname.startsWith("/api/session-radar")'), 'Worker missing /api/session-radar private bypass');
 
+// 8. Verify operator key unlock UX (delegated, no inline handlers, localStorage fallback, prod-friendly offline copy)
+const b401 = ui._buildAuthBannerHtml(401);
+assert.ok(b401.includes('data-sr-action="unlock"'), '401 banner missing delegated unlock button');
+assert.ok(!b401.includes('data-sr-action="clear-key"'), '401 banner should not show clear-key');
+const b403 = ui._buildAuthBannerHtml(403);
+assert.ok(b403.includes('data-sr-action="clear-key"'), '403 banner missing clear-key button');
+assert.ok(b403.includes('HTTP 403'), '403 banner missing rejected-key status');
+assert.ok(!/on(click|change|input)\s*=/i.test(src), 'session_radar.js must have zero inline handlers');
+assert.ok(src.includes("localStorage.getItem('tradeai_admin_key')"), 'Missing localStorage fallback for admin key');
+assert.ok(src.includes('Backend temporarily unreachable'), 'Missing prod-friendly unreachable message');
+assert.ok(!src.includes('restart local backend'), 'Stale local-only error text still present');
+
+const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'index.html'), 'utf8');
+assert.match(indexHtml, /\/static\/session_radar\.js\?v=6\b/, 'index.html must reference session_radar.js?v=6');
+
 console.log('ALL session_radar.js security & rendering tests PASSED!');

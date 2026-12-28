@@ -428,3 +428,22 @@ def test_is_session_active_london_during_hours():
         start, end = sess.get("start", "13:30"), sess.get("end", "22:30")
         active = start <= now_time < end
         assert active, "16:00 IST should be inside London session"
+
+
+def test_blank_twelve_data_key_skips_rate_http_calls():
+    """Blank TWELVE_DATA_API_KEY must skip Twelve Data HTTP calls and fall back to yfinance."""
+    _clear_caches()
+    rates: dict[str, float] = {}
+
+    with patch.object(settings, "TWELVE_DATA_API_KEY", ""):
+        with patch("agents.data_ingestion.forex_fetcher._fetch_rate_yfinance", side_effect=lambda s: 1.085 if s == "EUR/USD" else 1.275) as mock_yf:
+            with patch("agents.data_ingestion.forex_fetcher._increment_api_calls") as mock_inc:
+                with patch("requests.get") as mock_get:
+                    single = ff.get_forex_rate("EUR/USD")
+                    ff._fetch_rate_batch(["EUR/USD", "GBP/USD"], rates)
+
+    mock_get.assert_not_called()
+    mock_inc.assert_not_called()
+    assert single == pytest.approx(1.085)
+    assert rates == {"EUR/USD": pytest.approx(1.085), "GBP/USD": pytest.approx(1.275)}
+    assert mock_yf.call_count == 3

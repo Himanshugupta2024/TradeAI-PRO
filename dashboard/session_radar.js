@@ -86,6 +86,44 @@
     });
   }
 
+  function _getAdminKey() {
+    try {
+      const sKey = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tradeai_admin_key')) || '';
+      if (sKey.trim()) return sKey.trim();
+      const lKey = (typeof localStorage !== 'undefined' && (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key'))) || '';
+      return lKey.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function _setAdminKey(key) {
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('tradeai_admin_key', String(key || '').trim());
+    } catch (_) {}
+  }
+
+  function _clearAdminKey() {
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('tradeai_admin_key');
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('tradeai_admin_key');
+        localStorage.removeItem('admin_api_key');
+      }
+    } catch (_) {}
+  }
+
+  function _buildAuthBannerHtml(statusCode) {
+    const isForbidden = Number(statusCode) === 403;
+    const msg = isForbidden
+      ? 'Saved operator key was rejected (HTTP 403).'
+      : 'Operator key required to trigger a live scan.';
+    const clearBtn = isForbidden
+      ? ' <button type="button" class="sr-open-btn" data-sr-action="clear-key">Clear Key</button>'
+      : '';
+    return `<div class="sr-standdown" role="status" data-sr-auth-banner="1"><strong>${_esc(msg)}</strong> Showing cached Session Radar data. <button type="button" class="sr-open-btn" data-sr-action="unlock">Unlock with Operator Key</button>${clearBtn}</div>`;
+  }
+
   function _syncScanButton() {
     const btn = document.getElementById('srScanBtn');
     if (!btn) return;
@@ -100,7 +138,13 @@
       return;
     }
     btn.disabled = false;
+    if (_srLastData && _srLastData.scan_requires_admin && !_getAdminKey()) {
+      btn.textContent = 'Unlock & Scan';
+      btn.title = 'Live scan requires Operator Key (X-Admin-Key)';
+      return;
+    }
     btn.textContent = 'Scan Open Markets';
+    btn.title = 'Run bounded scan of enabled open markets';
   }
 
   function _startCooldown(sec) {
@@ -319,6 +363,25 @@
     if (!card || card.dataset.srBound === '1') return;
     card.dataset.srBound = '1';
     card.addEventListener('click', (ev) => {
+      const actionEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-action]') : null;
+      if (actionEl && card.contains(actionEl)) {
+        const act = actionEl.getAttribute('data-sr-action');
+        if (act === 'unlock') {
+          const entered = typeof window.prompt === 'function'
+            ? window.prompt('Enter Operator Key (X-Admin-Key) to trigger a live Session Radar scan:')
+            : '';
+          if (entered && entered.trim()) {
+            _setAdminKey(entered.trim());
+            _syncScanButton();
+            runSessionRadarScanUi();
+          }
+        } else if (act === 'clear-key') {
+          _clearAdminKey();
+          _syncScanButton();
+          if (_srLastData) renderSessionRadar(_srLastData);
+        }
+        return;
+      }
       const target = ev.target && ev.target.closest ? ev.target.closest('[data-sr-tab], [data-sr-url]') : null;
       if (target && card.contains(target)) {
         _safeNavigate(target.getAttribute('data-sr-tab'), target.getAttribute('data-sr-url'));
@@ -343,7 +406,7 @@
       const mktsEl = document.getElementById('srMarkets');
       if (mktsEl) mktsEl.innerHTML = '';
       const metaEl = document.getElementById('srScanMeta');
-      if (metaEl) metaEl.textContent = 'Endpoint unavailable (restart local backend if updated)';
+      if (metaEl) metaEl.textContent = 'Backend temporarily unreachable (retrying on next refresh)';
       const resEl = document.getElementById('srResults');
       if (resEl) {
         resEl.innerHTML = `<div class="sr-err-strip">Session Radar unavailable (${_esc(err && err.message ? err.message : 'network error')}). Retry with Scan Open Markets.</div>`;
@@ -356,18 +419,29 @@
     const card = document.getElementById('sessionRadarCard');
     if (!card) return;
     _bindDelegation();
+    const resEl = document.getElementById('srResults');
+    const cachedHtml = _srLastData ? _renderResults(_srLastData) : '';
+    let key = _getAdminKey();
+    if (_srLastData && _srLastData.scan_requires_admin && !key) {
+      const entered = typeof window.prompt === 'function'
+        ? window.prompt('Enter Operator Key (X-Admin-Key) to trigger a live Session Radar scan:')
+        : '';
+      if (!entered || !entered.trim()) {
+        if (resEl) resEl.innerHTML = _buildAuthBannerHtml(401) + cachedHtml;
+        _syncScanButton();
+        return;
+      }
+      key = entered.trim();
+      _setAdminKey(key);
+    }
     _srInFlight = true;
     _syncScanButton();
-    const resEl = document.getElementById('srResults');
     if (resEl) {
       resEl.innerHTML = '<div class="sr-skeleton">Scanning enabled open markets (cache-first Forex, bounded RAM)…</div>';
     }
     try {
       const headers = {};
-      try {
-        const key = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tradeai_admin_key')) || '';
-        if (key.trim()) headers['X-Admin-Key'] = key.trim();
-      } catch (_) {}
+      if (key) headers['X-Admin-Key'] = key;
       const res = await fetch(`${_API}/api/session-radar/scan`, {
         method: 'POST',
         headers,
@@ -375,7 +449,7 @@
       });
       if (res.status === 401 || res.status === 403) {
         if (resEl) {
-          resEl.innerHTML = `<div class="sr-standdown" role="status"><strong>Operator key required</strong> to trigger a live scan — showing cached Session Radar data.</div>`;
+          resEl.innerHTML = _buildAuthBannerHtml(res.status) + cachedHtml;
         }
         return;
       }
@@ -385,7 +459,7 @@
       if (Number(data.cooldown_remaining_sec) > 0) _startCooldown(Number(data.cooldown_remaining_sec));
     } catch (err) {
       if (resEl) {
-        resEl.innerHTML = `<div class="sr-err-strip">Scan failed (${_esc(err && err.message ? err.message : 'network error')}). Please try again.</div>`;
+        resEl.innerHTML = `<div class="sr-err-strip">Scan failed (${_esc(err && err.message ? err.message : 'network error')}). Please try again.</div>${cachedHtml}`;
       }
     } finally {
       _srInFlight = false;
@@ -402,6 +476,8 @@
     _renderMarketCards,
     _renderResults,
     _pickWatchCandidates,
+    _buildAuthBannerHtml,
+    _getAdminKey,
     _fmtNum,
     _esc,
     _getLastData: () => _srLastData,

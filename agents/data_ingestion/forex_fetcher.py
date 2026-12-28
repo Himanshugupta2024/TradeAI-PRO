@@ -597,7 +597,7 @@ def get_forex_rate(symbol: str) -> float:
         if age_minutes < settings.FOREX_RATE_REFRESH_MIN:
             return cached["rate"]
 
-    if is_twelve_data_backed_off() or not _increment_api_calls(1):
+    if not is_twelve_data_key_configured() or is_twelve_data_backed_off() or not _increment_api_calls(1):
         yf_rate = _fetch_rate_yfinance(symbol)
         if yf_rate > 0:
             return yf_rate
@@ -643,7 +643,7 @@ def _fetch_rate_batch(symbols: list[str], rates: dict[str, float]) -> None:
     """Fetch a batch of symbols from Twelve Data with fallback."""
     if not symbols:
         return
-    if is_twelve_data_backed_off() or not _increment_api_calls(len(symbols)):
+    if not is_twelve_data_key_configured() or is_twelve_data_backed_off() or not _increment_api_calls(len(symbols)):
         for s in symbols:
             yf_r = _fetch_rate_yfinance(s)
             if yf_r > 0:
