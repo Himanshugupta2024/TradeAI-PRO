@@ -308,14 +308,6 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     risk_fill = (fill_px - sl) if direction == "LONG" else (sl - fill_px)
     reward_fill = (tp1 - fill_px) if direction == "LONG" else (fill_px - tp1)
     rr_at_fill = round(reward_fill / risk_fill, 2) if risk_fill > 0 else 0.0
-    from agents.execution.dynamic_sl_tp import get_rule_switches
-
-    rules = get_rule_switches()
-    min_fill_rr = float(rules.get("min_fill_rr", float(MIN_RR_TP1)))
-    if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
-        raise ValueError(
-            f"FILL_RR_BELOW_MIN: R:R at simulated fill {_fmt_px(fill_px)} is {rr_at_fill:.2f}x (< {min_fill_rr:.2f}x minimum after slippage/spread)."
-        )
     if payload.get("current_price") is not None:
         cp_guard = validate_trade_plan(
             direction, entry, sl, tp1, float(t2_d),
@@ -324,6 +316,14 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
         if not cp_guard["valid"]:
             raise ValueError(f"{cp_guard['status']}: {cp_guard['reason']}")
+    from agents.execution.dynamic_sl_tp import get_rule_switches
+
+    rules = get_rule_switches()
+    min_fill_rr = float(rules.get("min_fill_rr", float(MIN_RR_TP1)))
+    if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
+        raise ValueError(
+            f"FILL_RR_BELOW_MIN: R:R at simulated fill {_fmt_px(fill_px)} is {rr_at_fill:.2f}x (< {min_fill_rr:.2f}x minimum after slippage/spread)."
+        )
     tp3_val: Optional[float] = None
     if tp3_raw is not None and float(tp3_raw) > 0:
         cand_tp3 = float(tp3_raw)
@@ -402,6 +402,34 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     with _LOCK:
         alerts = _load_alerts()
+        open_statuses = {"PENDING", "ACTIVE", "TP1_HIT"}
+        new_lev = round(float(liq_info["leverage"]), 2)
+        for existing in alerts:
+            if str(existing.get("status") or "") not in open_statuses:
+                continue
+            if str(existing.get("symbol") or "").strip().upper() != symbol:
+                continue
+            if str(existing.get("direction") or "").strip().upper() != direction:
+                continue
+            if str(existing.get("timeframe") or "").strip().lower() != timeframe:
+                continue
+            ex_lev = round(float(existing.get("leverage") or 1.0), 2)
+            if ex_lev != new_lev:
+                continue
+            try:
+                ex_entry = float(existing.get("entry") or 0.0)
+                ex_sl = float(existing.get("original_sl") or existing.get("current_sl") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if ex_entry <= 0 or ex_sl <= 0:
+                continue
+            entry_diff_pct = abs(entry - ex_entry) / max(entry, ex_entry)
+            sl_diff_pct = abs(sl - ex_sl) / max(sl, ex_sl)
+            if entry_diff_pct <= 0.001 and sl_diff_pct <= 0.001:
+                raise ValueError(
+                    f"DUPLICATE_OPEN_ALERT: {symbol} {direction} ({timeframe}) already open "
+                    f"@ {_fmt_px(ex_entry)} / SL {_fmt_px(ex_sl)} (id {existing.get('id')}, status {existing.get('status')})."
+                )
         alerts.insert(0, alert)
         _save_alerts(alerts)
     return alert
@@ -826,6 +854,103 @@ def get_paper_alert(alert_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def fetch_crypto_completed_bars_for_replay(
+    symbol: str,
+    timeframe: str = "15m",
+    limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """Fetch chronological COMPLETED Binance Spot bars for missed-bar replay (keyless).
+
+    Always drops the trailing still-forming candle and enforces `close_ms <= now_ms`.
+    Returns `[]` on error (never fabricates bars).
+    """
+    from agents.data_ingestion.binance_http import fetch_binance_spot_json
+
+    sym = str(symbol or "").upper().replace("/", "").replace("-", "").strip()
+    if not sym.endswith("USDT"):
+        sym = f"{sym}USDT"
+    tf = str(timeframe or "15m").strip().lower()
+    if tf not in ("1m", "5m", "15m", "30m", "1h", "4h", "1d"):
+        tf = "15m"
+    req_limit = min(max(int(limit) + 1, 3), 200)
+    try:
+        raw = fetch_binance_spot_json(
+            f"/api/v3/klines?symbol={sym}&interval={tf}&limit={req_limit}",
+            timeout=6.0,
+            log=logger,
+            context_label="lifecycle_replay",
+        )
+        if not isinstance(raw, list) or len(raw) < 2:
+            return []
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        closed = raw[:-1]  # always drop trailing forming bar
+        parsed: List[Dict[str, Any]] = []
+        trs: List[float] = []
+        prev_c: Optional[float] = None
+        for row in closed:
+            if not isinstance(row, (list, tuple)) or len(row) < 7:
+                continue
+            try:
+                open_ms = int(row[0])
+                hi = float(row[2])
+                lo = float(row[3])
+                cl = float(row[4])
+                close_ms = int(row[6])
+            except (TypeError, ValueError):
+                continue
+            if close_ms > now_ms or hi < lo or cl <= 0:
+                continue
+            if prev_c is not None:
+                trs.append(max(hi - lo, abs(hi - prev_c), abs(lo - prev_c)))
+            prev_c = cl
+            atr_val = (sum(trs[-14:]) / min(len(trs), 14)) if trs else 0.0
+            parsed.append({
+                "open_ms": open_ms,
+                "close_ms": close_ms,
+                "high": hi,
+                "low": lo,
+                "close": cl,
+                "atr": float(atr_val),
+            })
+        return parsed
+    except Exception as exc:
+        logger.debug("[SignalLifecycle] Binance replay fetch failed for %s (%s): %s", sym, tf, exc)
+        return []
+
+
+def _parse_iso_ms(ts_val: Any) -> int:
+    if not ts_val:
+        return 0
+    try:
+        dt = datetime.fromisoformat(str(ts_val).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return 0
+
+
+def _replay_start_cursor(alert: Dict[str, Any]) -> Tuple[int, int]:
+    """Return `(min_open_ms, min_close_ms_exclusive)` for honest zero-lookahead replay.
+
+    - Subsequent checks advance strictly past `last_checked_bar_close_ms`.
+    - First check uses `ENTRY_TRIGGERED` timestamp for `ACTIVE`/`TP1_HIT` alerts,
+      or `created_at` for `PENDING` alerts, requiring `open_ms >= anchor_ms`
+      so a pre-creation/pre-entry wick cannot falsely trigger fill, TP, or SL.
+    """
+    last_checked = int(alert.get("last_checked_bar_close_ms") or 0)
+    if last_checked > 0:
+        return 0, last_checked
+    status = str(alert.get("status") or "PENDING").upper()
+    anchor_iso = alert.get("created_at")
+    if status in ("ACTIVE", "TP1_HIT"):
+        for ev in (alert.get("events") or []):
+            if str(ev.get("type") or "").upper() == "ENTRY_TRIGGERED" and ev.get("timestamp"):
+                anchor_iso = ev["timestamp"]
+                break
+    return _parse_iso_ms(anchor_iso), 0
+
+
 def fetch_latest_crypto_bar(symbol: str, timeframe: str = "5m") -> Optional[Tuple[float, float, float, float]]:
     """Fetch latest COMPLETED Binance Spot bar `(high, low, close, tr_atr)` — keyless."""
     from agents.data_ingestion.binance_http import fetch_binance_spot_json
@@ -1013,8 +1138,15 @@ def check_paper_alert(
     alert_id: str,
     *,
     bar_override: Optional[Tuple[float, float, float, float]] = None,
+    bars_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Fetch latest completed candle for any of the 6 markets and persist lifecycle + feedback outcome."""
+    """Evaluate open paper alert against missed completed bars (Crypto) or latest bar (other markets).
+
+    Crypto replays completed Binance Spot bars strictly chronologically since
+    `last_checked_bar_close_ms` (or `open_ms >= created_at` / `ENTRY_TRIGGERED` on first check),
+    stopping immediately at terminal statuses (`SL_HIT`, `TP2_HIT`, etc.).
+    """
+    terminal_statuses = ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED")
     with _LOCK:
         alerts = _load_alerts()
         target_idx = next((i for i, a in enumerate(alerts) if a.get("id") == alert_id), None)
@@ -1022,17 +1154,87 @@ def check_paper_alert(
             return None, []
         alert = dict(alerts[target_idx])
         alert["events"] = list(alert.get("events") or [])
-    if alert.get("status") in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"):
+    if alert.get("status") in terminal_statuses:
         return alert, []
 
-    bar = (
-        bar_override
-        if bar_override is not None
-        else fetch_latest_market_bar(
+    if bar_override is not None:
+        h, l, c, atr = bar_override
+        updated, new_events = evaluate_alert_candle(alert, high=h, low=l, close=c, atr=atr)
+        if new_events:
+            if updated.get("status") in terminal_statuses:
+                _maybe_log_closed_alert_to_feedback(updated)
+                _maybe_auto_import_alert_to_journal(updated)
+            with _LOCK:
+                alerts = _load_alerts()
+                for i, a in enumerate(alerts):
+                    if a.get("id") == alert_id:
+                        alerts[i] = updated
+                        break
+                _save_alerts(alerts)
+        return updated, new_events
+
+    bucket = normalize_market_bucket(alert.get("market"), symbol=alert.get("symbol", ""))
+    replay_bars: Optional[List[Dict[str, Any]]] = None
+    if bars_override is not None:
+        replay_bars = list(bars_override)
+    elif bucket == "CRYPTO":
+        replay_bars = fetch_crypto_completed_bars_for_replay(
             alert.get("symbol", ""),
-            alert.get("timeframe", "5m"),
-            alert.get("market", "CRYPTO"),
+            alert.get("timeframe", "15m"),
+            limit=100,
         )
+
+    if replay_bars is not None:
+        if not replay_bars:
+            return alert, []
+        min_open_ms, min_close_ms_excl = _replay_start_cursor(alert)
+        ordered = sorted(replay_bars, key=lambda b: int(b.get("close_ms") or 0))
+        pending_bars = [
+            b for b in ordered
+            if int(b.get("close_ms") or 0) > min_close_ms_excl
+            and (min_open_ms <= 0 or int(b.get("open_ms") or 0) >= min_open_ms)
+        ]
+        if not pending_bars:
+            return alert, []
+        updated = alert
+        all_new_events: List[Dict[str, Any]] = []
+        last_close_ms = int(alert.get("last_checked_bar_close_ms") or 0)
+        for b in pending_bars:
+            c_ms = int(b.get("close_ms") or 0)
+            bar_ts_iso = datetime.fromtimestamp(c_ms / 1000.0, tz=timezone.utc).isoformat() if c_ms > 0 else None
+            updated, nev = evaluate_alert_candle(
+                updated,
+                high=float(b["high"]),
+                low=float(b["low"]),
+                close=float(b["close"]),
+                atr=float(b.get("atr") or 0.0),
+                ts_iso=bar_ts_iso,
+            )
+            if c_ms > last_close_ms:
+                last_close_ms = c_ms
+            if nev:
+                all_new_events.extend(nev)
+            if updated.get("status") in terminal_statuses:
+                break
+        if last_close_ms > int(alert.get("last_checked_bar_close_ms") or 0):
+            updated["last_checked_bar_close_ms"] = last_close_ms
+        if all_new_events or updated.get("last_checked_bar_close_ms") != alert.get("last_checked_bar_close_ms"):
+            if all_new_events and updated.get("status") in terminal_statuses:
+                _maybe_log_closed_alert_to_feedback(updated)
+                _maybe_auto_import_alert_to_journal(updated)
+            with _LOCK:
+                alerts = _load_alerts()
+                for i, a in enumerate(alerts):
+                    if a.get("id") == alert_id:
+                        alerts[i] = updated
+                        break
+                _save_alerts(alerts)
+        return updated, all_new_events
+
+    bar = fetch_latest_market_bar(
+        alert.get("symbol", ""),
+        alert.get("timeframe", "5m"),
+        alert.get("market", "CRYPTO"),
     )
     if bar is None:
         return alert, []
@@ -1040,7 +1242,7 @@ def check_paper_alert(
     h, l, c, atr = bar
     updated, new_events = evaluate_alert_candle(alert, high=h, low=l, close=c, atr=atr)
     if new_events:
-        if updated.get("status") in ("TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"):
+        if updated.get("status") in terminal_statuses:
             _maybe_log_closed_alert_to_feedback(updated)
             _maybe_auto_import_alert_to_journal(updated)
         with _LOCK:

@@ -2945,17 +2945,26 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   background: var(--surface-2);
   border-bottom: 1px solid var(--border-subtle);
 }
+.tv-watch-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
 .tv-watch-tab {
   flex: 1;
+  min-width: 0;
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-2);
   font-family: var(--font-sans);
   font-size: 0.69rem;
   font-weight: 600;
-  padding: 4px 6px;
+  padding: 4px 4px;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .tv-watch-tab:hover { background: var(--surface-3); color: var(--text-1); }
 .tv-watch-tab.is-active {
@@ -2963,6 +2972,39 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   color: var(--text-1);
   border-color: var(--border-subtle);
 }
+.tv-watch-hide-btn {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tv-watch-hide-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+.cx-right-toggle-btn { display: none; white-space: nowrap; }
+.tv-workspace.tv-right-collapsed .cx-right-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-brand-light) !important;
+  border-color: var(--border-accent) !important;
+  background: var(--accent-brand-soft) !important;
+}
+[data-theme="light"] .tv-workspace.tv-right-collapsed .cx-right-toggle-btn {
+  color: var(--accent-brand-strong) !important;
+}
+body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 .tv-watch-body {
   flex: 1 1 auto;
   min-height: 96px;
@@ -3330,6 +3372,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
   .header.cx-header .crypto-search-wrap { order: 3; flex: 1 1 100%; max-width: none; }
   .header.cx-header .header-right { gap: 4px !important; flex-wrap: wrap !important; }
   #tvLeftToggleBtn, #tvRightToggleBtn { display: none !important; }
+  .cx-right-toggle-btn { display: inline-flex; align-items: center; gap: 3px; }
   .header.cx-header .nav-back { font-size: 0.68rem !important; padding: 0 6px !important; }
   .header.cx-header .refresh-status { display: none; }
   .tv-chart-stage .coin-detail-meta { white-space: normal; }
@@ -3696,6 +3739,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
             </div>
             <button type="button" class="mtf-btn" id="btnClean4hPreset" aria-pressed="false" title="Clean 4H focus mode: 4H + EMA + Vol + RSI(14), hides noisy overlays" onclick="toggleClean4hPreset()">Clean 4H</button>
             <button type="button" class="mtf-btn" id="btnReplayToggle" aria-pressed="false" title="Bar Replay Mode (practice on historical candles)" onclick="toggleBarReplay()">Replay</button>
+            <button type="button" class="mtf-btn cx-right-toggle-btn" id="cxRightToggleBtn" aria-expanded="true" aria-controls="tvRightRail" title="Hide watchlist &amp; ticket panel" onclick="toggleTvRightRail()">Hide List</button>
             <button type="button" class="mtf-btn" id="btnChartExpand" aria-pressed="false" title="Expand chart-only view (hide header, rails &amp; dock)" onclick="toggleChartExpand()">⤢</button>
             <button type="button" class="mtf-btn" id="cxFsHeadBtn" title="Fullscreen chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶</button>
           </div>
@@ -3729,12 +3773,15 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
 
     <!-- Zone 3: Right Watchlist + Collapsible Signal Ticket -->
     <aside class="tv-right-rail" id="tvRightRail" data-wl-density="compact" data-wl-col-sig="1" data-wl-col-chg="1" aria-label="Watchlist and signal ticket">
-      <div class="tv-watch-head" role="tablist" aria-label="Watchlist lists">
-        <button type="button" class="tv-watch-tab is-active" data-watch="coins" onclick="setTvWatchTab('coins')">Coins</button>
-        <button type="button" class="tv-watch-tab" data-watch="gainers" onclick="setTvWatchTab('gainers')">Gainers</button>
-        <button type="button" class="tv-watch-tab" data-watch="losers" onclick="setTvWatchTab('losers')">Losers</button>
-        <button type="button" class="tv-watch-tab" data-watch="book" onclick="setTvWatchTab('book')" title="Live Binance L2 Order Book (DOM)">Book</button>
-        <button type="button" class="tv-watch-tab" data-watch="order" id="tvTabOrder" onclick="setTvWatchTab('order')" title="Delta-style Paper Order Ticket (no live orders)">Order</button>
+      <div class="tv-watch-head">
+        <div class="tv-watch-tabs" role="tablist" aria-label="Watchlist lists">
+          <button type="button" class="tv-watch-tab is-active" data-watch="coins" onclick="setTvWatchTab('coins')">Coins</button>
+          <button type="button" class="tv-watch-tab" data-watch="gainers" onclick="setTvWatchTab('gainers')">Gainers</button>
+          <button type="button" class="tv-watch-tab" data-watch="losers" onclick="setTvWatchTab('losers')">Losers</button>
+          <button type="button" class="tv-watch-tab" data-watch="book" onclick="setTvWatchTab('book')" title="Live Binance L2 Order Book (DOM)">Book</button>
+          <button type="button" class="tv-watch-tab" data-watch="order" id="tvTabOrder" onclick="setTvWatchTab('order')" title="Delta-style Paper Order Ticket (no live orders)">Order</button>
+        </div>
+        <button type="button" class="tv-watch-hide-btn" id="tvRightHideBtn" title="Hide watchlist &amp; ticket panel" aria-label="Hide watchlist and ticket panel" aria-controls="tvRightRail" aria-expanded="true" onclick="toggleTvRightRail()">»</button>
       </div>
       <div class="tv-watch-controls">
         <select id="tvWatchlistSelect" class="tv-wl-select" aria-label="Select watchlist" onchange="setActiveWatchlist(this.value)">
@@ -3848,6 +3895,7 @@ body.tv-chart-expanded .tv-workspace.tv-dock-collapsed .tv-bottom-dock {
                   <div class="cx-ca-field">
                     <label for="caTf">Timeframe</label>
                     <select id="caTf" onchange="onCustomAutoParamChange()">
+                      <option value="30m">30m (min rec)</option>
                       <option value="1h" selected>1h</option>
                       <option value="4h">4h</option>
                       <option value="1d">1d</option>
@@ -4297,6 +4345,57 @@ let contextMoodCache = null;
 let cryptoIntelCache = null;  // Phase 6: cockpit intelligence cache
 let signalTimeframe = '1h';
 let selectedCoinSymbol = 'BTCUSDT';
+let _previewLiveOverLocked = false;
+let _caSubmitInFlight = false;
+
+function _fmtElapsedShort(iso) {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function _istDayKey(iso) {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function _fmtIstStamp(iso, includeDate = true) {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hourCycle: 'h23',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (!includeDate) return time;
+  const date = d.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+  });
+  return `${date}, ${time}`;
+}
+
+function _currentMoodLabel() {
+  const raw = String(document.getElementById('moodBadge')?.textContent || '').trim().toUpperCase();
+  if (!raw || raw === '—') return '';
+  if (raw.includes('BEAR')) return raw;
+  if (raw.includes('BULL')) return raw;
+  return '';
+}
+
+function togglePreviewLiveOverLocked() {
+  _previewLiveOverLocked = !_previewLiveOverLocked;
+  const cv = document.getElementById('detailChartCanvas');
+  if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+}
 
 const sourceWarnings = new Map();
 const thresholdRules = {
@@ -5241,9 +5340,10 @@ function drawDetailChart(canvas, kd) {
   const _sigQuality = (bo && typeof bo.evaluateSignalQuality === 'function')
     ? bo.evaluateSignalQuality(sliceClosed, tl, { fullCloses: fullClosesClosed })
     : null;
-  const _trackedActive = (Array.isArray(_activeAlertsList) ? _activeAlertsList : []).find(
+  const _trackedActiveRaw = (Array.isArray(_activeAlertsList) ? _activeAlertsList : []).find(
     (a) => a && String(a.symbol || '').toUpperCase() === selectedCoinSymbol && ['ACTIVE', 'TP1_HIT'].includes(String(a.status || ''))
   );
+  const _trackedActive = _previewLiveOverLocked ? null : _trackedActiveRaw;
   let tradeBox = null;
   let _lockedEffectiveSl = null;
   if (_trackedActive) {
@@ -5287,6 +5387,11 @@ function drawDetailChart(canvas, kd) {
       source: 'LOCKED_ALERT',
       sourceTf: tTf,
       alertStatus: String(_trackedActive.status || 'ACTIVE').toUpperCase(),
+      enteredAt: (() => {
+        const evs = Array.isArray(_trackedActive.events) ? _trackedActive.events : [];
+        const trig = evs.find((e) => e && String(e.type || '').toUpperCase() === 'ENTRY_TRIGGERED' && e.timestamp);
+        return (trig && trig.timestamp) || _trackedActive.created_at || _trackedActive.updated_at || null;
+      })(),
       entryFillPrice: _trackedActive.entry_fill_price != null && Number.isFinite(Number(_trackedActive.entry_fill_price)) ? Number(_trackedActive.entry_fill_price) : null,
       rrAtFill: _trackedActive.rr_at_fill != null && Number.isFinite(Number(_trackedActive.rr_at_fill)) ? Number(_trackedActive.rr_at_fill) : null,
       timeframeWarning: _trackedActive.timeframe_warning || null,
@@ -5776,6 +5881,7 @@ async function selectCoinFromUI(symbol, scroll = true) {
     return;
   }
   selectedCoinSymbol = normalized;
+  _previewLiveOverLocked = false;
   detailChartHoverIx = null;
   _chartPanOffset = 0;
   _chartYScale = 1.0;
@@ -8484,7 +8590,7 @@ async function runLiveCryptoBacktest() {
   if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
   if (tbl) tbl.textContent = `Running live walk-forward backtest for ${selectedCoinSymbol} (${signalTimeframe})...`;
   try {
-    const tf = ['15m', '1h', '4h', '1d'].includes(signalTimeframe) ? signalTimeframe : '1h';
+    const tf = ['15m', '30m', '1h', '4h', '1d'].includes(signalTimeframe) ? signalTimeframe : '1h';
     const res = await fetch(`${API}/api/intelligence/backtest/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -9332,6 +9438,7 @@ let _activeAlertCount = 0;
 
 function setDetailChartTf(tf, skipSave) {
   signalTimeframe = String(tf || '1h').toLowerCase();
+  _previewLiveOverLocked = false;
   _chartPanOffset = 0;
   _chartYScale = 1.0;
   _chartYOffset = 0.0;
@@ -9399,7 +9506,7 @@ function toggleChartExpand() {
     ws.classList.toggle('tv-dock-collapsed', _expandRestore.dock);
     document.body.classList.remove('tv-chart-expanded');
     document.getElementById('tvLeftToggleBtn')?.classList.toggle('is-active', !_expandRestore.left);
-    document.getElementById('tvRightToggleBtn')?.classList.toggle('is-active', !_expandRestore.right);
+    _syncRightRailButtons(_expandRestore.right);
     const tBtn = document.getElementById('tvDockToggle');
     if (tBtn) tBtn.textContent = _expandRestore.dock ? '▸ Show' : '▾ Hide';
     _expandRestore = null;
@@ -9418,7 +9525,7 @@ function toggleChartExpand() {
     ws.classList.add('tv-left-collapsed', 'tv-right-collapsed', 'tv-dock-collapsed');
     document.body.classList.add('tv-chart-expanded');
     document.getElementById('tvLeftToggleBtn')?.classList.remove('is-active');
-    document.getElementById('tvRightToggleBtn')?.classList.remove('is-active');
+    _syncRightRailButtons(true);
     const tBtn = document.getElementById('tvDockToggle');
     if (tBtn) tBtn.textContent = '▸ Show';
     if (btn) {
@@ -9429,6 +9536,25 @@ function toggleChartExpand() {
     }
   }
   _redrawChartSoon();
+}
+
+function _syncRightRailButtons(collapsed) {
+  const open = !collapsed;
+  const hdrBtn = document.getElementById('tvRightToggleBtn');
+  if (hdrBtn) {
+    hdrBtn.classList.toggle('is-active', open);
+    hdrBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
+  }
+  const hideBtn = document.getElementById('tvRightHideBtn');
+  if (hideBtn) {
+    hideBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  const tbBtn = document.getElementById('cxRightToggleBtn');
+  if (tbBtn) {
+    tbBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    tbBtn.textContent = collapsed ? '▸ List' : 'Hide List';
+    tbBtn.title = collapsed ? 'Show watchlist & ticket panel' : 'Hide watchlist & ticket panel';
+  }
 }
 
 function toggleTvLeftRail() {
@@ -9445,8 +9571,7 @@ function toggleTvRightRail() {
   const ws = document.getElementById('tvWorkspace');
   if (!ws) return;
   const collapsed = ws.classList.toggle('tv-right-collapsed');
-  const btn = document.getElementById('tvRightToggleBtn');
-  if (btn) { btn.classList.toggle('is-active', !collapsed); btn.setAttribute('aria-pressed', !collapsed ? 'true' : 'false'); }
+  _syncRightRailButtons(collapsed);
   _saveTvLayout({ rightCollapsed: collapsed });
   _redrawChartSoon();
 }
@@ -9567,11 +9692,11 @@ document.addEventListener('click', (e) => {
       const lb = document.getElementById('tvLeftToggleBtn');
       if (lb) { lb.classList.remove('is-active'); lb.setAttribute('aria-pressed', 'false'); }
     }
-    if (prefs.rightCollapsed || localStorage.getItem('tv_right_collapsed') === '1') {
-      ws.classList.add('tv-right-collapsed');
-      const rb = document.getElementById('tvRightToggleBtn');
-      if (rb) { rb.classList.remove('is-active'); rb.setAttribute('aria-pressed', 'false'); }
-    }
+    const rightInitCollapsed = typeof prefs.rightCollapsed === 'boolean'
+      ? prefs.rightCollapsed
+      : localStorage.getItem('tv_right_collapsed') === '1';
+    ws.classList.toggle('tv-right-collapsed', rightInitCollapsed);
+    _syncRightRailButtons(rightInitCollapsed);
     if (prefs.dockCollapsed) {
       ws.classList.add('tv-dock-collapsed');
       const db = document.getElementById('tvDockToggle');
@@ -9918,12 +10043,31 @@ function renderTvSignalCard(sym, tf, box, tl) {
   if (lockedAlreadyActive) lockedHonestyParts.push(`ALREADY ${lockedStatus === 'TP1_HIT' ? 'TP1 HIT' : 'ACTIVE'} — entered @ ${bo.fmtPrice(box.entryFillPrice || box.entry)} (do not re-enter)`);
   if (isLocked && boxTf === '15M') lockedHonestyParts.push('15m high-noise / auto signals OFF');
   const lockedHonestyMsg = lockedHonestyParts.join(' · ');
+  const _hasPreviewableLocked = Boolean((Array.isArray(_activeAlertsList) ? _activeAlertsList : []).some(
+    (a) => a && String(a.symbol || '').toUpperCase() === sym && ['ACTIVE', 'TP1_HIT'].includes(String(a.status || ''))
+  ));
   const wlConflict = Boolean(wlDir && box.direction && wlDir !== String(box.direction).toUpperCase());
   const isInactive = ['NO_TRADE', 'SL_HIT', 'EXPIRED', 'INVALID_TRADE_PLAN'].includes(boxDec);
   const boxQ = box.quality || q;
   const estFn = typeof bo.estimateTimeToLevel === 'function' ? bo.estimateTimeToLevel : null;
-  const eta1 = !isInactive && estFn ? estFn(box.entry, box.tp1, box.atr, box.sourceTf || tf) : null;
-  const eta2 = !isInactive && estFn && box.tp2 ? estFn(box.entry, box.tp2, box.atr, box.sourceTf || tf) : null;
+  const _livePxForCard = _getLivePriceForSym(sym) || Number(box.entry || 0);
+  const _enteredMs = isLocked && lockedAlreadyActive && box.enteredAt ? Date.parse(String(box.enteredAt)) : NaN;
+  const _elapsedTxt = Number.isFinite(_enteredMs) ? _fmtElapsedShort(box.enteredAt) : '';
+  const _elapsedMins = Number.isFinite(_enteredMs) ? Math.max(0, Math.floor((Date.now() - _enteredMs) / 60000)) : 0;
+  const _distTo = (tgt) => {
+    if (!(Number.isFinite(_livePxForCard) && _livePxForCard > 0 && Number.isFinite(Number(tgt)) && Number(tgt) > 0)) return '';
+    const pct = isLong ? ((Number(tgt) - _livePxForCard) / _livePxForCard) * 100 : ((_livePxForCard - Number(tgt)) / _livePxForCard) * 100;
+    return pct > 0 ? `+${pct.toFixed(2)}% left` : 'reached';
+  };
+  const _isStalled = Boolean(isLocked && lockedAlreadyActive && _elapsedMins >= 120 && _livePxForCard > 0 && (isLong ? _livePxForCard < Number(box.entry) : _livePxForCard > Number(box.entry)));
+  const eta1 = (!isInactive && !(isLocked && lockedAlreadyActive) && estFn) ? estFn(box.entry, box.tp1, box.atr, box.sourceTf || tf) : null;
+  const eta2 = (!isInactive && !(isLocked && lockedAlreadyActive) && estFn && box.tp2) ? estFn(box.entry, box.tp2, box.atr, box.sourceTf || tf) : null;
+  const _tp1TimingTxt = (isLocked && lockedAlreadyActive)
+    ? `${_elapsedTxt ? `active ${_elapsedTxt}` : 'active'}${_distTo(box.tp1) ? ' · ' + _distTo(box.tp1) : ''}`
+    : (eta1 ? eta1.shortLabel : '');
+  const _tp2TimingTxt = (isLocked && lockedAlreadyActive)
+    ? (_distTo(box.tp2) || '')
+    : (eta2 ? eta2.shortLabel : '');
   const sz = typeof bo.computePositionSizeAndTax === 'function' && Number.isFinite(Number(box.entry)) && Number.isFinite(Number(box.sl))
     ? bo.computePositionSizeAndTax({ market: 'CRYPTO', capitalInr: _slTpPrefs.capitalInr, riskPct: _slTpPrefs.riskPct, entry: box.entry, sl: box.sl, tp1: box.tp1, fxToInr: _liveUsdInrRate, leverage: _slTpPrefs.leverage, direction: box.direction })
     : null;
@@ -9955,19 +10099,40 @@ function renderTvSignalCard(sym, tf, box, tl) {
   const feeDragTxt = box.feeDragR != null ? `${Number(box.feeDragR).toFixed(2)}R` : '—';
   const sigShort = box.signalId ? String(box.signalId) : '—';
   const provBadge = box.source === 'LOCKED_ALERT' ? 'LOCKED' : (box.source === 'OB_SETUP' ? 'SERVER OB' : 'PREVIEW');
-  const ema50DistAtr = (() => {
+  const _ema50Stats = (() => {
     const closes = (detailChartLastKd && Array.isArray(detailChartLastKd.closes)) ? detailChartLastKd.closes : [];
     const atrNum = Number(box.atr || 0);
-    if (closes.length < 50 || !Number.isFinite(atrNum) || atrNum <= 0) return null;
+    if (closes.length < 50) return { ema: null, distAtr: null, livePx: null };
     let ema = 0;
     for (let i = 0; i < 50; i++) ema += Number(closes[i]);
     ema /= 50;
     const k = 2 / 51;
     for (let i = 50; i < closes.length; i++) ema = Number(closes[i]) * k + ema * (1 - k);
     const livePx = Number(closes[closes.length - 1]);
-    return Number.isFinite(livePx) ? Number(((livePx - ema) / atrNum).toFixed(2)) : null;
+    const distAtr = (Number.isFinite(livePx) && Number.isFinite(atrNum) && atrNum > 0)
+      ? Number(((livePx - ema) / atrNum).toFixed(2))
+      : null;
+    return { ema: Number.isFinite(ema) ? ema : null, distAtr, livePx: Number.isFinite(livePx) ? livePx : null };
   })();
+  const ema50DistAtr = _ema50Stats.distAtr;
   const isFomoExtended = ema50DistAtr != null && ((box.direction === 'LONG' && ema50DistAtr > 2.5) || (box.direction === 'SHORT' && ema50DistAtr < -2.5));
+  const _ema50BarrierMsg = (() => {
+    const e50 = _ema50Stats.ema;
+    const lp = _ema50Stats.livePx;
+    if (!(e50 && lp)) return '';
+    if (isLong && lp < e50) {
+      if (Number(box.tp1) > e50) return `TP1 (${bo.fmtPrice(box.tp1)}) sits above overhead EMA 50 (${bo.fmtPrice(e50)})`;
+      if (box.tp2 != null && Number(box.tp2) > e50) return `TP2 (${bo.fmtPrice(box.tp2)}) sits above overhead EMA 50 (${bo.fmtPrice(e50)})`;
+    } else if (!isLong && lp > e50) {
+      if (Number(box.tp1) < e50) return `TP1 (${bo.fmtPrice(box.tp1)}) sits below EMA 50 support (${bo.fmtPrice(e50)})`;
+      if (box.tp2 != null && Number(box.tp2) < e50) return `TP2 (${bo.fmtPrice(box.tp2)}) sits below EMA 50 support (${bo.fmtPrice(e50)})`;
+    }
+    return '';
+  })();
+  const _liveMoodTxt = _currentMoodLabel();
+  const _moodConflictMsg = (_liveMoodTxt && ((isLong && _liveMoodTxt.includes('BEAR')) || (!isLong && _liveMoodTxt.includes('BULL'))))
+    ? `Counter-trend ${box.direction} vs live Market Mood (${_liveMoodTxt})`
+    : '';
   const blockList = (() => {
     const rawBlocks = [...(box.blockReason ? [box.blockReason] : []), ...((boxQ && boxQ.blockers) || [])]
       .map((s) => String(s || '').trim())
@@ -9987,7 +10152,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
     return out;
   })();
   const warnList = ((boxQ && boxQ.warnings) || []).filter(Boolean);
-  const tp2Row = box.tp2 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP2</span><strong class="mtf-num">${bo.fmtPrice(box.tp2)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr2 || '—'}${eta2 ? ' · ' + escapeHtml(eta2.shortLabel) : ''}</small></strong></div>` : '';
+  const tp2Row = box.tp2 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP2</span><strong class="mtf-num">${bo.fmtPrice(box.tp2)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr2 || '—'}${_tp2TimingTxt ? ' · ' + escapeHtml(_tp2TimingTxt) : ''}</small></strong></div>` : '';
   const tp3Row = box.tp3 != null ? `<div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);opacity:.88;">TP3</span><strong class="mtf-num">${bo.fmtPrice(box.tp3)} <small style="color:var(--text-2);font-weight:400;">1:${box.rr3 || '—'} runner</small></strong></div>` : '';
   const om = box.outcomeModel || null;
   const omValid = Boolean(om && om.calibration_status === 'VALIDATED' && om.p_tp1_before_sl != null);
@@ -10037,7 +10202,9 @@ function renderTvSignalCard(sym, tf, box, tl) {
       </div>
     </div>
     <div class="cx-venue-basis" style="font-size:.56rem;color:var(--text-3);margin-bottom:.26rem;line-height:1.25;">Binance Spot data · Perpetual/Delta Futures wicks &amp; spreads differ</div>
-    ${lockedHonestyMsg ? `<div class="cx-locked-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;">⚠ ${escapeHtml(lockedHonestyMsg)}</div>` : ''}
+    ${lockedHonestyMsg ? `<div class="cx-locked-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;"><span>⚠ ${escapeHtml(lockedHonestyMsg)}${_isStalled ? ` · <strong>STALLED ${_elapsedTxt}</strong>` : ''}</span>${lockedTfMismatch ? `<button type="button" class="cx-ca-fix-btn" onclick="togglePreviewLiveOverLocked()">Preview ${escapeHtml(chartTfU)}</button>` : ''}</div>` : (_previewLiveOverLocked && _hasPreviewableLocked ? `<div class="cx-locked-warn" style="font-size:.61rem;color:var(--text-2);background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;display:flex;align-items:center;justify-content:space-between;gap:4px;"><span>Viewing live ${escapeHtml(chartTfU)} preview (locked alert still active)</span><button type="button" class="cx-ca-fix-btn" onclick="togglePreviewLiveOverLocked()">Show Locked</button></div>` : '')}
+    ${_moodConflictMsg ? `<div class="cx-conflict-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.34);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">⚠ ${escapeHtml(_moodConflictMsg)}</div>` : ''}
+    ${_ema50BarrierMsg ? `<div class="cx-conflict-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.34);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">⚠ ${escapeHtml(_ema50BarrierMsg)}</div>` : ''}
     ${wlConflict ? `<div class="cx-conflict-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;">⚠ CONFLICT: Watchlist says <strong>${escapeHtml(wlDir)}</strong> while Ticket shows <strong>${escapeHtml(box.direction)}</strong> (different model/TF)</div>` : ''}
     ${tlOpposesBox ? `<div style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">OPPOSING TL (${escapeHtml(tl.direction)}) IGNORED · Owner: ${escapeHtml(srcLabel)}</div>` : ''}
     ${isInactive && blockList.length ? `<div style="font-size:.61rem;color:var(--bear-text,#f87171);background:var(--bear-soft,rgba(239,68,68,0.12));border:1px solid rgba(239,68,68,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${escapeHtml(blockList.join(' · '))}</div>` : ''}
@@ -10083,7 +10250,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
       <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
         <div style="font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">Trade Targets · Entry ${bo.fmtPrice(box.entry)} (${escapeHtml(boxTf)})</div>
         <div style="display:grid;gap:1px;" class="mtf-num">
-          <div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP1</span><strong>${bo.fmtPrice(box.tp1)} <small style="color:var(--text-2);font-weight:400;">${escapeHtml(rr1Txt)}${eta1 ? ' · ' + escapeHtml(eta1.shortLabel) : ''} · 50%→BE</small></strong></div>
+          <div class="cx-tk-row"><span style="color:var(--bull-text,#4ade80);">TP1</span><strong>${bo.fmtPrice(box.tp1)} <small style="color:var(--text-2);font-weight:400;">${escapeHtml(rr1Txt)}${_tp1TimingTxt ? ' · ' + escapeHtml(_tp1TimingTxt) : ''} · 50%→BE</small></strong></div>
           ${tp2Row}
           ${tp3Row}
           <div style="display:flex;justify-content:space-between;color:var(--text-2);margin-top:2px;">
@@ -10557,12 +10724,17 @@ function updateCustomFormPreview() {
         levBadge +
         `<div class="cx-ca-note">Paper calc only · approx isolated MMR 0.5% (exchange tier/MMR varies) · 8h funding varies · India VDA tax/TDS rules apply${v.lev > 1 ? ' (futures tax differs by exchange)' : ''}</div>`
       ) : '';
+      const moodTxt = _currentMoodLabel();
+      const moodWarn = (moodTxt && ((v.dir === 'LONG' && moodTxt.includes('BEAR')) || (v.dir === 'SHORT' && moodTxt.includes('BULL'))))
+        ? ` <span class="cx-ca-warn">⚠ Counter-trend vs ${escapeHtml(moodTxt)}</span>`
+        : '';
       prev.innerHTML = `<span><b>${escapeHtml(v.sym)} ${escapeHtml(v.dir)}</b> · ${escapeHtml(v.tf.toUpperCase())} · <b>${v.lev > 1 ? `${v.lev}× ISO` : '1× Spot'}</b></span>` +
         `<span>SL Dist: <b>${fmtP(Math.abs(v.entry - v.sl))}</b> (${v.riskPct.toFixed(2)}%)</span>` +
         `<span>TP1: <b>1:${v.rr1.toFixed(2)}</b></span>` +
         `<span>TP2: <b>1:${v.rr2.toFixed(2)}</b></span>` +
         `<span>Est Cost_R: <b>${v.estCostR.toFixed(2)}R</b>${costWarn}</span>` +
         `<span>Scale TP1: <b>${v.scalePct}%</b></span>` +
+        moodWarn +
         szHtml;
     } else if (errEl && errEl.classList.contains('is-on') && v.errors.length) {
       prev.textContent = v.suggestedDir
@@ -10767,7 +10939,7 @@ function fillCustomFromChart() {
   if (dirEl && b && (!bSym || bSym === sym) && (b.direction === 'LONG' || b.direction === 'SHORT')) {
     dirEl.value = b.direction;
   }
-  if (tfEl && ['1h', '4h', '1d', '15m'].includes(signalTimeframe)) tfEl.value = signalTimeframe;
+  if (tfEl && ['30m', '1h', '4h', '1d', '15m'].includes(signalTimeframe)) tfEl.value = signalTimeframe;
   if (entEl && live) entEl.value = String(Number(live.toPrecision(7)));
   // Also guard against obviously mismatched SL/TP (>5x away from live entry)
   if (live && live > 0) {
@@ -10802,7 +10974,7 @@ function loadSetupIntoCustomForm() {
   const tfUse = String(b.sourceTf || signalTimeframe || '1h').toLowerCase();
   if (symEl) symEl.value = selectedCoinSymbol || 'BTCUSDT';
   if (dirEl && (b.direction === 'LONG' || b.direction === 'SHORT')) dirEl.value = b.direction;
-  if (tfEl && ['1h', '4h', '1d', '15m'].includes(tfUse)) tfEl.value = tfUse;
+  if (tfEl && ['30m', '1h', '4h', '1d', '15m'].includes(tfUse)) tfEl.value = tfUse;
   if (entEl) entEl.value = String(Number(Number(b.entry).toPrecision(7)));
   if (slEl && Number(b.sl) > 0) slEl.value = String(Number(Number(b.sl).toPrecision(7)));
   if (tp1El && Number(b.tp1) > 0) tp1El.value = String(Number(Number(b.tp1).toPrecision(7)));
@@ -10878,6 +11050,7 @@ async function breakevenPaperAlertUi(alertId) {
 
 async function submitCustomPaperAlert(ev) {
   ev.preventDefault();
+  if (_caSubmitInFlight) return;
   const v = _validateCustomFormInputs();
   const errEl = document.getElementById('caFormErr');
   if (v.errors.length) {
@@ -10895,6 +11068,26 @@ async function submitCustomPaperAlert(ev) {
     document.getElementById('caSym')?.focus();
     return;
   }
+  const dup = (Array.isArray(_activeAlertsList) ? _activeAlertsList : []).find((a) => {
+    if (!a || !['PENDING', 'ACTIVE', 'TP1_HIT'].includes(String(a.status || ''))) return false;
+    if (String(a.symbol || '').toUpperCase() !== v.sym) return false;
+    if (String(a.direction || '').toUpperCase() !== v.dir) return false;
+    if (String(a.timeframe || '').toLowerCase() !== v.tf) return false;
+    const exE = Number(a.entry || 0);
+    return exE > 0 && Math.abs(v.entry - exE) / Math.max(v.entry, exE) <= 0.0015;
+  });
+  if (dup) {
+    if (errEl) {
+      errEl.textContent = `Duplicate blocked: ${dup.symbol} ${dup.direction} (${String(dup.timeframe || '').toUpperCase()}) is already ${dup.status} @ ${dup.entry} (id ${String(dup.id || '').slice(-4)}). Cancel or close it first.`;
+      errEl.classList.add('is-on');
+    }
+    errEl?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  _caSubmitInFlight = true;
+  const addBtn = document.getElementById('caAddBtn');
+  const prevBtnTxt = addBtn ? addBtn.textContent : 'Add Paper Trade';
+  if (addBtn) { addBtn.disabled = true; addBtn.textContent = 'Adding…'; }
   try {
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
@@ -10923,6 +11116,9 @@ async function submitCustomPaperAlert(ev) {
     await loadPaperAlerts(false);
   } catch (err) {
     if (errEl) { errEl.textContent = `Rejected: ${err.message}`; errEl.classList.add('is-on'); }
+  } finally {
+    _caSubmitInFlight = false;
+    if (addBtn) { addBtn.disabled = false; addBtn.textContent = prevBtnTxt; }
   }
 }
 
@@ -10947,8 +11143,15 @@ function _renderPaperAlertsList(alerts, stObj) {
     const liqStatHtml = (stObj.liquidated || 0) > 0
       ? ` · Liq: <b style="color:var(--bear-text,#f87171)">${stObj.liquidated}</b>`
       : '';
+    const openRiskCnt = stObj.open_risk_count != null
+      ? stObj.open_risk_count
+      : alerts.filter((a) => ['ACTIVE', 'TP1_HIT'].includes(String(a.status || ''))).length;
+    const pendCnt = stObj.pending != null
+      ? stObj.pending
+      : alerts.filter((a) => String(a.status || '') === 'PENDING').length;
+    const activeTotal = stObj.active != null ? stObj.active : (openRiskCnt + pendCnt);
     statsEl.innerHTML =
-      `Open: <b>${stObj.active || 0}</b> (Live: <b>${stObj.open_risk_count || 0}</b> · Pend: <b>${stObj.pending || 0}</b>) · ` +
+      `Open: <b>${activeTotal}</b> (Live: <b>${openRiskCnt}</b> · Pend: <b>${pendCnt}</b>) · ` +
       `TP2: <b style="color:var(--bull-text,#4ade80)">${stObj.tp2_hit || 0}</b> · SL: <b style="color:var(--bear-text,#f87171)">${stObj.sl_hit || 0}</b>${liqStatHtml} · BE: <b>${stObj.be_exit || 0}</b> · Man/Exp: <b>${(stObj.manual_exit || 0) + (stObj.expired || 0)}</b> · ` +
       `Net R (N=${closedCount}): <b style="color:${rCol}">${netRTxt}</b> · WR: <b>${wrTxt}</b> · Avg R: <b>${avgRTxt}</b> · PF: <b>${pfTxt}</b>${feeTxt}${stratTxt}`;
   }
@@ -11001,15 +11204,49 @@ function _renderPaperAlertsList(alerts, stObj) {
     const evs = Array.isArray(a.events) ? a.events : [];
     const tfU = String(a.timeframe || '1h').toUpperCase();
     const lastEv = evs.length ? evs[evs.length - 1] : null;
-    const ts = lastEv && lastEv.timestamp ? new Date(lastEv.timestamp).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
+    const trigEv = evs.find((e) => e && String(e.type || '').toUpperCase() === 'ENTRY_TRIGGERED' && e.timestamp);
+    const placedIso = a.created_at || (evs[0] && evs[0].timestamp) || (lastEv && lastEv.timestamp) || null;
+    const placedMs = Date.parse(String(placedIso || ''));
+    const filledIso = trigEv ? trigEv.timestamp : null;
+    const filledMs = Date.parse(String(filledIso || ''));
+    const closedIso = !isOpen ? ((lastEv && lastEv.timestamp) || a.updated_at || null) : null;
+    const placedDay = _istDayKey(placedIso);
+    const placedTxt = _fmtIstStamp(placedIso, true);
+    const filledTxt = (filledIso && Number.isFinite(placedMs) && Number.isFinite(filledMs) && Math.abs(filledMs - placedMs) >= 60000)
+      ? _fmtIstStamp(filledIso, _istDayKey(filledIso) !== placedDay)
+      : '';
+    const closedTxt = closedIso
+      ? _fmtIstStamp(closedIso, _istDayKey(closedIso) !== placedDay)
+      : '';
+    const timeParts = [];
+    if (placedTxt) timeParts.push(`Placed ${placedTxt} IST`);
+    if (filledTxt) timeParts.push(`Filled ${filledTxt}`);
+    if (closedTxt) timeParts.push(`Closed ${closedTxt}`);
+    const timeLabel = timeParts.join(' · ');
+    const timeTitle = [
+      placedTxt ? `Placed: ${placedTxt} IST` : '',
+      filledIso ? `Filled: ${_fmtIstStamp(filledIso, true)} IST` : '',
+      closedIso ? `Closed: ${_fmtIstStamp(closedIso, true)} IST` : '',
+    ].filter(Boolean).join(' · ');
     const tlHtml = evs.length
       ? `<details class="cx-pa-tl"><summary>${evs.length} event(s) · ${escapeHtml(lastEv ? lastEv.message : '')}</summary><div class="cx-pa-tl-list">${evs.map((e) => {
-          const ets = e.timestamp ? new Date(e.timestamp).toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
-          return `<div><b>${escapeHtml(ets)}</b> ${escapeHtml(e.type || '')}: ${escapeHtml(e.message || '')}</div>`;
+          const ets = _fmtIstStamp(e.timestamp, true);
+          return `<div><b class="mtf-num">${escapeHtml(ets ? `${ets} IST` : '')}</b> ${escapeHtml(e.type || '')}: ${escapeHtml(e.message || '')}</div>`;
         }).join('')}</div></details>`
       : '';
     const beTag = a.breakeven_active ? ' (BE)' : '';
     const warn15 = a.timeframe_warning === '15M_HIGH_NOISE' ? ' <span class="cx-ca-warn">· 15m</span>' : '';
+    const activeAgeTxt = isActiveRisk ? _fmtElapsedShort((trigEv && trigEv.timestamp) || a.created_at) : '';
+    const tp1Num = Number(a.tp1 || 0);
+    const tp1DistTxt = (isActiveRisk && livePx && tp1Num > 0)
+      ? (() => {
+          const pct = d === 'LONG' ? ((tp1Num - livePx) / livePx) * 100 : ((livePx - tp1Num) / livePx) * 100;
+          return pct > 0 ? `TP1 +${pct.toFixed(2)}% away` : 'TP1 reached';
+        })()
+      : '';
+    const liveMetaHtml = (activeAgeTxt || tp1DistTxt)
+      ? `<span>${escapeHtml([activeAgeTxt ? `Age: ${activeAgeTxt}` : '', tp1DistTxt].filter(Boolean).join(' · '))}</span>`
+      : '';
     const symSafe = escapeHtml(a.symbol);
     const tfSafe = escapeHtml(String(a.timeframe || '1h').toLowerCase());
     const idSafe = escapeHtml(a.id);
@@ -11019,7 +11256,8 @@ function _renderPaperAlertsList(alerts, stObj) {
           `<span class="mtf-pill ${pillCls}" style="font-size:.58rem;">${escapeHtml(st)}</span>` +
           levBadgeHtml +
           `<span class="cx-pa-sym" onclick="_jumpToAlertSymbolTf('${symSafe}','${tfSafe}')" title="Open chart for ${symSafe} ${escapeHtml(tfU)}">${symSafe} ${escapeHtml(d)} · ${escapeHtml(tfU)}</span>${warn15}` +
-          `<span style="font-size:.59rem;color:var(--text-3);">${escapeHtml(a.strategy_variant || 'MANUAL')} · ${escapeHtml(a.sl_mode || 'ATR')} · ${escapeHtml(ts)}</span>` +
+          `<span style="font-size:.59rem;color:var(--text-3);">${escapeHtml(a.strategy_variant || 'MANUAL')} · ${escapeHtml(a.sl_mode || 'ATR')}</span>` +
+          (timeLabel ? `<span class="mtf-num" style="font-size:.6rem;color:var(--text-2);" title="${escapeHtml(timeTitle)}">· ${escapeHtml(timeLabel)}</span>` : '') +
         `</div>` +
         `<div style="display:flex;gap:3px;flex-shrink:0;flex-wrap:wrap;">` +
           (isOpen ? `<button type="button" class="mtf-btn" style="padding:2px 6px;font-size:.61rem;" title="Check latest closed bar" onclick="checkPaperAlertUi('${idSafe}')">↻</button>` : '') +
@@ -11037,6 +11275,7 @@ function _renderPaperAlertsList(alerts, stObj) {
         `<span>R:R: <b>1:${a.rr_tp1 ?? '—'}</b></span>` +
         `<span>Rem: <b>${a.remaining_pct ?? 100}%</b></span>` +
         liqNumHtml +
+        liveMetaHtml +
         pnlHtml +
       `</div>` +
       tlHtml +

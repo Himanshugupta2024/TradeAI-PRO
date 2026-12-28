@@ -450,3 +450,73 @@ def test_evaluate_signal_edge_ob_retest_zero_lookahead():
         t1 = [tr for tr in _simulate_variant(bars, var, cost_pct=0.20, market="CRYPTO", symbol="BTCUSDT", timeframe="1h", max_hold=24) if tr["idx"] <= 225]
         t2 = [tr for tr in _simulate_variant(mutated, var, cost_pct=0.20, market="CRYPTO", symbol="BTCUSDT", timeframe="1h", max_hold=24) if tr["idx"] <= 225]
         assert t1 == t2
+
+
+def test_dynamic_sl_tp_flags_counter_trend_ema50_and_barrier_warnings():
+    """LONG entry in a steady downtrend must expose trend_context + EMA50 barrier warnings."""
+    closes = [120.0 - i * 0.35 for i in range(60)]  # ends at ~99.35 below EMA20 & EMA50
+    highs = [c + 0.6 for c in closes]
+    lows = [c - 0.6 for c in closes]
+    entry = closes[-1]
+    plan = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="SOLUSDT",
+        direction="LONG",
+        entry=entry,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        timeframe="4h",
+        current_price=entry,
+        capital_inr=100000.0,
+        risk_pct=0.5,
+    )
+    tc = plan["trend_context"]
+    assert tc["ema50"] is not None and tc["ema50"] > entry
+    assert tc["trend_stack"] == "BEARISH_STACK"
+    assert tc["counter_trend_ema50"] is True
+    assert any("COUNTER_TREND_EMA50" in w for w in plan["warnings"])
+    assert any("HTF_4H_STACK_CONFLICT" in w for w in plan["warnings"])
+
+
+def test_dynamic_sl_tp_maker_vs_taker_comparison_and_mode():
+    """Default TAKER keeps strict cost; MAKER_LIMIT (8 bps) discloses fill uncertainty."""
+    # Steady gentle move -> tight ATR so 20 bps taker drags net R:R while 8 bps maker clears
+    closes = [48000.0 + (i % 4) * 40.0 for i in range(60)]
+    highs = [c + 120.0 for c in closes]
+    lows = [c - 120.0 for c in closes]
+    entry = closes[-1]
+    taker = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="BTCUSDT",
+        direction="LONG",
+        entry=entry,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        timeframe="1h",
+        current_price=entry,
+    )
+    comp = taker["execution_cost_comparison"]
+    assert taker["execution_mode"] == "TAKER"
+    assert comp["maker_rt_bps"] == 8.0
+    assert comp["maker_net_rr1"] >= comp["taker_net_rr1"]
+    assert comp["saved_r_with_maker"] >= 0.0
+
+    maker = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="BTCUSDT",
+        direction="LONG",
+        entry=entry,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        timeframe="1h",
+        current_price=entry,
+        execution_mode="MAKER_LIMIT",
+    )
+    assert maker["execution_mode"] == "MAKER_LIMIT"
+    assert maker["sizing"]["estimated_roundtrip_bps"] == 8.0
+    assert maker["cost_model"] == "CRYPTO_MAKER_LIMIT_EST"
+    assert any("MAKER_LIMIT (8.0 bps RT)" in w for w in maker["warnings"])
+    assert maker["net_rr_tp1"] >= taker["net_rr_tp1"]

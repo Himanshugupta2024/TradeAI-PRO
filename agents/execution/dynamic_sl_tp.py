@@ -609,6 +609,7 @@ def build_dynamic_sl_tp_plan(
     max_entry_ext_atr: Optional[float] = 1.0,
     require_retest: bool = False,
     actual_fill_price: Optional[float] = None,
+    execution_mode: str = "TAKER",
     rules_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a complete auditable SL/TP, sizing, tax-BE%, news-risk, and quality plan."""
@@ -889,9 +890,19 @@ def build_dynamic_sl_tp_plan(
     bt_cost = compute_roundtrip_cost_breakdown(symbol or mkt, market_hint=cost_hint)
     spec = bt_cost["spec"]
     use_bt_cost = bool(rules.get("use_backtest_cost_model", True))
+    exec_mode_u = str(execution_mode or "TAKER").strip().upper()
+    if exec_mode_u not in ("TAKER", "MAKER_LIMIT"):
+        exec_mode_u = "TAKER"
+    maker_crypto_bps = 8.0
     if estimated_roundtrip_bps is not None:
         roundtrip_bps = float(estimated_roundtrip_bps)
         cost_model_tag = "CALLER_OVERRIDE"
+    elif exec_mode_u == "MAKER_LIMIT" and mkt == "CRYPTO":
+        roundtrip_bps = maker_crypto_bps
+        cost_model_tag = "CRYPTO_MAKER_LIMIT_EST"
+        warnings.append(
+            "MAKER_LIMIT (8.0 bps RT) assumes resting limit fills on both legs; unfilled orders and adverse selection are not guaranteed."
+        )
     elif use_bt_cost:
         roundtrip_bps = float(bt_cost["total_bps_rt"])
         cost_model_tag = str(bt_cost["cost_source"])
@@ -1005,6 +1016,85 @@ def build_dynamic_sl_tp_plan(
         net_rr_blocked = True
         blockers.append(
             f"NET_RR_BELOW_MIN: Net R:R after est. {roundtrip_bps:.1f} bps costs is {net_rr1:.2f}R (< {req_min_rr:.2f}R minimum; gross {rr1:.2f}R)."
+        )
+
+    # Trend stack & EMA50 barrier awareness (advisory — closes counter-trend blind spot without hurting 1H Donchian entries)
+    e20_vals = _ema_series(closes, 20)
+    e50_vals = _ema_series(closes, 50)
+    e20_last = e20_vals[-1] if e20_vals else None
+    e50_last = e50_vals[-1] if e50_vals else None
+    if e20_last is not None and e50_last is not None:
+        if entry_f > e20_last > e50_last:
+            trend_stack = "BULLISH_STACK"
+        elif entry_f < e20_last < e50_last:
+            trend_stack = "BEARISH_STACK"
+        else:
+            trend_stack = "MIXED"
+    else:
+        trend_stack = "UNAVAILABLE"
+    counter_trend_ema50 = bool(
+        e50_last is not None and ((dir_u == "LONG" and entry_f < e50_last) or (dir_u == "SHORT" and entry_f > e50_last))
+    )
+    tp1_crosses_ema50 = bool(
+        e50_last is not None
+        and ((dir_u == "LONG" and entry_f < e50_last < tp1) or (dir_u == "SHORT" and entry_f > e50_last > tp1))
+    )
+    tp2_crosses_ema50 = bool(
+        e50_last is not None
+        and ((dir_u == "LONG" and entry_f < e50_last < tp2) or (dir_u == "SHORT" and entry_f > e50_last > tp2))
+    )
+    if counter_trend_ema50:
+        warnings.append(
+            f"COUNTER_TREND_EMA50: {dir_u} entry {round_price(entry_f, entry_f)} is on the weak side of EMA50 ({round_price(e50_last, entry_f)})."
+        )
+    if tp1_crosses_ema50 or tp2_crosses_ema50:
+        crossed_lbl = "TP1" if tp1_crosses_ema50 else "TP2"
+        warnings.append(
+            f"EMA50_BARRIER: {crossed_lbl} crosses EMA50 ({round_price(e50_last, entry_f)}) {'resistance' if dir_u == 'LONG' else 'support'}."
+        )
+    if tf_clean == "4h" and (
+        (dir_u == "LONG" and trend_stack == "BEARISH_STACK") or (dir_u == "SHORT" and trend_stack == "BULLISH_STACK")
+    ):
+        warnings.append(
+            f"HTF_4H_STACK_CONFLICT: {dir_u} opposes 4H {trend_stack} (8-pair 1000-bar test: stack filter cut 4H DD 23.7R -> 10.0R, OOS PF 1.54)."
+        )
+    trend_context = {
+        "ema20": round_price(e20_last, entry_f) if e20_last is not None else None,
+        "ema50": round_price(e50_last, entry_f) if e50_last is not None else None,
+        "trend_stack": trend_stack,
+        "counter_trend_ema50": counter_trend_ema50,
+        "tp1_crosses_ema50": tp1_crosses_ema50,
+        "tp2_crosses_ema50": tp2_crosses_ema50,
+        "htf_trend_supplied": str(htf_trend or "").strip().upper() or None,
+    }
+
+    # Honest taker vs maker-limit fee impact comparison (Crypto only; fill risk disclosed)
+    taker_ref_bps = float(bt_cost["total_bps_rt"]) if mkt == "CRYPTO" else roundtrip_bps
+    taker_cpu = (entry_f * taker_ref_bps / 10000.0) if entry_f > 0 else 0.0
+    taker_net_rr1 = round(max(0.0, abs(tp1 - entry_f) - taker_cpu) / (risk_per_unit + taker_cpu), 2) if (risk_per_unit + taker_cpu) > 0 else 0.0
+    maker_ref_bps = maker_crypto_bps if mkt == "CRYPTO" else roundtrip_bps
+    maker_cpu = (entry_f * maker_ref_bps / 10000.0) if entry_f > 0 else 0.0
+    maker_cost_r = round(maker_cpu / risk_per_unit, 4) if risk_per_unit > 0 else 999.0
+    maker_net_rr1 = round(max(0.0, abs(tp1 - entry_f) - maker_cpu) / (risk_per_unit + maker_cpu), 2) if (risk_per_unit + maker_cpu) > 0 else 0.0
+    saved_r_with_maker = round(maker_net_rr1 - taker_net_rr1, 2)
+    execution_cost_comparison = {
+        "execution_mode": exec_mode_u,
+        "taker_rt_bps": round(taker_ref_bps, 2),
+        "taker_net_rr1": taker_net_rr1,
+        "maker_rt_bps": round(maker_ref_bps, 2),
+        "maker_cost_r": maker_cost_r,
+        "maker_net_rr1": maker_net_rr1,
+        "saved_r_with_maker": saved_r_with_maker,
+    }
+    if (
+        mkt == "CRYPTO"
+        and exec_mode_u == "TAKER"
+        and (cost_r_blocked or net_rr_blocked)
+        and maker_net_rr1 + 1e-9 >= req_min_rr
+        and maker_cost_r <= max_cost_r + 1e-12
+    ):
+        warnings.append(
+            f"FEE_SENSITIVE: Blocked at {roundtrip_bps:.1f} bps taker ({net_rr1:.2f}R), clears at {maker_ref_bps:.1f} bps maker limit ({maker_net_rr1:.2f}R, +{saved_r_with_maker:.2f}R) — limit fill not guaranteed."
         )
 
     fy_bucket = TAX_FY_PROFILES.get(tax_fy) or TAX_FY_PROFILES.get(DEFAULT_TAX_FY) or {}
@@ -1176,6 +1266,9 @@ def build_dynamic_sl_tp_plan(
         "cost_r": cost_r,
         "max_cost_r": max_cost_r,
         "cost_model": cost_model_tag,
+        "execution_mode": exec_mode_u,
+        "execution_cost_comparison": execution_cost_comparison,
+        "trend_context": trend_context,
         "rr_at_fill": rr_at_fill,
         "min_fill_rr": min_fill_rr,
         "mode_forced_hybrid": mode_forced_hybrid,

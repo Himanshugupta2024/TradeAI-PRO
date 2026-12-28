@@ -304,6 +304,7 @@ class DynamicSlTpRequest(BaseModel):
     max_sl_atr: Optional[float] = None
     max_entry_ext_atr: Optional[float] = 1.0
     require_retest: bool = False
+    execution_mode: str = "TAKER"
 
 
 @router.post("/api/risk/dynamic-sl-tp")
@@ -357,6 +358,7 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
         max_sl_atr=req.max_sl_atr,
         max_entry_ext_atr=req.max_entry_ext_atr,
         require_retest=req.require_retest,
+        execution_mode=req.execution_mode,
     )
 
 

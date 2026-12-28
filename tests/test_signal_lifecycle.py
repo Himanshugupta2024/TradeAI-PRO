@@ -474,3 +474,204 @@ def test_fill_rr_gate_blocks_boundary_slippage_and_respects_rule_switch(monkeypa
         "tp2": 51382.10,
     })
     assert bypassed["rr_at_fill"] < 1.5
+
+
+def test_duplicate_open_alert_blocked_and_closed_allows_reentry():
+    client = TestClient(app)
+    first = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 48321.96,
+        "sl": 47940.0,
+        "tp1": 49000.0,
+        "tp2": 49300.0,
+        "trigger_immediately": True,
+    })
+    assert first["status"] == "ACTIVE"
+
+    # Exact duplicate (double-click race) rejected with HTTP 400
+    r_dup = client.post("/api/paper-alerts/track", json={
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 48321.96,
+        "sl": 47940.0,
+        "tp1": 49000.0,
+        "tp2": 49300.0,
+    })
+    assert r_dup.status_code == 400
+    assert "DUPLICATE_OPEN_ALERT" in r_dup.json()["detail"]
+
+    # Near-identical SL (~0.04% diff, exact production 47,919.96 vs 47,940.00 case) also blocked
+    with pytest.raises(ValueError, match="DUPLICATE_OPEN_ALERT"):
+        track_paper_signal({
+            "symbol": "BTCUSDT",
+            "market": "CRYPTO",
+            "direction": "LONG",
+            "timeframe": "15m",
+            "entry": 48321.96,
+            "sl": 47919.96,
+            "tp1": 49100.0,
+            "tp2": 49400.0,
+        })
+
+    # Distinct leverage (e.g. 5x ISO vs 1x Spot) remains allowed
+    lev5 = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 48321.96,
+        "sl": 47940.0,
+        "tp1": 49000.0,
+        "tp2": 49300.0,
+        "leverage": 5,
+    })
+    assert lev5["leverage"] == 5.0
+
+    # Once first 1x alert closes (SL_HIT), re-tracking the same setup is allowed
+    from agents.execution import signal_lifecycle as sl_mod
+    sl_mod.check_paper_alert(first["id"], bar_override=(48400.0, 47900.0, 47920.0, 250.0))
+    reentered = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 48321.96,
+        "sl": 47940.0,
+        "tp1": 49000.0,
+        "tp2": 49300.0,
+    })
+    assert reentered["id"] != first["id"]
+    assert reentered["status"] == "PENDING"
+
+
+def test_crypto_missed_bar_replay_catches_missed_fill_and_tp1(monkeypatch):
+    """Replicates missed poll windows: PENDING -> ENTRY_TRIGGERED -> TP1_HIT with idempotent cursor."""
+    from datetime import datetime, timezone
+    from agents.execution import signal_lifecycle as sl_mod
+
+    al = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 47760.30,
+        "sl": 47398.79,
+        "tp1": 48400.00,
+        "tp2": 48650.00,
+    })
+    created_ms = int(datetime.fromisoformat(al["created_at"].replace("Z", "+00:00")).timestamp() * 1000)
+    bar_prev_open = created_ms - 60_000  # opened before creation -> must be skipped
+    b1_open = created_ms + 60_000
+    b1_close = b1_open + 899_999
+    b2_open = b1_close + 1
+    b2_close = b2_open + 899_999
+    bars = [
+        {"open_ms": bar_prev_open, "close_ms": created_ms + 30_000, "high": 49000.0, "low": 47000.0, "close": 48000.0, "atr": 120.0},
+        {"open_ms": b1_open, "close_ms": b1_close, "high": 48033.91, "low": 47676.34, "close": 48008.42, "atr": 120.0},
+        {"open_ms": b2_open, "close_ms": b2_close, "high": 48420.00, "low": 48182.00, "close": 48405.00, "atr": 125.0},
+    ]
+    monkeypatch.setattr(sl_mod, "fetch_crypto_completed_bars_for_replay", lambda sym, tf, limit=100: bars)
+
+    updated, evs = sl_mod.check_paper_alert(al["id"])
+    assert updated["status"] == "TP1_HIT"
+    assert updated["points_booked"] == pytest.approx(639.70, abs=0.01)
+    assert updated["last_checked_bar_close_ms"] == b2_close
+    assert [e["type"] for e in evs] == ["ENTRY_TRIGGERED", "TP1_HIT"]
+    assert updated["breakeven_active"] is True
+
+    # Re-running with the same completed bars must be strictly idempotent (0 new events)
+    again, evs_again = sl_mod.check_paper_alert(al["id"])
+    assert again["status"] == "TP1_HIT"
+    assert evs_again == []
+
+
+def test_crypto_missed_bar_replay_catches_missed_sl_and_stops(monkeypatch):
+    """Missed SL_HIT must finalize immediately and never resurrect on a later bar reaching TP2."""
+    from datetime import datetime, timezone
+    from agents.execution import signal_lifecycle as sl_mod
+
+    al = track_paper_signal({
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 48321.96,
+        "sl": 47940.00,
+        "tp1": 49050.00,
+        "tp2": 49300.00,
+    })
+    created_ms = int(datetime.fromisoformat(al["created_at"].replace("Z", "+00:00")).timestamp() * 1000)
+    b1_open = created_ms + 10_000
+    b1_close = b1_open + 899_999
+    b2_open = b1_close + 1
+    b2_close = b2_open + 899_999
+    b3_open = b2_close + 1
+    b3_close = b3_open + 899_999
+    bars = [
+        {"open_ms": b1_open, "close_ms": b1_close, "high": 48388.09, "low": 48290.00, "close": 48336.99, "atr": 110.0},
+        {"open_ms": b2_open, "close_ms": b2_close, "high": 48500.00, "low": 47871.18, "close": 47988.85, "atr": 140.0},
+        {"open_ms": b3_open, "close_ms": b3_close, "high": 49500.00, "low": 48300.00, "close": 49400.00, "atr": 150.0},
+    ]
+    monkeypatch.setattr(sl_mod, "fetch_crypto_completed_bars_for_replay", lambda sym, tf, limit=100: bars)
+
+    updated, evs = sl_mod.check_paper_alert(al["id"])
+    assert updated["status"] == "SL_HIT"
+    assert updated["points_booked"] == pytest.approx(-381.96, abs=0.01)
+    assert updated["last_checked_bar_close_ms"] == b2_close  # halted at SL bar, did not touch b3
+    assert [e["type"] for e in evs] == ["ENTRY_TRIGGERED", "SL_HIT"]
+
+
+def test_crypto_missed_bar_replay_same_bar_sl_first_and_active_anchor(monkeypatch):
+    """ACTIVE alert anchors replay at ENTRY_TRIGGERED timestamp and resolves same-bar TP+SL as SL_HIT."""
+    from datetime import datetime
+    from agents.execution import signal_lifecycle as sl_mod
+
+    al = track_paper_signal({
+        "symbol": "ETHUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "entry": 2000.0,
+        "sl": 1950.0,
+        "tp1": 2100.0,
+        "tp2": 2150.0,
+        "trigger_immediately": True,
+    })
+    trig_ms = int(datetime.fromisoformat(al["events"][-1]["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+    pre_bar = {"open_ms": trig_ms - 900_000, "close_ms": trig_ms - 1, "high": 2200.0, "low": 1900.0, "close": 2000.0, "atr": 20.0}
+    both_bar = {"open_ms": trig_ms + 1_000, "close_ms": trig_ms + 900_000, "high": 2200.0, "low": 1940.0, "close": 2180.0, "atr": 25.0}
+    monkeypatch.setattr(sl_mod, "fetch_crypto_completed_bars_for_replay", lambda sym, tf, limit=100: [pre_bar, both_bar])
+
+    updated, evs = sl_mod.check_paper_alert(al["id"])
+    assert updated["status"] == "SL_HIT"
+    assert updated["points_booked"] == -50.0
+    assert [e["type"] for e in evs] == ["SL_HIT"]
+
+
+def test_fetch_crypto_completed_bars_for_replay_drops_forming_and_handles_failure(monkeypatch):
+    import time
+    from agents.execution import signal_lifecycle as sl_mod
+
+    now_ms = int(time.time() * 1000)
+    raw = [
+        [now_ms - 3 * 900_000, "100", "105", "99", "103", "10", now_ms - 2 * 900_000 - 1],
+        [now_ms - 2 * 900_000, "103", "108", "102", "107", "12", now_ms - 900_000 - 1],
+        [now_ms - 900_000, "107", "110", "106", "109", "8", now_ms + 600_000],  # forming -> must drop
+    ]
+    monkeypatch.setattr("agents.data_ingestion.binance_http.fetch_binance_spot_json", lambda *a, **kw: raw)
+    bars = sl_mod.fetch_crypto_completed_bars_for_replay("BTCUSDT", "15m", limit=5)
+    assert len(bars) == 2
+    assert bars[0]["close"] == 103.0
+    assert bars[1]["close"] == 107.0
+    assert bars[1]["atr"] > 0.0
+
+    def _boom(*a, **kw):
+        raise RuntimeError("geo block")
+
+    monkeypatch.setattr("agents.data_ingestion.binance_http.fetch_binance_spot_json", _boom)
+    assert sl_mod.fetch_crypto_completed_bars_for_replay("BTCUSDT", "15m", limit=5) == []
