@@ -115,10 +115,10 @@ async def get_forex_rates():
 @router.get("/api/forex/live-quotes")
 async def get_forex_live_quotes(force: bool = Query(False, description="Force refresh if server cache is >=60s old")):
     """Paced batch live quotes for global FX majors + spot Gold/Silver (XAU/USD, XAG/USD). Paper-only."""
-    if not is_crypto_forex_enabled():
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only Forex research is disabled under current Market Control policy."}
         )
     try:
         payload = await asyncio.to_thread(get_global_live_quotes, force_refresh=force)
@@ -138,11 +138,10 @@ async def get_forex_live_quotes(force: bool = Query(False, description="Force re
 @router.get("/api/forex/signals")
 
 async def get_forex_signals():
-    from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
-    if not is_crypto_forex_enabled():
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only Forex research is disabled under current Market Control policy."}
         )
 
     """Return cached forex swing setups sorted by strength score, segregated by qualification."""
@@ -211,11 +210,10 @@ async def get_forex_signals():
 @router.get("/api/forex/intelligence")
 
 async def get_forex_intelligence():
-    from agents.execution.market_control import is_crypto_forex_enabled, is_crypto_research_allowed
-    if not is_crypto_forex_enabled():
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only Forex research is disabled under current Market Control policy."}
         )
 
     """Return relative currency strengths, risk sentiment, and session overlap liquidity."""
@@ -238,6 +236,8 @@ async def get_forex_intelligence():
         event_gate = await asyncio.to_thread(assess_forex_event_blackout, "USD/INR")
 
         def _corr_and_var_from_cache():
+            import pandas as pd
+            from agents.analytics.risk_xray import compute_basket_risk_xray
             closes_by_pair = {}
             iv_by_pair = {}
             for (pair, iv), entry in list((_ohlcv_cache or {}).items()):
@@ -254,12 +254,19 @@ async def get_forex_intelligence():
                 vm = compute_historical_var_cvar(ser, confidence=0.95, min_periods=30, window_label=iv_by_pair.get(pair, "1d"))
                 if vm is not None:
                     var_metrics[pair] = vm
+            risk_xray = {"available": False, "reason": "need_at_least_2_cached_pairs", "assets": [], "paper_only": True}
+            if len(closes_by_pair) >= 2:
+                try:
+                    c_df = pd.DataFrame({k: pd.to_numeric(v, errors="coerce") for k, v in closes_by_pair.items()}).dropna(how="all")
+                    risk_xray = compute_basket_risk_xray(c_df, min_history=20)
+                except Exception as rx_exc:
+                    logger.debug("[Forex] Risk X-Ray skipped: %s", rx_exc)
             if len(closes_by_pair) < 2:
-                return {}, "unavailable", var_metrics
+                return {}, "unavailable", var_metrics, risk_xray
             mat = compute_pair_correlation_matrix(closes_by_pair, min_periods=15)
-            return mat, ("cached_ohlcv" if mat else "unavailable"), var_metrics
+            return mat, ("cached_ohlcv" if mat else "unavailable"), var_metrics, risk_xray
 
-        corr_matrix, corr_source, var_metrics = await asyncio.to_thread(_corr_and_var_from_cache)
+        corr_matrix, corr_source, var_metrics, risk_xray = await asyncio.to_thread(_corr_and_var_from_cache)
 
         def _macro_snapshot_sync():
             try:
@@ -307,9 +314,15 @@ async def get_forex_intelligence():
 
             "var_metrics": var_metrics,
 
+            "risk_xray": risk_xray,
+
+            "wf_honesty_note": "10y rolling WF audit: FOREX 1d DSR = 0.00 across all stop widths — paper research & macro context only.",
+
             "macro_snapshot": macro_snapshot,
 
             "paper_only": True,
+
+            "read_only_mode": not is_crypto_forex_enabled(),
 
             "updated_at": datetime.now().isoformat(),
 
@@ -324,10 +337,10 @@ async def get_forex_intelligence():
 @router.get("/api/forex/signal/{symbol}")
 
 async def get_forex_signal(symbol: str):
-    if not is_crypto_forex_enabled():
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only Forex research is disabled under current Market Control policy."}
         )
 
     """
@@ -501,10 +514,10 @@ async def get_forex_ohlcv_endpoint(
     bars: int = Query(120, ge=10, le=500, description="Number of candles to return"),
 
 ):
-    if not is_crypto_forex_enabled():
+    if not is_crypto_research_allowed():
         return JSONResponse(
             status_code=403,
-            content={"error": "Crypto & Forex trading is disabled under NSE Focus Mode (Section 6A). Unlock via Market Control with operator password."}
+            content={"error": "Read-only Forex research is disabled under current Market Control policy."}
         )
 
     """

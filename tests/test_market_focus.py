@@ -105,3 +105,28 @@ def test_market_focus_routes(monkeypatch):
     res_data = resp_auth.json()
     assert res_data["success"] is True
     assert res_data["state"]["active_focus"] == "all"
+
+
+def test_market_focus_two_asset_commodity_flag(monkeypatch):
+    ok, msg, st = set_market_focus_state(
+        active_focus="all",
+        nse_enabled=False,
+        crypto_enabled=True,
+        forex_enabled=True,
+        commodity_enabled=False,
+        operator="test_operator",
+    )
+    assert ok is True
+    assert st["active_focus"] == "all"
+    assert st["nse_enabled"] is False
+    assert st["crypto_enabled"] is True
+    assert st["forex_enabled"] is True
+    assert st["commodity_enabled"] is False
+
+    # Legacy DB payload missing commodity_enabled defaults safely to True
+    from agents.execution import market_control as mc
+    mc._FOCUS_STATE_CACHE = None
+    mc._FOCUS_STATE_CACHE_TIME = 0.0
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k: {"active_focus": "all", "nse_enabled": False, "crypto_enabled": True, "forex_enabled": True})
+    legacy = get_market_focus_state()
+    assert legacy["commodity_enabled"] is True

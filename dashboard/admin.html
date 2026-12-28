@@ -566,7 +566,7 @@
       gap: 10px;
     }
     .confirm-icon { font-size: 1.5rem; }
-    .confirm-title { font-size: 1.05rem; font-weight: 700; color: #fff; }
+    .confirm-title { font-size: 1.05rem; font-weight: 700; color: var(--text); }
     .confirm-desc { font-size: 0.82rem; color: var(--text-muted); line-height: 1.45; }
     .confirm-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 0.5rem; }
 
@@ -832,8 +832,9 @@
     }
 
     @media (max-width: 768px) {
-      .admin-header { padding: 0 1rem; }
-      .admin-container { padding: 1rem; }
+      .admin-header { padding: 0.45rem 0.75rem; height: auto; flex-wrap: wrap; gap: 0.4rem; }
+      .header-right { flex-wrap: wrap; gap: 0.35rem; }
+      .admin-container { padding: 0.75rem; }
       .guardrail-pill { display: none; }
       .kpi-grid, .action-grid { grid-template-columns: 1fr; }
     }
@@ -888,10 +889,14 @@
         <span class="guardrail-dot"></span>
         <span>Paper Trading Mode · Capital Protected</span>
       </div>
+      <span id="adminEnvBadge" class="admin-badge" style="font-family:var(--mono);font-size:0.65rem;background:var(--yellow-glow);color:var(--yellow);border:1px solid rgba(245,158,11,0.35);">ENV</span>
     </div>
     <div class="header-right">
       <div class="clock-badge" id="adminClock">--:--:-- IST</div>
+      <a href="/crypto" class="btn-nav">Crypto</a>
+      <a href="/#portfolio" class="btn-nav">Paper Desk</a>
       <a href="/" class="btn-nav">← Dashboard</a>
+      <button type="button" class="btn-nav" id="adminThemeToggle" onclick="toggleAdminTheme()" title="Toggle Light / Dark theme" aria-label="Toggle theme">☀</button>
       <button class="btn-nav btn-logout" onclick="handleLogout()">🔒 Lock</button>
     </div>
   </header>
@@ -950,6 +955,7 @@
         <div class="kpi-subtext">
           <span>DB: <strong id="valDbStatus">Supabase OK</strong></span>
           <span>Symbols: <strong id="valSymbolsLoaded">--</strong></span>
+          <span>RSS: <strong id="valSysRss">--</strong></span>
         </div>
       </div>
     </section>
@@ -1159,7 +1165,7 @@
           <span class="section-hd-icon">🌐</span>
           <div>
             <h3 class="section-hd-title">Market Ecosystem &amp; Active Focus Mode</h3>
-            <span class="section-hd-sub">Granular asset enablement (NSE, Crypto, Forex) &amp; dynamic platform broadcast focus</span>
+            <span class="section-hd-sub">Granular asset enablement (NSE, Crypto, Forex) &amp; focus — applies to <strong>THIS server's DB only</strong> (Local SQLite vs Prod Cloud)</span>
           </div>
         </div>
         <div id="marketFocusActiveBadge" style="font-size:0.75rem; font-weight:700; padding:3px 10px; border-radius:20px; background:var(--accent-brand-soft,rgba(34,211,238,0.12)); color:var(--accent-brand,#22d3ee); border:1px solid var(--border-accent,rgba(34,211,238,0.32));">
@@ -1172,32 +1178,39 @@
         <!-- Sub-panel 1: Market Enablement Toggles -->
         <div style="background:var(--bg2); border:1px solid var(--border); border-radius:var(--radius-sm); padding:1.2rem; display:flex; flex-direction:column; gap:0.9rem;">
           <div>
-            <h4 style="font-size:0.9rem; font-weight:700; color:#fff; display:flex; align-items:center; gap:8px;">
+            <h4 style="font-size:0.9rem; font-weight:700; color:var(--text); display:flex; align-items:center; gap:8px;">
               <span>⚡</span> Allowed Asset Classes
             </h4>
             <p style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">Turn specific asset feeds on/off platform-wide.</p>
           </div>
 
           <div style="display:flex; flex-direction:column; gap:8px;">
-            <label style="display:flex; align-items:center; justify-content:space-between; background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
+            <label style="display:flex; align-items:center; justify-content:space-between; background:var(--card); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
               <span style="font-size:0.82rem; font-weight:600; display:flex; align-items:center; gap:6px;">
                 🇮🇳 <span>NSE Indian Equities</span>
               </span>
-              <input type="checkbox" id="chkEnableNse" checked style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
+              <input type="checkbox" id="chkEnableNse" checked onchange="onAssetCheckboxChange()" style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
             </label>
 
-            <label style="display:flex; align-items:center; justify-content:space-between; background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
+            <label style="display:flex; align-items:center; justify-content:space-between; background:var(--card); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
               <span style="font-size:0.82rem; font-weight:600; display:flex; align-items:center; gap:6px;">
                 ₿ <span>Crypto 24/7 Futures &amp; Spot</span>
               </span>
-              <input type="checkbox" id="chkEnableCrypto" checked style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
+              <input type="checkbox" id="chkEnableCrypto" checked onchange="onAssetCheckboxChange()" style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
             </label>
 
-            <label style="display:flex; align-items:center; justify-content:space-between; background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
+            <label style="display:flex; align-items:center; justify-content:space-between; background:var(--card); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
               <span style="font-size:0.82rem; font-weight:600; display:flex; align-items:center; gap:6px;">
                 💱 <span>Forex Currency Majors</span>
               </span>
-              <input type="checkbox" id="chkEnableForex" checked style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
+              <input type="checkbox" id="chkEnableForex" checked onchange="onAssetCheckboxChange()" style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
+            </label>
+
+            <label style="display:flex; align-items:center; justify-content:space-between; background:var(--card); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer;">
+              <span style="font-size:0.82rem; font-weight:600; display:flex; align-items:center; gap:6px;">
+                🪙 <span>Commodities (Global)</span>
+              </span>
+              <input type="checkbox" id="chkEnableCommodity" checked onchange="onAssetCheckboxChange()" style="width:16px; height:16px; cursor:pointer; accent-color:var(--accent);">
             </label>
           </div>
         </div>
@@ -1205,7 +1218,7 @@
         <!-- Sub-panel 2: Active Dashboard Focus Selector -->
         <div style="background:var(--bg2); border:1px solid var(--border); border-radius:var(--radius-sm); padding:1.2rem; display:flex; flex-direction:column; justify-content:space-between; gap:0.9rem;">
           <div>
-            <h4 style="font-size:0.9rem; font-weight:700; color:#fff; display:flex; align-items:center; gap:8px;">
+            <h4 style="font-size:0.9rem; font-weight:700; color:var(--text); display:flex; align-items:center; gap:8px;">
               <span>🎯</span> Active Dashboard Focus
             </h4>
             <p style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">Select which market the public dashboard prioritizes and filters for.</p>
@@ -1338,6 +1351,36 @@
       </div>
       <div class="mini-stat-grid" id="learningStats" style="margin-bottom: 0.85rem;"></div>
       <div class="feed-meta" id="learningExtremes" style="margin-bottom: 0.85rem;">—</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0.75rem;margin-bottom:0.85rem;">
+        <div style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.75rem;">
+          <div style="font-size:0.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:0.35rem;">Dual ML Promotion Gates</div>
+          <div id="adminDualMlGates" style="font-size:0.76rem;line-height:1.5;font-family:var(--mono);">Loading gates…</div>
+        </div>
+        <div style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.75rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.35rem;">
+            <span style="font-size:0.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;">Paper Signal Alerts</span>
+            <button type="button" class="btn-nav" id="btnCheckAllAlerts" onclick="checkAllPaperAlertsFromAdmin()">↻ Check All Open</button>
+          </div>
+          <div id="adminPaperAlertsSummary" style="font-size:0.76rem;line-height:1.5;font-family:var(--mono);">Loading alerts…</div>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-bottom: 0.85rem; overflow-x: auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Market</th>
+              <th>State</th>
+              <th>Paper Trades</th>
+              <th>Alerts (Open/Closed)</th>
+              <th>Bar Feed</th>
+              <th>ML Gate</th>
+            </tr>
+          </thead>
+          <tbody id="adminSixMarketsBody">
+            <tr><td colspan="6" class="empty-note">Loading 6-market learning status…</td></tr>
+          </tbody>
+        </table>
+      </div>
       <div class="table-wrap" style="margin-bottom: 0.85rem; max-height: 260px; overflow-y: auto;">
         <table class="data-table">
           <thead>
@@ -1806,6 +1849,17 @@
               : `${Math.floor(uptimeSec)}s`;
           document.getElementById('valSysUptime').textContent = uptimeStr;
           document.getElementById('valSymbolsLoaded').textContent = health.symbols_loaded || 0;
+          const rssEl = document.getElementById('valSysRss');
+          if (rssEl) {
+            const rss = health.memory_rss_mb;
+            if (typeof rss === 'number' && Number.isFinite(rss)) {
+              rssEl.textContent = `${rss.toFixed(1)} MB`;
+              rssEl.style.color = rss >= 470 ? 'var(--red)' : (rss >= 430 ? 'var(--yellow)' : 'var(--green)');
+            } else {
+              rssEl.textContent = 'N/A';
+              rssEl.style.color = 'var(--text-dim)';
+            }
+          }
           const isDbOk = Boolean(health.database?.connected ?? health.db_connected);
           const dbEl = document.getElementById('valDbStatus');
           if (dbEl) {
@@ -2036,8 +2090,36 @@
     // ── Market Focus & Asset Class Ecosystem Control ─────────
     let _currentMarketFocus = 'all';
 
-    function selectFocusMode(mode) {
-      _currentMarketFocus = mode;
+    function _focusSummaryFromChecks(n, c, f, m = false) {
+      const on = [];
+      if (n) on.push('NSE');
+      if (c) on.push('Crypto');
+      if (f) on.push('Forex');
+      if (m) on.push('Commodities');
+      const off = [];
+      if (!n) off.push('NSE');
+      if (!c) off.push('Crypto');
+      if (!f) off.push('Forex');
+      if (!m) off.push('Commodities');
+      if (!on.length) return { focus: 'all', count: 0, label: 'NONE', text: 'Select at least 1 asset class to save.' };
+      if (on.length === 1 && !m) {
+        const k = on[0].toLowerCase();
+        const desc = k === 'crypto'
+          ? 'Focus: Crypto 24/7 (Only crypto tickers and signals will display on dashboard)'
+          : (k === 'nse'
+            ? 'Focus: NSE Equities (Only Indian cash equities will display on dashboard)'
+            : 'Focus: Forex Majors (Only currency pairs will display on dashboard)');
+        return { focus: k, count: 1, label: on[0].toUpperCase(), text: desc };
+      }
+      return {
+        focus: 'all',
+        count: on.length,
+        label: on.length === 4 ? 'ALL (4)' : on.map((x) => x.toUpperCase()).join(' + '),
+        text: `Focus: Multi-Asset (${on.join(' + ')} enabled${off.length ? ` · ${off.join(', ')} off` : ''})`,
+      };
+    }
+
+    function _highlightFocusButton(mode) {
       document.querySelectorAll('#focusBtnGroup .btn-focus-opt').forEach(btn => {
         const isSelected = btn.getAttribute('data-focus') === mode;
         btn.style.background = isSelected ? 'var(--accent-brand-soft, rgba(34, 211, 238, 0.14))' : 'rgba(148, 163, 184, 0.04)';
@@ -2045,35 +2127,64 @@
         btn.style.boxShadow = 'none';
         btn.style.color = isSelected ? 'var(--accent)' : 'var(--text-muted)';
       });
+    }
+
+    function onAssetCheckboxChange() {
+      const n = Boolean(document.getElementById('chkEnableNse')?.checked);
+      const c = Boolean(document.getElementById('chkEnableCrypto')?.checked);
+      const f = Boolean(document.getElementById('chkEnableForex')?.checked);
+      const m = Boolean(document.getElementById('chkEnableCommodity')?.checked);
+      const info = _focusSummaryFromChecks(n, c, f, m);
+      _currentMarketFocus = info.focus;
+      _highlightFocusButton(info.count ? info.focus : '');
+      const summary = document.getElementById('marketFocusSummary');
+      if (summary) summary.textContent = info.text;
+      const btn = document.getElementById('btnApplyMarketFocus');
+      if (btn) btn.disabled = info.count === 0;
+    }
+
+    function selectFocusMode(mode, preserveCheckboxes = false) {
+      _currentMarketFocus = mode;
+      _highlightFocusButton(mode);
 
       const chkNse = document.getElementById('chkEnableNse');
       const chkCrypto = document.getElementById('chkEnableCrypto');
       const chkForex = document.getElementById('chkEnableForex');
-      if (mode === 'nse') {
-        if (chkNse) chkNse.checked = true;
-        if (chkCrypto) chkCrypto.checked = false;
-        if (chkForex) chkForex.checked = false;
-      } else if (mode === 'crypto') {
-        if (chkNse) chkNse.checked = false;
-        if (chkCrypto) chkCrypto.checked = true;
-        if (chkForex) chkForex.checked = false;
-      } else if (mode === 'forex') {
-        if (chkNse) chkNse.checked = false;
-        if (chkCrypto) chkCrypto.checked = false;
-        if (chkForex) chkForex.checked = true;
-      } else if (mode === 'all') {
-        if (chkNse) chkNse.checked = true;
-        if (chkCrypto) chkCrypto.checked = true;
-        if (chkForex) chkForex.checked = true;
+      const chkComm = document.getElementById('chkEnableCommodity');
+      if (!preserveCheckboxes) {
+        if (mode === 'nse') {
+          if (chkNse) chkNse.checked = true;
+          if (chkCrypto) chkCrypto.checked = false;
+          if (chkForex) chkForex.checked = false;
+          if (chkComm) chkComm.checked = false;
+        } else if (mode === 'crypto') {
+          if (chkNse) chkNse.checked = false;
+          if (chkCrypto) chkCrypto.checked = true;
+          if (chkForex) chkForex.checked = false;
+          if (chkComm) chkComm.checked = false;
+        } else if (mode === 'forex') {
+          if (chkNse) chkNse.checked = false;
+          if (chkCrypto) chkCrypto.checked = false;
+          if (chkForex) chkForex.checked = true;
+          if (chkComm) chkComm.checked = false;
+        } else if (mode === 'all') {
+          if (chkNse) chkNse.checked = true;
+          if (chkCrypto) chkCrypto.checked = true;
+          if (chkForex) chkForex.checked = true;
+          if (chkComm) chkComm.checked = true;
+        }
       }
 
+      const info = _focusSummaryFromChecks(
+        Boolean(chkNse?.checked),
+        Boolean(chkCrypto?.checked),
+        Boolean(chkForex?.checked),
+        Boolean(chkComm?.checked)
+      );
       const summary = document.getElementById('marketFocusSummary');
-      if (summary) {
-        if (mode === 'crypto') summary.textContent = 'Focus: Crypto 24/7 (Only crypto tickers and signals will display on dashboard)';
-        else if (mode === 'nse') summary.textContent = 'Focus: NSE Equities (Only Indian cash equities will display on dashboard)';
-        else if (mode === 'forex') summary.textContent = 'Focus: Forex Majors (Only currency pairs will display on dashboard)';
-        else summary.textContent = 'Focus: Multi-Asset (All enabled markets will display)';
-      }
+      if (summary) summary.textContent = info.text;
+      const btn = document.getElementById('btnApplyMarketFocus');
+      if (btn) btn.disabled = info.count === 0;
     }
 
     async function loadMarketFocusControls() {
@@ -2084,19 +2195,23 @@
           const nseOn = res.nse_enabled !== false;
           const cryptoOn = res.crypto_enabled !== false;
           const forexOn = res.forex_enabled !== false;
+          const commOn = res.commodity_enabled !== false;
 
           const chkNse = document.getElementById('chkEnableNse');
           const chkCrypto = document.getElementById('chkEnableCrypto');
           const chkForex = document.getElementById('chkEnableForex');
+          const chkComm = document.getElementById('chkEnableCommodity');
           if (chkNse) chkNse.checked = nseOn;
           if (chkCrypto) chkCrypto.checked = cryptoOn;
           if (chkForex) chkForex.checked = forexOn;
+          if (chkComm) chkComm.checked = commOn;
 
-          selectFocusMode(focus);
+          selectFocusMode(focus, true);
 
+          const info = _focusSummaryFromChecks(nseOn, cryptoOn, forexOn, commOn);
           const badge = document.getElementById('marketFocusActiveBadge');
           if (badge) {
-            badge.textContent = `Active: ${focus.toUpperCase()}`;
+            badge.textContent = `Active: ${info.label}`;
             if (focus === 'crypto') {
               badge.style.background = 'rgba(245, 158, 11, 0.15)';
               badge.style.color = '#f59e0b';
@@ -2122,31 +2237,47 @@
     }
 
     async function saveMarketFocusControls() {
+      const nseOn = Boolean(document.getElementById('chkEnableNse')?.checked);
+      const cryptoOn = Boolean(document.getElementById('chkEnableCrypto')?.checked);
+      const forexOn = Boolean(document.getElementById('chkEnableForex')?.checked);
+      const commOn = Boolean(document.getElementById('chkEnableCommodity')?.checked);
+      const info = _focusSummaryFromChecks(nseOn, cryptoOn, forexOn, commOn);
+      if (info.count === 0) {
+        logMessage('Select at least 1 asset class before saving.', 'err');
+        return;
+      }
+
       const btn = document.getElementById('btnApplyMarketFocus');
       if (btn) { btn.disabled = true; btn.textContent = 'Broadcasting...'; }
-      logMessage(`Applying market focus: ${_currentMarketFocus.toUpperCase()}...`, 'info');
-
-      const chkNse = document.getElementById('chkEnableNse');
-      const chkCrypto = document.getElementById('chkEnableCrypto');
-      const chkForex = document.getElementById('chkEnableForex');
-
-      const isNseFocus = _currentMarketFocus === 'nse';
-      const isCryptoFocus = _currentMarketFocus === 'crypto';
-      const isForexFocus = _currentMarketFocus === 'forex';
+      logMessage(`Applying market focus: ${info.label}...`, 'info');
 
       const payload = {
-        active_focus: _currentMarketFocus,
-        nse_enabled: isNseFocus ? true : (chkNse ? chkNse.checked : !isCryptoFocus && !isForexFocus),
-        crypto_enabled: (isNseFocus || isForexFocus) ? false : (chkCrypto ? chkCrypto.checked : isCryptoFocus),
-        forex_enabled: (isNseFocus || isCryptoFocus) ? false : (chkForex ? chkForex.checked : isForexFocus),
+        active_focus: info.focus,
+        nse_enabled: nseOn,
+        crypto_enabled: cryptoOn,
+        forex_enabled: forexOn,
+        commodity_enabled: commOn,
         password: adminKey,
-        reason: `Operator broadcasted ${_currentMarketFocus.toUpperCase()} market focus`
+        reason: `Operator enabled ${info.label}`
       };
 
       try {
         const res = await apiCall('/api/market-control/focus', 'POST', payload);
         if (res && res.success) {
-          logMessage(`Market focus successfully updated to ${_currentMarketFocus.toUpperCase()} (Broadcast live)`, 'ok');
+          logMessage(`Market focus updated: ${info.label} (Broadcast live)`, 'ok');
+          const ev = res.cache_eviction;
+          if (ev && Array.isArray(ev.evicted_markets) && ev.evicted_markets.length > 0) {
+            const rssTxt = (ev.rss_before_mb != null && ev.rss_after_mb != null)
+              ? ` · RSS ${ev.rss_before_mb} -> ${ev.rss_after_mb} MB`
+              : '';
+            logMessage(
+              `Evicted ${ev.total_entries_cleared || 0} cached entries for [${ev.evicted_markets.join(', ')}]${rssTxt}`,
+              'info'
+            );
+            if (ev.restart_recommended_for_full_rss) {
+              logMessage('Restart server to reclaim OS RSS from already-imported NSE ML libraries (XGBoost/LightGBM).', 'info');
+            }
+          }
           loadMarketFocusControls();
         } else {
           logMessage(`Failed to update market focus: ${res?.message || 'Unauthorized'}`, 'err');
@@ -2638,7 +2769,7 @@
               <td>${escapeHtml(r.direction || '—')}</td>
               <td class="${pnlClass(pnl)}">${fmtNum(pnl)}%</td>
               <td class="${outcome === 'WIN' ? 'num-pos' : (outcome === 'LOSS' ? 'num-neg' : '')}">${escapeHtml(outcome || '—')}</td>
-              <td>${escapeHtml(r.closed_at || r.exit_time || '—')}</td>
+              <td>${escapeHtml(_fmtAdminIst(r.closed_at || r.exit_time))}</td>
             </tr>`;
           }).join('');
         }
@@ -2672,6 +2803,131 @@
       if (jobEl && jobState) {
         const j = jobState.job || {};
         jobEl.textContent = `Validation: ${jobState.status || 'IDLE'}${j.started_at ? ` (started ${j.started_at})` : ''} · durable: ${jobState.durable ? 'yes' : 'no (in-memory)'}`;
+      }
+
+      await loadMultiMarketLearningAndAlerts();
+    }
+
+    function _fmtAdminIst(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso);
+      return d.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit', month: 'short',
+        hour: '2-digit', minute: '2-digit', hour12: false,
+      }) + ' IST';
+    }
+
+    function applyAdminTheme(theme) {
+      const t = theme === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', t);
+      const btn = document.getElementById('adminThemeToggle');
+      if (btn) btn.textContent = t === 'light' ? '☾' : '☀';
+      try { localStorage.setItem('tradeai-theme', t); } catch (_) {}
+    }
+
+    function toggleAdminTheme() {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      applyAdminTheme(cur === 'light' ? 'dark' : 'light');
+    }
+
+    function _initAdminEnvAndTheme() {
+      let saved = 'dark';
+      try { saved = localStorage.getItem('tradeai-theme') || 'dark'; } catch (_) {}
+      applyAdminTheme(saved);
+      const envEl = document.getElementById('adminEnvBadge');
+      if (envEl) {
+        const h = window.location.hostname || '';
+        const isLocal = h === 'localhost' || h === '127.0.0.1' || /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(h);
+        envEl.textContent = isLocal ? 'LOCAL · SQLITE' : 'PROD · CLOUD';
+        envEl.style.color = isLocal ? 'var(--yellow)' : 'var(--cyan)';
+        envEl.style.background = isLocal ? 'var(--yellow-glow)' : 'var(--accent-glow)';
+        envEl.style.borderColor = isLocal ? 'rgba(245,158,11,0.35)' : 'var(--border-accent)';
+      }
+    }
+
+    function _fmtGateLine(label, g) {
+      if (!g) return `<div>${escapeHtml(label)}: unavailable</div>`;
+      const ok = Boolean(g.approved);
+      const m = g.metrics || {};
+      const col = ok ? 'var(--green)' : 'var(--yellow)';
+      const bssTxt = m.brier_skill_score != null ? ` · BSS ${Number(m.brier_skill_score).toFixed(4)}` : '';
+      const metricsTxt = m.brier_score != null
+        ? `Brier ${Number(m.brier_score).toFixed(4)}${bssTxt} · LL ${m.log_loss != null ? Number(m.log_loss).toFixed(4) : '—'} · ECE ${m.expected_calibration_error != null ? Number(m.expected_calibration_error).toFixed(4) : '—'} · N=${m.oos_sample_count ?? '—'}`
+        : (g.badge || 'No OOS metrics');
+      return `<div><strong>${escapeHtml(label)}</strong> <span style="color:${col};font-weight:700;">${ok ? 'APPROVED' : 'GATED (0% wt)'}</span><br><span style="color:var(--text-muted);font-size:0.7rem;">${escapeHtml(metricsTxt)}</span></div>`;
+    }
+
+    async function loadMultiMarketLearningAndAlerts() {
+      const gatesEl = document.getElementById('adminDualMlGates');
+      const mktBody = document.getElementById('adminSixMarketsBody');
+      const paEl = document.getElementById('adminPaperAlertsSummary');
+      const [lsRes, paRes] = await Promise.allSettled([
+        fetch(`${API}/api/intelligence/learning-status`, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null),
+        fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null),
+      ]);
+      const ls = lsRes.status === 'fulfilled' ? lsRes.value : null;
+      if (gatesEl) {
+        gatesEl.innerHTML = ls
+          ? _fmtGateLine('NSE Bundle', ls.ml_gate) + '<div style="height:4px;"></div>' + _fmtGateLine('Crypto Bundle', ls.crypto_ml_gate)
+          : 'Learning status unavailable.';
+      }
+      if (mktBody) {
+        const rows = (ls && Array.isArray(ls.markets)) ? ls.markets : [];
+        if (!rows.length) {
+          mktBody.innerHTML = '<tr><td colspan="6" class="empty-note">6-market learning status unavailable.</td></tr>';
+        } else {
+          mktBody.innerHTML = rows.map((m) => {
+            const stCol = m.learning_state === 'ACTIVE' ? 'var(--green)' : 'var(--yellow)';
+            const gOk = m.ml_gate_approved === true;
+            return `<tr>
+              <td><strong>${escapeHtml(m.label || m.bucket || '—')}</strong></td>
+              <td style="color:${stCol};font-weight:700;">${escapeHtml(m.learning_state || '—')}</td>
+              <td class="mtf-num">${m.paper_forward_trades ?? 0} / ${m.unlock_min_trades ?? 30}</td>
+              <td class="mtf-num">${m.active_alerts ?? 0} / ${m.closed_alerts ?? 0}</td>
+              <td style="white-space:normal;">${escapeHtml(m.bar_feed || '—')}</td>
+              <td style="color:${gOk ? 'var(--green)' : 'var(--text-muted)'};">${escapeHtml(m.ml_gate_badge || (gOk ? 'APPROVED' : 'GATED'))}</td>
+            </tr>`;
+          }).join('');
+        }
+      }
+      const pa = paRes.status === 'fulfilled' ? paRes.value : null;
+      if (paEl) {
+        if (!pa) {
+          paEl.textContent = 'Paper alerts unavailable.';
+        } else {
+          const st = pa.stats || {};
+          const alerts = Array.isArray(pa.alerts) ? pa.alerts : [];
+          const liveCnt = st.open_risk_count != null
+            ? st.open_risk_count
+            : alerts.filter((a) => ['ACTIVE', 'TP1_HIT'].includes(String(a.status || ''))).length;
+          const pendCnt = st.pending != null
+            ? st.pending
+            : alerts.filter((a) => String(a.status || '') === 'PENDING').length;
+          const netRTxt = st.net_r_booked != null ? `${Number(st.net_r_booked) >= 0 ? '+' : ''}${Number(st.net_r_booked).toFixed(2)}R` : '—';
+          const wrTxt = st.win_rate_pct != null ? `${Number(st.win_rate_pct).toFixed(1)}%` : '—';
+          const pfTxt = st.profit_factor != null ? Number(st.profit_factor).toFixed(2) : '—';
+          paEl.innerHTML =
+            `Open: <strong>${st.active ?? (liveCnt + pendCnt)}</strong> (Live: <strong>${liveCnt}</strong> · Pend: <strong>${pendCnt}</strong>)<br>` +
+            `TP2: <span style="color:var(--green);">${st.tp2_hit ?? 0}</span> · SL: <span style="color:var(--red);">${st.sl_hit ?? 0}</span> · BE: ${st.be_exit ?? 0} · Net R: <strong>${netRTxt}</strong> · WR: ${wrTxt} · PF: ${pfTxt}`;
+        }
+      }
+    }
+
+    async function checkAllPaperAlertsFromAdmin() {
+      const btn = document.getElementById('btnCheckAllAlerts');
+      if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+      try {
+        const res = await fetch(`${API}/api/paper-alerts/check-all`, { method: 'POST' });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        logMessage(`Checked ${d.checked ?? 0} open alert(s) · transitioned ${d.transitioned ?? 0} · feedback logged ${d.feedback_logged ?? 0}`, 'ok');
+        await loadMultiMarketLearningAndAlerts();
+      } catch (e) {
+        logMessage(`Alert check failed: ${e.message}`, 'err');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '↻ Check All Open'; }
       }
     }
 
@@ -2869,6 +3125,7 @@
 
     // ── Auto-Resume Session ──────────────────────────────────
     window.addEventListener('DOMContentLoaded', async () => {
+      _initAdminEnvAndTheme();
       if (!adminKey) return;
       if (_adminKeyFromSession) {
         document.getElementById('authGate').style.display = 'none';

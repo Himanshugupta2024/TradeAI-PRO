@@ -33,9 +33,20 @@
         .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
         .badge { font-size: .75rem; font-weight: 700; letter-spacing: .04em; padding: 3px 8px; border-radius: 5px; border: 1px solid; }
         .badge-paper { color: var(--warn, #f59e0b); border-color: rgba(245,158,11,.35); background: var(--warn-soft); }
-        .badge-sebi { color: #fca5a5; border-color: rgba(244,63,94,.35); background: var(--bear-soft); }
-        .badge-ok { color: var(--bull, #10b981); border-color: rgba(16,185,129,.35); background: var(--bull-soft); }
-        .badge-warn { color: var(--warn, #f59e0b); border-color: rgba(245,158,11,.35); background: var(--warn-soft); }
+        .badge-sebi { color: var(--bear-text, #f87171); border-color: rgba(244,63,94,.35); background: var(--bear-soft); }
+        .badge-ok { color: var(--bull-text, #10b981); border-color: rgba(16,185,129,.35); background: var(--bull-soft); }
+        .badge-warn { color: var(--warn-text, #f59e0b); border-color: rgba(245,158,11,.35); background: var(--warn-soft); }
+        .tr-theme-btn {
+            background: var(--surface-2); color: var(--text-1); border: 1px solid var(--border-subtle);
+            border-radius: 6px; padding: 4px 10px; font-size: .74rem; font-weight: 600; cursor: pointer;
+        }
+        .tr-val-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 14px; }
+        .tr-val-card {
+            background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: 8px;
+            padding: 10px 12px; font-size: .78rem;
+        }
+        .tr-val-card span { display: block; font-size: .68rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); margin-bottom: 4px; }
+        .tr-val-card strong { font-family: var(--font-num, 'JetBrains Mono', monospace); font-variant-numeric: tabular-nums; font-size: .88rem; color: var(--text-1); overflow-wrap: anywhere; }
         .disclaimer {
             border: 1px solid var(--border-subtle); border-top: 2px solid var(--warn, #F59E0B);
             background: var(--surface-1, #111827); border-radius: var(--radius-lg, 10px);
@@ -43,7 +54,7 @@
         }
         .error {
             display: none; border: 1px solid rgba(244,63,94,.35); background: var(--bear-soft);
-            color: #fecaca; padding: 12px 16px; border-radius: var(--radius-lg, 10px); font-size: .85rem; margin-bottom: 20px;
+            color: var(--bear-text, #f87171); padding: 12px 16px; border-radius: var(--radius-lg, 10px); font-size: .85rem; margin-bottom: 20px;
         }
         .meta-line { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; color: var(--text-2, #94a3b8); font-size: .76rem; margin-bottom: 18px; }
         .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 26px; }
@@ -87,7 +98,10 @@
 <div class="wrap">
     <div class="topbar">
         <div class="brand"><span class="dot"></span> TradeAI PRO</div>
-        <a class="back" href="/">&larr; Back to dashboard</a>
+        <div style="display:flex;align-items:center;gap:12px;">
+            <button type="button" id="trThemeToggle" class="tr-theme-btn" aria-label="Toggle dark or light theme">Light</button>
+            <a class="back" href="/">&larr; Back to dashboard</a>
+        </div>
     </div>
 
     <h1>Public Track Record</h1>
@@ -123,6 +137,25 @@
         <div class="kpi"><div class="kpi-label">Max drawdown</div><div class="kpi-value" id="kpiDrawdown">—</div></div>
         <div class="kpi"><div class="kpi-label">Avg P&amp;L / trade</div><div class="kpi-value" id="kpiExpectancy">—</div></div>
     </div>
+
+    <section id="trValidationSection">
+        <div class="section-head">
+            <h2>Statistical Validation &amp; Paper Lifecycle Honesty</h2>
+            <span class="hint">Monte Carlo permutation · Bootstrap 95% Sharpe CI · incl. SL / LIQUIDATED / MANUAL_EXIT</span>
+        </div>
+        <div id="trValidationBox" class="tr-val-grid">
+            <div class="tr-val-card"><span>Paper Monte Carlo</span><strong>Loading…</strong></div>
+            <div class="tr-val-card"><span>Bootstrap 95% Sharpe CI</span><strong>Loading…</strong></div>
+            <div class="tr-val-card"><span>Lifecycle Closed (incl. Liq)</span><strong>Loading…</strong></div>
+            <div class="tr-val-card"><span>Shadow Delta R Saved</span><strong>Loading…</strong></div>
+        </div>
+        <div class="table-wrap" id="trForexWfWrap" style="display:none;margin-bottom:14px;">
+            <table>
+                <thead><tr><th>Forex 10y WF Variant</th><th>Trades</th><th>WR%</th><th>Avg R</th><th>PF</th><th>Max DD</th><th>DSR</th><th>MC p(Sh)</th></tr></thead>
+                <tbody id="trForexWfBody"></tbody>
+            </table>
+        </div>
+    </section>
 
     <section>
         <div class="section-head"><h2>By year</h2><span class="hint">each year shown separately, no averaging</span></div>
@@ -187,6 +220,6 @@
         </span>
     </footer>
 </div>
-<script src="/static/track-record.js"></script>
+<script src="/static/track-record.js?v=3"></script>
 </body>
 </html>

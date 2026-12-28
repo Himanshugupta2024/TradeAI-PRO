@@ -593,34 +593,38 @@ async def _hydrate_signals_cache_from_db() -> bool:
                         s["stale"] = True
 
             # Calibrate closing prices and delivery metrics from official NSE Bhavcopy
-            try:
-                from agents.data_ingestion.nse_bhavcopy import get_latest_nse_bhavcopy
-                bhav_df, _ = await asyncio.to_thread(get_latest_nse_bhavcopy)
-                if bhav_df is not None and not bhav_df.empty:
-                    for s in _persisted_signals_snapshot:
-                        if isinstance(s, dict):
-                            sym = str(s.get("symbol", "")).upper().replace(".NS", "")
-                            if sym in bhav_df.index:
-                                b_row = bhav_df.loc[sym]
-                                if hasattr(b_row, "iloc"):
-                                    b_row = b_row.iloc[0] if len(b_row.shape) > 1 else b_row
-                                official_close = float(b_row.get("close") or 0.0)
-                                prev_bhav = float(b_row.get("prev_close") or 0.0)
-                                if official_close > 0:
-                                    s["close"] = official_close
-                                    s["ltp"] = official_close
-                                    if prev_bhav > 0 and s.get("change_pct") is None:
-                                        s["prev_close"] = round(prev_bhav, 2)
-                                        s["change_pct"] = round(((official_close - prev_bhav) / prev_bhav) * 100.0, 2)
-                                    elif prev_bhav > 0 and not s.get("prev_close"):
-                                        s["prev_close"] = round(prev_bhav, 2)
-                                    s["delivery_pct"] = float(b_row.get("delivery_pct") or 0.0)
-                                    s["delivery_qty"] = float(b_row.get("delivery_qty") or 0.0)
-                                    s["source"] = "NSE_BHAVCOPY_EOD"
-                                    s["data_delay_minutes"] = 0
-                    logger.info("Calibrated signals snapshot with official NSE Bhavcopy settlement")
-            except Exception as exc:
-                logger.debug("NSE Bhavcopy calibration deferred: %s", exc)
+            from agents.execution.market_control import is_market_enabled
+            if is_market_enabled("NSE"):
+                try:
+                    from agents.data_ingestion.nse_bhavcopy import get_latest_nse_bhavcopy
+                    bhav_df, _ = await asyncio.to_thread(get_latest_nse_bhavcopy)
+                    if bhav_df is not None and not bhav_df.empty:
+                        for s in _persisted_signals_snapshot:
+                            if isinstance(s, dict):
+                                sym = str(s.get("symbol", "")).upper().replace(".NS", "")
+                                if sym in bhav_df.index:
+                                    b_row = bhav_df.loc[sym]
+                                    if hasattr(b_row, "iloc"):
+                                        b_row = b_row.iloc[0] if len(b_row.shape) > 1 else b_row
+                                    official_close = float(b_row.get("close") or 0.0)
+                                    prev_bhav = float(b_row.get("prev_close") or 0.0)
+                                    if official_close > 0:
+                                        s["close"] = official_close
+                                        s["ltp"] = official_close
+                                        if prev_bhav > 0 and s.get("change_pct") is None:
+                                            s["prev_close"] = round(prev_bhav, 2)
+                                            s["change_pct"] = round(((official_close - prev_bhav) / prev_bhav) * 100.0, 2)
+                                        elif prev_bhav > 0 and not s.get("prev_close"):
+                                            s["prev_close"] = round(prev_bhav, 2)
+                                        s["delivery_pct"] = float(b_row.get("delivery_pct") or 0.0)
+                                        s["delivery_qty"] = float(b_row.get("delivery_qty") or 0.0)
+                                        s["source"] = "NSE_BHAVCOPY_EOD"
+                                        s["data_delay_minutes"] = 0
+                        logger.info("Calibrated signals snapshot with official NSE Bhavcopy settlement")
+                except Exception as exc:
+                    logger.debug("NSE Bhavcopy calibration deferred: %s", exc)
+            else:
+                logger.info("NSE disabled in Admin -> skipping NSE Bhavcopy calibration.")
 
             _refresh_movers_cache()
             logger.info("Hydrated %d signals from DB snapshot on startup", len(_persisted_signals_snapshot))
@@ -1403,6 +1407,20 @@ async def _initial_load():
     """
     global _loading_status
     try:
+        from agents.execution.market_control import is_market_enabled
+        if not is_market_enabled("NSE"):
+            _loading_status = {
+                "phase": "nse_disabled",
+                "loaded": 0,
+                "total": 0,
+                "ready": True,
+            }
+            logger.info("Initial NSE load skipped: NSE disabled in Admin Market Focus.")
+            return
+    except Exception as fc_exc:
+        logger.debug("Initial load market_control check skipped: %s", fc_exc)
+
+    try:
         _loading_status = {
             "phase": "priority",
             "loaded": 0,
@@ -1591,16 +1609,22 @@ async def _background_refresh():
         logger.info("INITIAL_LOAD_ENABLED=false: waiting 45s for server warmup before first refresh cycle")
         await asyncio.sleep(45)
         if not is_lightweight:
-            lock = _get_refresh_lock()
-            if not lock.locked():
-                try:
-                    await asyncio.wait_for(
-                        _refresh_market_data(),
-                        timeout=REFRESH_CYCLE_TIMEOUT_SECONDS,
-                    )
-                    logger.info("First background refresh complete. %d symbols loaded.", len(_market_data))
-                except Exception as exc:
-                    logger.error("First background refresh failed: %s", exc)
+            from agents.execution.market_control import is_crypto_forex_enabled, is_market_enabled
+            nse_on = is_market_enabled("NSE")
+            crypto_on = is_crypto_forex_enabled() and is_market_enabled("CRYPTO")
+            if not nse_on and not crypto_on:
+                logger.info("First background refresh skipped: NSE and Crypto both disabled in Admin.")
+            else:
+                lock = _get_refresh_lock()
+                if not lock.locked():
+                    try:
+                        await asyncio.wait_for(
+                            _refresh_market_data(),
+                            timeout=REFRESH_CYCLE_TIMEOUT_SECONDS,
+                        )
+                        logger.info("First background refresh complete. %d symbols loaded.", len(_market_data))
+                    except Exception as exc:
+                        logger.error("First background refresh failed: %s", exc)
         else:
             logger.info("LIGHTWEIGHT_API_MODE=true: skipping heavy initial web-tier refresh cycle.")
 
@@ -1638,6 +1662,11 @@ async def _background_refresh():
                 logger.debug("Background refresh skipped: NSE market is closed (weekend/off-hours).")
                 continue
 
+            from agents.execution.market_control import is_crypto_forex_enabled, is_market_enabled
+            if not is_market_enabled("NSE") and not (is_crypto_forex_enabled() and is_market_enabled("CRYPTO")):
+                logger.debug("Background refresh skipped: NSE and Crypto both disabled in Admin.")
+                continue
+
             lock = _get_refresh_lock()
             if lock.locked():
                 logger.debug("Background refresh skipped — previous refresh still running")
@@ -1673,6 +1702,10 @@ async def _swing_outcome_background() -> None:
         while True:
             await asyncio.sleep(SWING_OUTCOME_TASK_INTERVAL_SECONDS)
             try:
+                from agents.execution.market_control import is_market_enabled
+                if not is_market_enabled("NSE"):
+                    logger.debug("Swing outcome eval skipped: NSE disabled in Admin.")
+                    continue
                 summary = await _run_swing_outcome_eval_if_due()
                 if summary and not summary.get("skipped"):
                     logger.info("Swing outcome evaluation: %s", summary)
@@ -2093,64 +2126,71 @@ async def _refresh_market_data_inner():
     global _last_refresh, _last_feed_update, _persisted_signals_snapshot, _persisted_signals_updated_at
     async with _get_refresh_lock():
         from utils.profiler import PerfTracker
+        from agents.execution.market_control import is_crypto_forex_enabled, is_market_enabled
+
         refresh_tracker = PerfTracker("market_refresh", slow_threshold_ms=3000.0)
+        nse_on = is_market_enabled("NSE")
+        crypto_on = is_crypto_forex_enabled() and is_market_enabled("CRYPTO")
+
         # ── V2: Fast Vectorized Batch Download via MarketDataRouter ──
-        try:
-            from data.router import get_default_router
-            router = get_default_router()
-            nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
-            t_batch = time.perf_counter()
-            dfs_5m = await router.get_batch_ohlcv(nse_scan_symbols, period="5d", interval="5m")
+        if nse_on:
+            try:
+                from data.router import get_default_router
+                router = get_default_router()
+                nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
+                t_batch = time.perf_counter()
+                dfs_5m = await router.get_batch_ohlcv(nse_scan_symbols, period="5d", interval="5m")
 
-            # Cache HTF daily bars — they barely change intraday; re-download every 6h max
-            now_perf = time.perf_counter()
-            if (now_perf - _htf_daily_cache["ts"] > _HTF_CACHE_TTL_SECONDS) or not _htf_daily_cache["dfs"]:
-                dfs_1d = await router.get_batch_ohlcv(nse_scan_symbols, period="2y", interval="1d")
-                _htf_daily_cache["dfs"] = dfs_1d
-                _htf_daily_cache["ts"] = now_perf
-                logger.info("[HTF Cache] Refreshed 1d daily candles for %d symbols", len(dfs_1d))
-            else:
-                dfs_1d = _htf_daily_cache["dfs"]
-                logger.debug(
-                    "[HTF Cache] Reusing cached 1d daily candles (%d symbols, age=%.0fs)",
+                # Cache HTF daily bars — they barely change intraday; re-download every 6h max
+                now_perf = time.perf_counter()
+                if (now_perf - _htf_daily_cache["ts"] > _HTF_CACHE_TTL_SECONDS) or not _htf_daily_cache["dfs"]:
+                    dfs_1d = await router.get_batch_ohlcv(nse_scan_symbols, period="2y", interval="1d")
+                    _htf_daily_cache["dfs"] = dfs_1d
+                    _htf_daily_cache["ts"] = now_perf
+                    logger.info("[HTF Cache] Refreshed 1d daily candles for %d symbols", len(dfs_1d))
+                else:
+                    dfs_1d = _htf_daily_cache["dfs"]
+                    logger.debug(
+                        "[HTF Cache] Reusing cached 1d daily candles (%d symbols, age=%.0fs)",
+                        len(dfs_1d),
+                        now_perf - _htf_daily_cache["ts"],
+                    )
+
+                elapsed_batch = time.perf_counter() - t_batch
+                refresh_tracker.record("batch_ohlcv", elapsed_batch * 1000.0)
+                logger.info(
+                    "[V2 Router] Batch download completed in %.2fs (5m: %d symbols, 1d: %d symbols)",
+                    elapsed_batch,
+                    len(dfs_5m),
                     len(dfs_1d),
-                    now_perf - _htf_daily_cache["ts"],
                 )
+            except Exception as router_exc:
+                logger.warning("[V2 Router] Batch download error, falling back to per-symbol: %s", router_exc)
+                nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
+                dfs_5m = {}
+                dfs_1d = {}
 
-            elapsed_batch = time.perf_counter() - t_batch
-            refresh_tracker.record("batch_ohlcv", elapsed_batch * 1000.0)
-            logger.info(
-                "[V2 Router] Batch download completed in %.2fs (5m: %d symbols, 1d: %d symbols)",
-                elapsed_batch,
-                len(dfs_5m),
-                len(dfs_1d),
-            )
-        except Exception as router_exc:
-            logger.warning("[V2 Router] Batch download error, falling back to per-symbol: %s", router_exc)
-            nse_scan_symbols = get_dynamic_priority_symbols(TOP_NSE_SYMBOLS)
-            dfs_5m = {}
-            dfs_1d = {}
-
-        # ── Concurrent NSE symbol processing (with per-symbol timeout) ──
-        sem = asyncio.Semaphore(MAX_NSE_CONCURRENCY)
-        nse_tasks = [
-            _fetch_nse_symbol_safe(
-                name,
-                sem,
-                preloaded_df=dfs_5m.get(name),
-                preloaded_htf_df=dfs_1d.get(name),
-            )
-            for name in nse_scan_symbols
-        ]
-        await asyncio.gather(*nse_tasks)
+            # ── Concurrent NSE symbol processing (with per-symbol timeout) ──
+            sem = asyncio.Semaphore(MAX_NSE_CONCURRENCY)
+            nse_tasks = [
+                _fetch_nse_symbol_safe(
+                    name,
+                    sem,
+                    preloaded_df=dfs_5m.get(name),
+                    preloaded_htf_df=dfs_1d.get(name),
+                )
+                for name in nse_scan_symbols
+            ]
+            await asyncio.gather(*nse_tasks)
+        else:
+            logger.debug("[MARKET_CONTROL] NSE refresh skipped (disabled in Admin Market Focus)")
 
         # ── Fetch crypto data concurrently (CCXT with Yahoo fallback) ──
-        from agents.execution.market_control import is_crypto_forex_enabled
-        if is_crypto_forex_enabled():
+        if crypto_on:
             crypto_symbols_to_fetch = settings.CRYPTO_SYMBOLS
         else:
             crypto_symbols_to_fetch = []
-            logger.debug("[MARKET_CONTROL] Crypto & Forex refresh skipped under Section 6A policy")
+            logger.debug("[MARKET_CONTROL] Crypto refresh skipped (disabled in Admin / Section 6A policy)")
 
         try:
             from agents.data_ingestion.binance_fetcher import fetch_historical
@@ -2282,18 +2322,19 @@ async def _refresh_market_data_inner():
                 except Exception as exc:
                     logger.debug("Background swing update failed: %s", exc)
 
-            if len(_daily_data_cache) == 0 or not _swing_cache.get("setups"):
+            if nse_on and (len(_daily_data_cache) == 0 or not _swing_cache.get("setups")):
                 asyncio.create_task(_bg_swing_update())
         except Exception as e:
             logger.error("Daily data batch task dispatch failed: %s", e)
 
         # Precompute dashboard snapshots from latest cache state
-        try:
-            _refresh_movers_cache()
-            _compute_market_mood()
-            await asyncio.to_thread(_compute_overview_intelligence, True)
-        except Exception as e:
-            logger.debug("Dashboard precompute failed: %s", e)
+        if nse_on:
+            try:
+                _refresh_movers_cache()
+                _compute_market_mood()
+                await asyncio.to_thread(_compute_overview_intelligence, True)
+            except Exception as e:
+                logger.debug("Dashboard precompute failed: %s", e)
 
         # Persist latest signals snapshot to DB for instant cold-boot recovery
         try:
@@ -2420,112 +2461,113 @@ async def _refresh_market_data_inner():
         except Exception as auto_err:
             logger.debug("[Service] Autonomous daemon cycle skipped: %s", auto_err)
 
-        # ── Data Brain V3 context population ──────────────────────────────
-        try:
-            import yfinance as yf
-            vix_df = await asyncio.wait_for(
-                asyncio.to_thread(
-                    yf.download, "^INDIAVIX", period="5d", interval="1d", progress=False
-                ),
-                timeout=8.0,
-            )
-            if vix_df is not None and not vix_df.empty:
-                # Handle MultiIndex columns returned by modern yfinance
-                close_series = vix_df["Close"] if "Close" in vix_df else None
-                if close_series is not None:
-                    if isinstance(close_series, pd.DataFrame):
-                        close_series = close_series.iloc[:, 0]
-                    elif hasattr(close_series, "squeeze"):
-                        close_series = close_series.squeeze()
-                    close_series = close_series.dropna()
-                    if len(close_series) >= 2:
-                        last_val = float(close_series.iloc[-1])
-                        prev_val = float(close_series.iloc[-2])
-                        chg_pct = round(((last_val - prev_val) / prev_val) * 100.0, 2) if prev_val > 0 else 0.0
-                        _vix_context.update(
-                            last=round(last_val, 2),
-                            prev=round(prev_val, 2),
-                            change_pct=chg_pct,
-                            status="ok",
-                            updated_at=datetime.now(timezone.utc).isoformat(),
-                        )
+        # ── Data Brain V3 context population (NSE only) ───────────────────
+        if nse_on:
+            try:
+                import yfinance as yf
+                vix_df = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        yf.download, "^INDIAVIX", period="5d", interval="1d", progress=False
+                    ),
+                    timeout=8.0,
+                )
+                if vix_df is not None and not vix_df.empty:
+                    # Handle MultiIndex columns returned by modern yfinance
+                    close_series = vix_df["Close"] if "Close" in vix_df else None
+                    if close_series is not None:
+                        if isinstance(close_series, pd.DataFrame):
+                            close_series = close_series.iloc[:, 0]
+                        elif hasattr(close_series, "squeeze"):
+                            close_series = close_series.squeeze()
+                        close_series = close_series.dropna()
+                        if len(close_series) >= 2:
+                            last_val = float(close_series.iloc[-1])
+                            prev_val = float(close_series.iloc[-2])
+                            chg_pct = round(((last_val - prev_val) / prev_val) * 100.0, 2) if prev_val > 0 else 0.0
+                            _vix_context.update(
+                                last=round(last_val, 2),
+                                prev=round(prev_val, 2),
+                                change_pct=chg_pct,
+                                status="ok",
+                                updated_at=datetime.now(timezone.utc).isoformat(),
+                            )
+                        else:
+                            _vix_context.update(status="unavailable", reason="insufficient VIX rows")
                     else:
-                        _vix_context.update(status="unavailable", reason="insufficient VIX rows")
+                        _vix_context.update(status="unavailable", reason="no Close column in VIX data")
                 else:
-                    _vix_context.update(status="unavailable", reason="no Close column in VIX data")
-            else:
-                _vix_context.update(status="unavailable", reason="no VIX data returned")
-        except Exception as vix_exc:
-            logger.debug("VIX context fetch failed: %s", vix_exc)
-            _vix_context.update(status="unavailable", reason=str(vix_exc)[:100])
+                    _vix_context.update(status="unavailable", reason="no VIX data returned")
+            except Exception as vix_exc:
+                logger.debug("VIX context fetch failed: %s", vix_exc)
+                _vix_context.update(status="unavailable", reason=str(vix_exc)[:100])
 
-        try:
-            from agents.market_intelligence.market_data import fetch_fii_dii_flow
-            flow = await asyncio.wait_for(
-                asyncio.to_thread(fetch_fii_dii_flow),
-                timeout=8.0,
-            )
-            if flow:
-                _flow_context.update(flow)
-                _flow_context["status"] = "ok"
-            else:
-                _flow_context.update(status="unavailable", reason="empty response from NSE")
-        except Exception as flow_exc:
-            logger.debug("FII/DII flow fetch failed: %s", flow_exc)
-            _flow_context.update(status="unavailable", reason=str(flow_exc)[:100])
+            try:
+                from agents.market_intelligence.market_data import fetch_fii_dii_flow
+                flow = await asyncio.wait_for(
+                    asyncio.to_thread(fetch_fii_dii_flow),
+                    timeout=8.0,
+                )
+                if flow:
+                    _flow_context.update(flow)
+                    _flow_context["status"] = "ok"
+                else:
+                    _flow_context.update(status="unavailable", reason="empty response from NSE")
+            except Exception as flow_exc:
+                logger.debug("FII/DII flow fetch failed: %s", flow_exc)
+                _flow_context.update(status="unavailable", reason=str(flow_exc)[:100])
 
-        global _derivatives_context
-        try:
-            from agents.data_ingestion.derivatives_oi import get_derivatives_intelligence
-            oi = await asyncio.wait_for(get_derivatives_intelligence("NIFTY"), timeout=10.0)
-            if isinstance(oi, dict) and oi.get("status") == "ok":
-                _derivatives_context.clear()
-                _derivatives_context.update(oi)
-            else:
-                _derivatives_context.update(status="unavailable", reason=str(oi.get("reason", "oi fetch empty"))[:100])
-        except Exception as oi_exc:
-            logger.debug("Derivatives OI fetch failed: %s", oi_exc)
-            _derivatives_context.update(status="unavailable", reason=str(oi_exc)[:100])
+            global _derivatives_context
+            try:
+                from agents.data_ingestion.derivatives_oi import get_derivatives_intelligence
+                oi = await asyncio.wait_for(get_derivatives_intelligence("NIFTY"), timeout=10.0)
+                if isinstance(oi, dict) and oi.get("status") == "ok":
+                    _derivatives_context.clear()
+                    _derivatives_context.update(oi)
+                else:
+                    _derivatives_context.update(status="unavailable", reason=str(oi.get("reason", "oi fetch empty"))[:100])
+            except Exception as oi_exc:
+                logger.debug("Derivatives OI fetch failed: %s", oi_exc)
+                _derivatives_context.update(status="unavailable", reason=str(oi_exc)[:100])
 
-        try:
-            adv = decl = 0
-            for sym_name, df_sym in _market_data.items():
-                if df_sym is None or len(df_sym) < 2:
-                    continue
-                last_close = float(df_sym["close"].iloc[-1]) if "close" in df_sym else None
-                prev_close = float(df_sym["close"].iloc[-2]) if "close" in df_sym and len(df_sym) >= 2 else None
-                if last_close is not None and prev_close is not None:
-                    if last_close > prev_close:
-                        adv += 1
-                    else:
-                        decl += 1
-            _breadth_context.update(
-                advances=adv,
-                declines=decl,
-                total=adv + decl,
-                status="ok" if (adv + decl) > 0 else "unavailable",
-                updated_at=datetime.now(timezone.utc).isoformat(),
-            )
-        except Exception as breadth_exc:
-            logger.debug("Market breadth calculation failed: %s", breadth_exc)
-            _breadth_context.update(status="unavailable", reason=str(breadth_exc)[:100])
+            try:
+                adv = decl = 0
+                for sym_name, df_sym in _market_data.items():
+                    if df_sym is None or len(df_sym) < 2:
+                        continue
+                    last_close = float(df_sym["close"].iloc[-1]) if "close" in df_sym else None
+                    prev_close = float(df_sym["close"].iloc[-2]) if "close" in df_sym and len(df_sym) >= 2 else None
+                    if last_close is not None and prev_close is not None:
+                        if last_close > prev_close:
+                            adv += 1
+                        else:
+                            decl += 1
+                _breadth_context.update(
+                    advances=adv,
+                    declines=decl,
+                    total=adv + decl,
+                    status="ok" if (adv + decl) > 0 else "unavailable",
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+            except Exception as breadth_exc:
+                logger.debug("Market breadth calculation failed: %s", breadth_exc)
+                _breadth_context.update(status="unavailable", reason=str(breadth_exc)[:100])
 
-        # Persist updated Data Brain V3 context snapshot for instant cold-boot hydration
-        try:
-            from db.runtime_state import set_runtime_state
-            await asyncio.to_thread(
-                set_runtime_state,
-                "data_brain_v3_context:v1",
-                {
-                    "vix": dict(_vix_context),
-                    "flow": dict(_flow_context),
-                    "derivatives": dict(_derivatives_context),
-                    "breadth": dict(_breadth_context),
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                },
-            )
-        except Exception as persist_exc:
-            logger.debug("Failed to persist data brain v3 context: %s", persist_exc)
+            # Persist updated Data Brain V3 context snapshot for instant cold-boot hydration
+            try:
+                from db.runtime_state import set_runtime_state
+                await asyncio.to_thread(
+                    set_runtime_state,
+                    "data_brain_v3_context:v1",
+                    {
+                        "vix": dict(_vix_context),
+                        "flow": dict(_flow_context),
+                        "derivatives": dict(_derivatives_context),
+                        "breadth": dict(_breadth_context),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+            except Exception as persist_exc:
+                logger.debug("Failed to persist data brain v3 context: %s", persist_exc)
 
         _last_refresh = datetime.now(timezone.utc)
         refresh_tracker.set_meta("nse_loaded", len(TOP_NSE_SYMBOLS))
@@ -6808,6 +6850,13 @@ async def warmup_priority_quotes() -> None:
     if is_lightweight or not initial_load_enabled:
         logger.debug("[Warmup] Skipping heavy priority quote warmup in lightweight/on-demand mode.")
         return
+    try:
+        from agents.execution.market_control import is_market_enabled
+        if not is_market_enabled("NSE"):
+            logger.info("[Warmup] NSE disabled in Admin -> skipping priority NIFTY quote warmup.")
+            return
+    except Exception:
+        pass
     priority = ["RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "VEDL"]
     logger.info("[Warmup] Pre-warming %d priority NIFTY quotes in background...", len(priority))
     for sym in priority:

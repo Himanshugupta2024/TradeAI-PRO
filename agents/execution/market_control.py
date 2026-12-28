@@ -424,6 +424,7 @@ def get_market_focus_state() -> Dict[str, Any]:
                 "nse_enabled": bool(state.get("nse_enabled", True)),
                 "crypto_enabled": bool(state.get("crypto_enabled", True)),
                 "forex_enabled": bool(state.get("forex_enabled", True)),
+                "commodity_enabled": bool(state.get("commodity_enabled", True)),
                 "version": int(state.get("version", 1)),
                 "updated_at": str(state.get("updated_at", "")),
                 "updated_by": str(state.get("updated_by", "system")),
@@ -440,6 +441,7 @@ def get_market_focus_state() -> Dict[str, Any]:
         "nse_enabled": True,
         "crypto_enabled": True,
         "forex_enabled": True,
+        "commodity_enabled": True,
         "version": 1,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "updated_by": "system_default",
@@ -450,11 +452,41 @@ def get_market_focus_state() -> Dict[str, Any]:
     return dict(default_state)
 
 
+def is_market_enabled(
+    market: str,
+    focus_state: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Single source of truth for whether a market is enabled in Admin Market Focus.
+
+    Keys: "NSE", "CRYPTO", "FOREX", "COMMODITY".
+    """
+    mkey = str(market or "").strip().upper()
+    state = focus_state if isinstance(focus_state, dict) else get_market_focus_state()
+    active_focus = str(state.get("active_focus") or "all").strip().lower()
+    if active_focus not in ("nse", "crypto", "forex", "all"):
+        active_focus = "all"
+    if mkey == "NSE":
+        return bool(state.get("nse_enabled", True)) and active_focus not in ("crypto", "forex")
+    if mkey == "CRYPTO":
+        return bool(state.get("crypto_enabled", True)) and active_focus not in ("nse", "forex")
+    if mkey == "FOREX":
+        return bool(state.get("forex_enabled", True)) and active_focus not in ("nse", "crypto")
+    if mkey == "COMMODITY":
+        try:
+            from config import settings
+            global_comm = bool(getattr(settings, "COMMODITY_ENABLED", True))
+        except Exception:
+            global_comm = True
+        return global_comm and bool(state.get("commodity_enabled", True)) and active_focus == "all"
+    return True
+
+
 def set_market_focus_state(
     active_focus: str,
     nse_enabled: bool = True,
     crypto_enabled: bool = True,
     forex_enabled: bool = True,
+    commodity_enabled: Optional[bool] = None,
     operator: str = "operator",
     reason: str = "",
 ) -> Tuple[bool, str, Dict[str, Any]]:
@@ -466,21 +498,29 @@ def set_market_focus_state(
     if active_focus not in ("nse", "crypto", "forex", "all"):
         return False, f"Invalid active_focus: '{active_focus}'. Must be 'nse', 'crypto', 'forex', or 'all'.", get_market_focus_state()
 
+    current_state = get_market_focus_state()
+    if commodity_enabled is None:
+        comm_val = False if active_focus in ("nse", "crypto", "forex") else bool(current_state.get("commodity_enabled", True))
+    else:
+        comm_val = bool(commodity_enabled)
+
     # Enforce asset class alignment when a single-market focus is selected
     if active_focus == "nse":
         crypto_enabled = False
         forex_enabled = False
         nse_enabled = True
+        comm_val = False if commodity_enabled is None else comm_val
     elif active_focus == "crypto":
         nse_enabled = False
         forex_enabled = False
         crypto_enabled = True
+        comm_val = False if commodity_enabled is None else comm_val
     elif active_focus == "forex":
         nse_enabled = False
         crypto_enabled = False
         forex_enabled = True
+        comm_val = False if commodity_enabled is None else comm_val
 
-    current_state = get_market_focus_state()
     new_version = current_state.get("version", 1) + 1
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -490,6 +530,7 @@ def set_market_focus_state(
         "nse_enabled": bool(nse_enabled),
         "crypto_enabled": bool(crypto_enabled),
         "forex_enabled": bool(forex_enabled),
+        "commodity_enabled": bool(comm_val),
         "timestamp": now_iso,
         "operator": operator,
         "reason": reason or f"Operator set market focus to {active_focus.upper()}",
@@ -503,6 +544,7 @@ def set_market_focus_state(
         "nse_enabled": bool(nse_enabled),
         "crypto_enabled": bool(crypto_enabled),
         "forex_enabled": bool(forex_enabled),
+        "commodity_enabled": bool(comm_val),
         "version": new_version,
         "updated_at": now_iso,
         "updated_by": operator,

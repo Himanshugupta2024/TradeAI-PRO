@@ -526,11 +526,11 @@ async function run() {
   // Test 7: Script cache-busting versions synchronized across index.html & crypto.html
   assert.match(indexHtml, /\/static\/breakout_overlay\.js\?v=21\b/, 'index.html must reference breakout_overlay.js?v=21');
   assert.match(cryptoHtml, /\/static\/breakout_overlay\.js\?v=21\b/, 'crypto.html must reference breakout_overlay.js?v=21');
-  assert.match(indexHtml, /\/static\/terminals\.js\?v=14\b/, 'index.html must reference terminals.js?v=14');
-  assert.ok(!/\/static\/terminals\.js\?v=(?!14\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.match(indexHtml, /\/static\/terminals\.js\?v=15\b/, 'index.html must reference terminals.js?v=15');
+  assert.ok(!/\/static\/terminals\.js\?v=(?!15\b)/.test(indexHtml), 'stale terminals.js version in index.html');
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(indexHtml), 'stale breakout_overlay.js version in index.html');
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(cryptoHtml), 'stale breakout_overlay.js version in crypto.html');
-  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, terminals.js?v=14)');
+  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, terminals.js?v=15)');
 
   console.log('All terminals.js security regression tests passed.');
 }

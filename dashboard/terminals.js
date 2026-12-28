@@ -325,17 +325,24 @@
             }).join('') + `</tr>`).join('') + `</tbody></table></div>`;
       }
 
+      const rx = data.risk_xray || null;
+      const rxHtml = (window.VibeLab && rx && rx.available)
+        ? `<div style="margin-top:.75rem;padding-top:.65rem;border-top:1px solid var(--border-subtle);">${window.VibeLab.renderRiskXRayHtml(rx)}</div>`
+        : '';
+      const wfNote = data.wf_honesty_note || '10y rolling WF: FOREX 1d DSR = 0.00 — paper research only.';
+      const roBadge = data.read_only_mode ? '<span class="ob-badge warn">READ-ONLY / PAPER</span>' : '';
       el.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.65rem;padding:.55rem .7rem;background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:8px;">
           <span style="font-size:.76rem;color:var(--text-1);">${esc(ms.macro_cue_summary || 'Macro narrative unavailable.')}</span>
-          <span class="ob-badge ${evCls}">RSS EVENT: ${esc(ev.event_risk || 'UNAVAILABLE')}</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">${roBadge}<span class="ob-badge ${evCls}">RSS EVENT: ${esc(ev.event_risk || 'UNAVAILABLE')}</span></div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin-bottom:.85rem;">${crossHtml}</div>
         <div class="ob-grid-2">
           <div><strong style="font-size:.74rem;display:block;margin-bottom:.35rem;">Historical VaR / CVaR (95%)</strong>${varHtml}</div>
           <div><strong style="font-size:.74rem;display:block;margin-bottom:.35rem;">Pair Return Correlation (${esc(data.correlation_source || 'unavailable')})</strong>${corrHtml}</div>
         </div>
-        <div style="font-size:.68rem;color:var(--text-2);margin-top:.45rem;">Paper-only research view · Source: ${esc(src)} (never fabricated).</div>`;
+        ${rxHtml}
+        <div style="font-size:.68rem;color:var(--text-2);margin-top:.5rem;">${esc(wfNote)} · Source: ${esc(src)} (never fabricated).</div>`;
     } catch (err) {
       el.innerHTML = `<div class="ob-empty">FX Macro Terminal error: ${esc(err.message)}</div>`;
     }

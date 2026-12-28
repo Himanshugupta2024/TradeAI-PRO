@@ -74,11 +74,11 @@
         }
     }
 
-    function renderTable(tbodyId, rows, mapper) {
+    function renderTable(tbodyId, rows, mapper, colspan) {
         var body = document.getElementById(tbodyId);
         if (!body) return;
         if (!rows || rows.length === 0) {
-            body.innerHTML = '<tr><td colspan="10" class="empty">No data yet</td></tr>';
+            body.innerHTML = '<tr><td colspan="' + (colspan || 10) + '" class="empty">No data yet</td></tr>';
             return;
         }
         body.innerHTML = rows.map(mapper).join('');
@@ -93,7 +93,7 @@
                 '<td class="' + (row.pnl >= 0 ? 'pos' : 'neg') + '">' + signedMoney(row.pnl) + '</td>' +
                 '<td>' + (row.profit_factor == null ? '—' : Number(row.profit_factor).toFixed(2)) + '</td>' +
                 '</tr>';
-        });
+        }, 5);
     }
 
     function renderPerStrategy(data) {
@@ -104,7 +104,7 @@
                 '<td>' + pct(row.win_rate_pct) + '</td>' +
                 '<td class="' + (row.pnl >= 0 ? 'pos' : 'neg') + '">' + signedMoney(row.pnl) + '</td>' +
                 '</tr>';
-        });
+        }, 4);
     }
 
     function renderTrades(data) {
@@ -189,7 +189,77 @@
         renderQuarantine(data);
     }
 
+    function applyTheme(mode) {
+        var m = mode === 'light' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', m);
+        try { localStorage.setItem('tradeai_theme', m); } catch (_) {}
+        var btn = document.getElementById('trThemeToggle');
+        if (btn) btn.textContent = m === 'light' ? 'Dark' : 'Light';
+    }
+
+    function initTheme() {
+        var saved = 'dark';
+        try { saved = localStorage.getItem('tradeai_theme') || 'dark'; } catch (_) {}
+        applyTheme(saved);
+        var btn = document.getElementById('trThemeToggle');
+        if (btn) btn.addEventListener('click', function () {
+            var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+            applyTheme(cur === 'light' ? 'dark' : 'light');
+        });
+    }
+
+    function loadValidationAndShadow() {
+        var box = document.getElementById('trValidationBox');
+        if (!box) return;
+        Promise.all([
+            fetch('/api/analytics/validation-summary', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+            fetch('/api/analytics/shadow-replay', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        ]).then(function (res) {
+            var vs = res[0] || {};
+            var sr = res[1] || {};
+            var mc = vs.paper_alerts_monte_carlo || {};
+            var bci = vs.paper_alerts_sharpe_ci || {};
+            var pr = sr.paper_alerts_replay || {};
+            var fmtErr = function (s, fallback) {
+                if (!s) return fallback;
+                return String(s).replace(/_/g, ' ');
+            };
+            var mcTxt = mc.available ? ('p(Sh)=' + mc.p_value_sharpe + ' · p(DD)=' + mc.p_value_max_dd) : fmtErr(mc.error, 'Need >=3 closed');
+            var ciTxt = bci.available ? ('[' + bci.ci_low + ', ' + bci.ci_high + ']' + (bci.includes_zero ? ' (incl. 0)' : '')) : fmtErr(bci.error, 'Need >=5 closed');
+            var lifeTxt = (pr.actual_trades || 0) + ' (Liq: ' + (pr.liquidated_count || 0) + ') · ' + ((pr.actual_net_r || 0) >= 0 ? '+' : '') + Number(pr.actual_net_r || 0).toFixed(2) + 'R';
+            var delta = Number(pr.delta_r_saved || 0);
+            var deltaTxt = (delta >= 0 ? '+' : '') + delta.toFixed(2) + 'R';
+            box.innerHTML =
+                '<div class="tr-val-card"><span>Paper Monte Carlo</span><strong>' + esc(mcTxt) + '</strong></div>' +
+                '<div class="tr-val-card"><span>Bootstrap 95% Sharpe CI</span><strong>' + esc(ciTxt) + '</strong></div>' +
+                '<div class="tr-val-card"><span>Lifecycle Closed (incl. Liq)</span><strong>' + esc(lifeTxt) + '</strong></div>' +
+                '<div class="tr-val-card"><span>Shadow Delta R Saved</span><strong>' + esc(deltaTxt) + '</strong></div>';
+
+            var fw = vs.forex_wf_audit;
+            var wrap = document.getElementById('trForexWfWrap');
+            var tbody = document.getElementById('trForexWfBody');
+            if (fw && Array.isArray(fw.variants) && wrap && tbody) {
+                wrap.style.display = 'block';
+                tbody.innerHTML = fw.variants.map(function (v) {
+                    var cls = Number(v.avg_r) > 0 ? 'pos' : 'neg';
+                    return '<tr>' +
+                        '<td><b>' + esc(v.name) + '</b></td>' +
+                        '<td class="num">' + esc(v.trades) + '</td>' +
+                        '<td class="num">' + esc(v.win_rate_pct) + '%</td>' +
+                        '<td class="num ' + cls + '">' + (Number(v.avg_r) >= 0 ? '+' : '') + esc(v.avg_r) + 'R</td>' +
+                        '<td class="num">' + esc(v.pf) + '</td>' +
+                        '<td class="num">' + esc(v.max_dd_r) + 'R</td>' +
+                        '<td class="num">' + esc(v.dsr) + '</td>' +
+                        '<td class="num">' + esc(v.mc_p_sharpe == null ? '—' : v.mc_p_sharpe) + '</td>' +
+                        '</tr>';
+                }).join('');
+            }
+        });
+    }
+
     function load() {
+        initTheme();
+        loadValidationAndShadow();
         fetch(API, { headers: { 'Accept': 'application/json' } })
             .then(function (response) {
                 if (!response.ok) throw new Error('HTTP ' + response.status);

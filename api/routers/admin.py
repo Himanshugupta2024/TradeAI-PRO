@@ -158,6 +158,7 @@ class MarketFocusUpdateRequest(BaseModel):
     nse_enabled: Optional[bool] = True
     crypto_enabled: Optional[bool] = True
     forex_enabled: Optional[bool] = True
+    commodity_enabled: Optional[bool] = None
     password: Optional[str] = None
     reason: Optional[str] = None
 
@@ -212,15 +213,29 @@ async def update_market_focus_route(
             }
         )
 
+    from agents.execution.market_control import get_market_focus_state, is_market_enabled, set_market_focus_state
+
+    prev_state = await asyncio.to_thread(get_market_focus_state)
     success, message, state = await asyncio.to_thread(
         set_market_focus_state,
         active_focus=req.active_focus,
         nse_enabled=bool(req.nse_enabled),
         crypto_enabled=bool(req.crypto_enabled),
         forex_enabled=bool(req.forex_enabled),
+        commodity_enabled=req.commodity_enabled,
         operator="operator",
         reason=req.reason or f"Operator set market focus to {req.active_focus.upper()}",
     )
+
+    cache_eviction = None
+    if success:
+        newly_disabled = [
+            m for m in ("NSE", "CRYPTO", "FOREX", "COMMODITY")
+            if is_market_enabled(m, prev_state) and not is_market_enabled(m, state)
+        ]
+        if newly_disabled:
+            from agents.execution.market_lifecycle import evict_market_caches
+            cache_eviction = await asyncio.to_thread(evict_market_caches, newly_disabled)
 
     invalidate_autonomous_status_cache()
     status_code = 200 if success else 400
@@ -230,6 +245,7 @@ async def update_market_focus_route(
             "success": success,
             "message": message,
             "state": state,
+            "cache_eviction": cache_eviction,
         }
     )
 

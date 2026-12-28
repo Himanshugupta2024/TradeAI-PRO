@@ -121,6 +121,14 @@ def _markets_for_currency(ccy: str) -> List[str]:
     return ["ALL"]
 
 
+def get_cached_live_events() -> tuple[List[EconomicEvent], str]:
+    """Non-blocking read of already-cached live calendar events (zero HTTP I/O)."""
+    with _LIVE_CAL_LOCK:
+        events = list(_LIVE_CAL_CACHE.get("events") or [])
+        source = str(_LIVE_CAL_CACHE.get("source") or "DATA_UNAVAILABLE")
+    return events, source if events else "DATA_UNAVAILABLE"
+
+
 def fetch_live_economic_events(*, timeout_sec: float = 5.0, force_refresh: bool = False) -> tuple[List[EconomicEvent], str]:
     """
     Fetch free keyless scheduled economic events (live mode ONLY — never called

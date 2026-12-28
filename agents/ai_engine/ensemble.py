@@ -1177,7 +1177,14 @@ def get_model_status() -> dict:
         except Exception as sc_err:
             sidecar_meta["sidecar_error"] = f"{type(sc_err).__name__}: {sc_err}"[:120]
 
-    if _is_lightweight_mode():
+    nse_enabled = True
+    try:
+        from agents.execution.market_control import is_market_enabled
+        nse_enabled = is_market_enabled("NSE")
+    except Exception:
+        nse_enabled = True
+
+    if _is_lightweight_mode() or not nse_enabled:
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         models_dir = os.path.join(base_dir, "models")
 
@@ -1191,17 +1198,29 @@ def get_model_status() -> dict:
         meta_disk = _has_model("meta_learner.pkl")
         calib_disk = _has_model("calibrator.pkl")
 
-        mode = "Lightweight Mode (Statistical Heuristic + Calibrator)" if calib_disk else "Lightweight Mode (Statistical Heuristic)"
-        badge_short = "⚡ Lightweight • Calibrated" if calib_disk else "⚡ Lightweight Mode"
-        badge_text = f"AI Engine: {mode}"
-        if sidecar_meta["sidecar_configured"]:
-            sc_err = sidecar_meta["sidecar_error"] or "unreachable"
-            badge_text = f"AI Engine: Lightweight Baseline (Sidecar offline: {sc_err})"
-            badge_short = "⚡ Sidecar Offline"
+        is_lw = _is_lightweight_mode()
+        if not is_lw and not nse_enabled:
+            mode = "NSE Paused (ML Standby — RAM Saved)"
+            active_inf_mode = "NSE_PAUSED_STANDBY"
+            badge_short = "⏸ NSE Off • ML Standby"
+            badge_text = "AI Engine: NSE Disabled in Admin (ML Standby to save RAM)"
+            last_inf_val = None
+            calib_exec = False
+        else:
+            mode = "Lightweight Mode (Statistical Heuristic + Calibrator)" if calib_disk else "Lightweight Mode (Statistical Heuristic)"
+            active_inf_mode = "LIGHTWEIGHT_BASELINE"
+            badge_short = "⚡ Lightweight • Calibrated" if calib_disk else "⚡ Lightweight Mode"
+            badge_text = f"AI Engine: {mode}"
+            if sidecar_meta["sidecar_configured"]:
+                sc_err = sidecar_meta["sidecar_error"] or "unreachable"
+                badge_text = f"AI Engine: Lightweight Baseline (Sidecar offline: {sc_err})"
+                badge_short = "⚡ Sidecar Offline"
+            last_inf_val = now_ts
+            calib_exec = calib_disk
 
         return {
             "mode": mode,
-            "active_inference_mode": "LIGHTWEIGHT_BASELINE",
+            "active_inference_mode": active_inf_mode,
             "fitted_count": sum([xgb_disk, lgbm_disk, lstm_disk, logit_disk]),
             "executing_in_memory": False,
             "total_ml_models": 4,
@@ -1230,13 +1249,14 @@ def get_model_status() -> dict:
                 "lstm": False,
                 "logistic": False,
                 "meta_learner": False,
-                "calibrator": calib_disk,
+                "calibrator": calib_exec,
             },
             "badge_text": badge_text,
             "badge_short": badge_short,
-            "lightweight_mode": True,
+            "lightweight_mode": is_lw,
+            "nse_paused": not nse_enabled,
             **sidecar_meta,
-            "last_inference": now_ts,
+            "last_inference": last_inf_val,
         }
 
     xgb_fitted = False

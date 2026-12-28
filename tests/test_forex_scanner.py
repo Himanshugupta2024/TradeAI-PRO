@@ -255,3 +255,15 @@ def test_scan_all_forex_non_blocking_when_already_scanning():
     finally:
         fs._is_scanning = orig_scanning
         fs._scan_cache = orig_cache
+
+
+def test_exact_min_rr_float_boundary_not_rejected():
+    """GBP/USD profile min_rr=1.80 must not reject due to float rounding (1.80x < 1.80x)."""
+    df_4h = _make_bearish_df(n=100, start=1.28, trend=-0.00015)
+    df_daily = _make_daily_bearish(n=60, start=1.32, trend=-0.001)
+    with patch("agents.market_intelligence.forex_scanner.is_session_active", return_value=(True, "LONDON")):
+        res = scan_forex_setup("GBP/USD", df_4h, df_daily, return_skipped=True)
+    assert res is not None
+    assert "1.80x < 1.80x" not in (res.skip_reason or "")
+    if res.rr_ratio >= 1.8:
+        assert "R:R too low" not in (res.skip_reason or "")

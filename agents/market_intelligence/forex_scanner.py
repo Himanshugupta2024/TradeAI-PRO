@@ -70,8 +70,8 @@ class ForexSetup:
     session_score: int              # max 10
     volatility_score: int           # max 10
     data_quality_score: int         # max 10
-    win_probability: float          # e.g. 71.4
-    ai_consensus: str               # e.g. "4/5"
+    win_probability: Optional[float]  # None when ML_GATED (never fake 50.0%)
+    ai_consensus: str               # e.g. "4/5" or "ML_GATED"
     model_votes: dict
     indicators: dict                # rsi, ema_trend, macd, adx, atr
     status: str                     # "QUALIFIED" or "SKIP"
@@ -84,6 +84,17 @@ class ForexSetup:
     hold_hours_min: int
     hold_hours_max: int
     timestamp_utc: str
+    # Honesty, cost & macro risk extensions (backward-compatible defaults)
+    cost_r: float = 0.0
+    spread_bps_est: float = 4.5
+    rr_at_fill: float = 0.0
+    stop_mode: str = "HYBRID"
+    event_risk: str = "UNAVAILABLE"
+    event_reason: str = ""
+    ml_status: str = "ML_GATED"
+    dxy_beta: Optional[float] = None
+    usd_cluster_warning: str = ""
+    unvalidated_warning: str = "strength_score not validated · FOREX 1d 10y WF DSR=0.00 (paper only)"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -360,11 +371,13 @@ def scan_forex_setup(
         if not return_skipped:
             return None
 
-    # Step 5: Trade Plan calculation
+    # Step 5: Trade Plan calculation (Hybrid Structure+ATR switchable via FOREX_USE_HYBRID_STOP)
     entry = current_price
     pip = get_pip_value(symbol)
-    min_rr_profile = float(profile.get("min_rr", 1.5))
+    min_rr_profile = max(float(profile.get("min_rr", 1.5)), 1.5)
     max_sl_pips = float(profile.get("max_sl_pips", 50))
+    use_hybrid = bool(getattr(settings, "FOREX_USE_HYBRID_STOP", True))
+    stop_mode = "HYBRID" if use_hybrid else "ATR_1.5X"
 
     sl = 0.0
     tp1 = 0.0
@@ -372,49 +385,101 @@ def scan_forex_setup(
     sl_pips = 0.0
     rr_actual = 0.0
     raw_sl_pips = (current_atr * 1.5) / pip
-
-    if raw_sl_pips > max_sl_pips:
-        if not return_skipped:
-            return None
+    spread_bps_est = 12.0 if is_inr else 4.5
+    slip_bps_est = 3.0 if is_inr else 1.5
+    rt_cost_frac = (spread_bps_est + slip_bps_est) / 10000.0
+    cost_r = 0.0
+    rr_at_fill = 0.0
 
     if entry > 0 and direction in ("LONG", "SHORT"):
         sl_dist = current_atr * 1.5
-        if (sl_dist / pip) > max_sl_pips:
-            sl_dist = max_sl_pips * pip
+        if use_hybrid and bars_4h >= 20:
+            try:
+                from agents.execution.dynamic_sl_tp import build_dynamic_sl_tp_plan
+                plan = build_dynamic_sl_tp_plan(
+                    market="FOREX",
+                    symbol=symbol,
+                    direction=direction,
+                    entry=entry,
+                    highs=df_4h["high"].tail(60).tolist(),
+                    lows=df_4h["low"].tail(60).tolist(),
+                    closes=df_4h["close"].tail(60).tolist(),
+                    volumes=df_4h["volume"].tail(60).tolist() if "volume" in df_4h.columns else [],
+                    atr_override=current_atr,
+                    htf_trend=daily_trend,
+                    capital_inr=100000.0,
+                    risk_pct=0.5,
+                    strategy_mode="SWING",
+                    min_rr=min_rr_profile,
+                    mode="HYBRID",
+                    enforce_net_rr_gate=False,
+                )
+                cand_sl = float(plan.get("sl") or 0.0)
+                if cand_sl > 0 and ((direction == "LONG" and cand_sl < entry) or (direction == "SHORT" and cand_sl > entry)):
+                    sl_dist = abs(entry - cand_sl)
+                    raw_sl_pips = sl_dist / pip
+                else:
+                    stop_mode = "ATR_1.5X_FALLBACK"
+            except Exception as exc:
+                logger.debug("[FOREX] Hybrid stop fallback for %s: %s", symbol, exc)
+                stop_mode = "ATR_1.5X_FALLBACK"
 
         sl_pips = sl_dist / pip
         rr_target = max(min_rr_profile, 1.5)
-
         if direction == "LONG":
             sl = entry - sl_dist
             tp1 = entry + (sl_dist * rr_target)
             tp2 = entry + (sl_dist * (rr_target + 1.0))
+            fill_entry = entry * (1.0 + (spread_bps_est * 0.5 + slip_bps_est * 0.5) / 10000.0)
+            fill_risk = abs(fill_entry - sl)
+            rr_at_fill = (tp1 - fill_entry) / fill_risk if fill_risk > 0 else 0.0
         else:
             sl = entry + sl_dist
             tp1 = entry - (sl_dist * rr_target)
             tp2 = entry - (sl_dist * (rr_target + 1.0))
+            fill_entry = entry * (1.0 - (spread_bps_est * 0.5 + slip_bps_est * 0.5) / 10000.0)
+            fill_risk = abs(sl - fill_entry)
+            rr_at_fill = (fill_entry - tp1) / fill_risk if fill_risk > 0 else 0.0
 
         rr_actual = (abs(tp1 - entry) / sl_dist) if sl_dist > 0 else 0.0
+        cost_r = (rt_cost_frac * entry / sl_dist) if sl_dist > 0 else 99.0
 
-    # Step 6: AI Ensemble & Win Probability (Inference)
-    ai_consensus = "—"
-    win_probability = 50.0
-    model_votes: dict[str, Any] = {}
+    # Step 6: AI Ensemble (HONEST GATE — never fabricate 50.0% win_probability or free ai_score)
+    ai_consensus = "ML_GATED"
+    win_probability: Optional[float] = None
+    ml_status = "ML_GATED"
+    model_votes: dict = {}
 
     try:
         from agents.ai_engine.ensemble import predict_advanced
         ai_res = predict_advanced(df_4h, symbol=symbol, offline=True)
-        if ai_res and ai_res.get("direction") not in ("SKIP", "empty_df"):
-            win_probability = float(ai_res.get("calibrated_trade_win_probability", 50.0))
+        if ai_res and ai_res.get("direction") not in ("SKIP", "empty_df") and ai_res.get("calibrated_trade_win_probability") is not None:
+            cal_ok = str(ai_res.get("calibration_status") or "").upper() == "VALIDATED"
             agr = ai_res.get("ensemble_agreement", 0)
             tot = ai_res.get("n_active_models", 0)
-            ai_consensus = f"{agr}/{tot}" if tot > 0 else "—"
-            if "model_votes" in ai_res and ai_res["model_votes"]:
+            if cal_ok and tot > 0:
+                win_probability = float(ai_res.get("calibrated_trade_win_probability"))
+                ai_consensus = f"{agr}/{tot}"
+                ml_status = "VALIDATED"
+            else:
+                ai_consensus = f"ML_GATED ({agr}/{tot})" if tot > 0 else "ML_GATED"
+            if ai_res.get("model_votes"):
                 model_votes = ai_res["model_votes"]
     except Exception as e:
         logger.debug("[FOREX] AI ensemble inference skipped for %s: %s", symbol, e)
 
-    # Step 7: Weighted Strength Score (0–100)
+    # Step 6b: Free Macro RSS Event Blackout Gate
+    event_risk = "UNAVAILABLE"
+    event_reason = ""
+    try:
+        from agents.market_intelligence.forex_event_gate import assess_forex_event_blackout
+        eg = assess_forex_event_blackout(symbol)
+        event_risk = str(eg.get("event_risk") or "UNAVAILABLE").upper()
+        event_reason = str(eg.get("reason") or "")
+    except Exception as eg_exc:
+        logger.debug("[FOREX] Event gate unavailable for %s: %s", symbol, eg_exc)
+
+    # Step 7: Heuristic Strength Score (0–100; explicitly labeled "not validated")
     tech_score = 0
     rsi_zone = profile.get("rsi_buy_zone", [40, 60])
     if rsi_zone[0] <= rsi_last <= rsi_zone[1]:
@@ -429,14 +494,15 @@ def scan_forex_setup(
         tech_score += 5
 
     ai_score = 0
-    if win_probability >= 72.0:
-        ai_score = 25
-    elif win_probability >= 64.0:
-        ai_score = 18
-    elif win_probability >= 52.0:
-        ai_score = 12
-    else:
-        ai_score = 5
+    if win_probability is not None:
+        if win_probability >= 72.0:
+            ai_score = 25
+        elif win_probability >= 64.0:
+            ai_score = 18
+        elif win_probability >= 52.0:
+            ai_score = 12
+        else:
+            ai_score = 5
 
     trend_score = 0
     if direction == "LONG" and daily_trend == "BULLISH":
@@ -472,7 +538,10 @@ def scan_forex_setup(
     tp_valid = (tp1 > 0 and not np.isnan(tp1) and (
         (direction == "LONG" and tp1 > entry) or (direction == "SHORT" and tp1 < entry)
     ))
-    rr_valid = (rr_actual >= min_rr_profile)
+    rr_valid = (rr_actual + 1e-4 >= min_rr_profile)
+    fill_rr_valid = (rr_at_fill + 1e-4 >= 1.5)
+    cost_valid = (cost_r <= 0.20)
+    event_valid = (event_risk != "EVENT_RISK_SKIP")
     dq_valid = (dq_score >= 70)
     session_valid = (not is_inr or session_active)
     pattern_valid = (pattern not in ("NONE", "UNKNOWN", ""))
@@ -495,9 +564,18 @@ def scan_forex_setup(
     elif not sl_valid or not tp_valid:
         status = "SKIP"
         skip_reason = "SKIP — SL/Target calculation invalid"
+    elif not cost_valid:
+        status = "SKIP"
+        skip_reason = f"SKIP — COST_R_EXCEEDS_MAX ({cost_r:.2f}R > 0.20R; {spread_bps_est + slip_bps_est:.1f} bps RT est)"
     elif not rr_valid:
         status = "SKIP"
         skip_reason = f"SKIP — R:R too low ({rr_actual:.2f}x < {min_rr_profile:.2f}x)"
+    elif not fill_rr_valid:
+        status = "SKIP"
+        skip_reason = f"SKIP — Fill R:R {rr_at_fill:.2f}x below 1.50x after spread/slippage"
+    elif not event_valid:
+        status = "SKIP"
+        skip_reason = f"SKIP — EVENT_RISK_SKIP ({event_reason or 'high-impact macro catalyst'})"
     elif not session_valid:
         status = "SKIP"
         skip_reason = "SKIP — Session closed (NSE Currency 09:00–17:00 IST)"
@@ -516,7 +594,8 @@ def scan_forex_setup(
         "macd": "BULLISH" if macd_last > 0 else "BEARISH",
         "adx": round(adx_last, 1),
         "atr": round(current_atr, 5),
-        "spread_status": "UNAVAILABLE",
+        "spread_status": "ESTIMATED_MODEL",
+        "spread_bps_est": round(spread_bps_est, 1),
     }
 
     return ForexSetup(
@@ -540,7 +619,7 @@ def scan_forex_setup(
         session_score=session_score,
         volatility_score=vol_score,
         data_quality_score=dq_points,
-        win_probability=round(win_probability, 1),
+        win_probability=round(win_probability, 1) if win_probability is not None else None,
         ai_consensus=ai_consensus,
         model_votes=model_votes,
         indicators=indicators_dict,
@@ -554,6 +633,13 @@ def scan_forex_setup(
         hold_hours_min=hold_hours[0],
         hold_hours_max=hold_hours[1],
         timestamp_utc=now_utc,
+        cost_r=round(cost_r, 3),
+        spread_bps_est=round(spread_bps_est, 1),
+        rr_at_fill=round(rr_at_fill, 2),
+        stop_mode=stop_mode,
+        event_risk=event_risk,
+        event_reason=event_reason,
+        ml_status=ml_status,
     )
 
 
@@ -572,9 +658,9 @@ def scan_all_forex(force_refresh: bool = False) -> list[ForexSetup]:
         logger.info("[FOREX] Scan already in progress; returning cached setups (count=%d)", len(_scan_cache["setups"]))
         return _scan_cache["setups"]
 
-    from agents.execution.market_control import is_crypto_forex_enabled
-    if not is_crypto_forex_enabled():
-        logger.debug("[FOREX] scan_all_forex skipped: Section 6A policy is OFF")
+    from agents.execution.market_control import is_crypto_research_allowed
+    if not is_crypto_research_allowed():
+        logger.debug("[FOREX] scan_all_forex skipped: research policy is OFF")
         return _scan_cache["setups"] if _scan_cache["setups"] else []
 
     acquired = _scan_lock.acquire(blocking=False)

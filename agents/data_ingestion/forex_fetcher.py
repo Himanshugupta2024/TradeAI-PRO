@@ -277,6 +277,35 @@ def _increment_api_calls(count: int = 1, soft_cap: Optional[int] = None) -> bool
 
 # ── yFinance Keyless Fallbacks ────────────────────────────────────────────────
 
+_BAR_DURATION_SEC: dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+    "1day": 86400,
+}
+
+
+def _drop_incomplete_bar(df: pd.DataFrame, interval: str, now_utc: Optional[datetime] = None) -> pd.DataFrame:
+    """Drop the trailing bar if its UTC bucket has not closed yet (prevents mid-candle repainting)."""
+    if df is None or df.empty or "timestamp" not in df.columns:
+        return df
+    dur_s = _BAR_DURATION_SEC.get(str(interval or "").lower())
+    if not dur_s:
+        return df
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    ts_col = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
+    if ts_col.isna().all():
+        return df
+    closed_mask = (ts_col + pd.Timedelta(seconds=dur_s)) <= pd.Timestamp(ref)
+    # Keep at least the dataframe sorted; never invent bars
+    return df.loc[closed_mask].reset_index(drop=True)
+
+
 def _fetch_ohlcv_yahoo_chart_v8(symbol: str, interval: str, outputsize: int = 200) -> pd.DataFrame:
     """Direct keyless Yahoo Chart v8 OHLCV fetch (avoids yfinance SQLite tz-cache bugs)."""
     yf_sym = _SYMBOL_YF_MAP.get(symbol) or _GLOBAL_YF_MAP.get(symbol) or (symbol if "=" in str(symbol or "") else None)
@@ -333,7 +362,10 @@ def _fetch_ohlcv_yahoo_chart_v8(symbol: str, interval: str, outputsize: int = 20
             df = df.set_index("timestamp").resample("4h").agg({
                 "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"
             }).dropna(subset=["close"]).reset_index()
-        df = df.sort_values("timestamp").tail(outputsize).reset_index(drop=True)
+        df = df.sort_values("timestamp").reset_index(drop=True)
+        # Drop forming/incomplete final candle (matches Vibe-Trading completed-bar invariant)
+        df = _drop_incomplete_bar(df, iv)
+        df = df.tail(outputsize).reset_index(drop=True)
         return df
     except Exception as exc:
         log.debug("[FOREX] Yahoo Chart v8 OHLCV failed for %s %s: %s", symbol, interval, exc)
@@ -1073,3 +1105,25 @@ def get_global_live_quotes(force_refresh: bool = False, min_cache_sec: int = 90)
             _global_live_cache["fetched_at"] = time.time()
 
     return payload
+
+
+def get_cached_forex_closes(min_bars: int = 30) -> dict[str, pd.Series]:
+    """Return cached close series per FX pair (prefers 1day over 4h; zero network calls)."""
+    out: dict[str, pd.Series] = {}
+    chosen_iv: dict[str, str] = {}
+    with _fx_lock:
+        items = list((_ohlcv_cache or {}).items())
+    for (pair, iv), entry in items:
+        if iv not in ("1day", "1d", "4h") or not isinstance(entry, dict):
+            continue
+        df = entry.get("df")
+        if df is None or getattr(df, "empty", True) or "close" not in df.columns:
+            continue
+        if len(df) < min_bars:
+            continue
+        prefer_new = (pair not in out) or (iv in ("1day", "1d") and chosen_iv.get(pair) == "4h")
+        if prefer_new:
+            ser = df.set_index("timestamp")["close"] if "timestamp" in df.columns else df["close"]
+            out[str(pair).upper()] = pd.to_numeric(ser, errors="coerce").dropna()
+            chosen_iv[pair] = iv
+    return out
