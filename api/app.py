@@ -167,6 +167,42 @@ async def _keep_alive_task():
         logger.debug("Keep-alive ping task cancelled.")
 
 
+async def _paper_alert_monitor_task():
+    """
+    Lightweight 60s loop evaluating open tracked paper alerts across completed bars.
+    Zero outbound HTTP calls when 0 alerts are open; fires Telegram Entry/SL/TP/BE hooks.
+    """
+    try:
+        interval_sec = max(30, int(os.environ.get("PAPER_ALERT_CHECK_INTERVAL_SEC", "60")))
+    except ValueError:
+        interval_sec = 60
+
+    svc.logger.info("paper_alert_monitor started (interval=%ss, paper-only)", interval_sec)
+    try:
+        await asyncio.sleep(45)  # Let boot hydration settle first
+        while True:
+            try:
+                from agents.execution.signal_lifecycle import check_all_open_paper_alerts
+
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(check_all_open_paper_alerts, 25),
+                    timeout=35.0,
+                )
+                if isinstance(res, dict) and (res.get("transitioned") or 0) > 0:
+                    svc.logger.info(
+                        "paper_alert_monitor transitioned %d/%d open alert(s)",
+                        int(res.get("transitioned") or 0),
+                        int(res.get("open_count") or 0),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                svc.logger.debug("paper_alert_monitor tick error (non-fatal): %s", exc)
+            await asyncio.sleep(interval_sec)
+    except asyncio.CancelledError:
+        svc.logger.debug("paper_alert_monitor task cancelled.")
+
+
 
 
 
@@ -501,6 +537,12 @@ def _lifespan_context():
             _spawn_task(run_review_scheduler_loop(), name="eod_review_scheduler")
         else:
             svc.logger.info("EOD_REVIEW_SCHEDULER_ENABLED=false -> skipping EOD review supervisor")
+
+        # Continuous paper-only Entry/SL/TP/BE monitor (0 HTTP calls when 0 alerts open).
+        if _env_flag("PAPER_ALERT_MONITOR_ENABLED", True):
+            _spawn_task(_paper_alert_monitor_task(), name="paper_alert_monitor")
+        else:
+            svc.logger.info("PAPER_ALERT_MONITOR_ENABLED=false -> skipping paper alert monitor")
 
 
 

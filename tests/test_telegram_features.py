@@ -153,3 +153,219 @@ def test_whale_and_meme_season_dispatch_caps_and_dedups(monkeypatch):
     assert tg.send_whale_alert("DOGEUSDT", 0.25, 4.0) is True
     assert tg.send_whale_alert("DOGEUSDT", 0.25, 4.2) is False
     assert len(posts) == 1
+
+
+def test_format_lifecycle_event_html_and_pytest_leak_guard(monkeypatch):
+    monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking-token")
+    monkeypatch.setattr(tg, "_CHAT_ID", "-100999")
+    monkeypatch.setattr(tg, "_ENABLED", True)
+
+    # 1. Unmocked live HTTP POST must be hard-blocked under pytest
+    blocked = tg.send_paper_lifecycle_text("BTCUSDT", "SL_HIT", "should not send")
+    assert blocked == {"sent": False, "reason": "blocked_in_pytest"}
+
+    # 2. TP1_HIT formatting: clean 2dp prices, aligned <pre>, BE lock, IST timestamp, zero raw .8206
+    tp1_alert = {
+        "id": "pa-abcdef1234",
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "status": "TP1_HIT",
+        "entry": 47760.3,
+        "original_sl": 47398.79,
+        "current_sl": 47855.8206,
+        "tp1": 48400.0,
+        "tp2": 48650.0,
+        "rr_tp1": 1.77,
+        "rr_tp2": 2.46,
+        "scaled_out_pct": 0,
+        "breakeven_active": True,
+        "strategy_variant": "MANUAL",
+        "trail_mode": "ATR",
+        "regime_at_entry": "UNKNOWN",
+        "cost_be_offset": 95.52,
+    }
+    html_tp1 = tg.format_lifecycle_event_html(tp1_alert, {"type": "TP1_HIT", "timestamp": "2026-12-29T12:18:00Z"})
+    assert "TP1 HIT · SL → BE" in html_tp1
+    assert "47,760.30" in html_tp1 and "47,855.82" in html_tp1 and "47855.8206" not in html_tp1
+    assert "48,400.00" in html_tp1 and "48,650.00" in html_tp1
+    assert "BE locked" in html_tp1
+    assert "Runner <b>100% open</b>" in html_tp1
+    assert "UNKNOWN" not in html_tp1
+    assert "05:48 PM IST" in html_tp1
+    assert "High cost drag" in html_tp1
+    assert "#pa-abcdef1" in html_tp1
+
+    # 3. Closed SL_HIT shows exit price, pts, Gross R, Net* R, and Rem 0%
+    sl_alert = {
+        "id": "pa-sl01",
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "15m",
+        "status": "SL_HIT",
+        "entry": 48321.96,
+        "original_sl": 47940.0,
+        "current_sl": 47940.0,
+        "tp1": 49050.0,
+        "tp2": 49300.0,
+        "rr_tp1": 1.91,
+        "rr_tp2": 2.56,
+        "points_booked": -381.96,
+        "cost_be_offset": 96.64,
+    }
+    html_sl = tg.format_lifecycle_event_html(sl_alert, {"type": "SL_HIT", "price": 47940.0, "timestamp": "2026-12-29T12:18:00Z"})
+    assert "STOP LOSS HIT" in html_sl
+    assert "Gross <b>-1.00R</b>" in html_sl
+    assert "Net* <b>-1.25R</b>" in html_sl
+    assert "Rem 0%" in html_sl
+
+    # 4. Inline chart button deep-links properly & escapes XSS/untrusted base URLs
+    markup = tg._build_chart_reply_markup(tp1_alert)
+    assert markup is not None
+    assert "symbol=BTCUSDT&tf=15m" in markup["inline_keyboard"][0][0]["url"]
+    monkeypatch.setenv("TELEGRAM_DASHBOARD_BASE_URL", "http://localhost:8000")
+    assert tg._build_chart_reply_markup(tp1_alert) is None
+    evil = dict(tp1_alert, symbol="BTC<script>", strategy_variant="A<b>B")
+    evil_html = tg.format_lifecycle_event_html(evil, {"type": "ENTRY_TRIGGERED"})
+    assert "<script>" not in evil_html.lower() and "&lt;SCRIPT&gt;" in evil_html
+    assert "A&lt;B&gt;B" in evil_html
+
+
+def test_chart_snapshot_png_and_auto_send_opened_trade(monkeypatch):
+    import struct
+    from agents.notifications.chart_snapshot import render_trade_snapshot_png
+
+    alert = {
+        "id": "pa-snap01",
+        "symbol": "GOLD",
+        "market": "COMMODITY",
+        "direction": "SHORT",
+        "timeframe": "15m",
+        "status": "ACTIVE",
+        "entry": 3583.16,
+        "original_sl": 3592.00,
+        "current_sl": 3592.00,
+        "tp1": 3571.76,
+        "tp2": 3560.05,
+        "rr_tp1": 1.29,
+        "rr_tp2": 2.61,
+        "strategy_variant": "MANUAL",
+        "trail_mode": "ATR",
+    }
+    bars = [
+        {"t": 1798550000 + i * 900, "o": 3595 - i * 0.4, "h": 3597 - i * 0.35, "l": 3592 - i * 0.42, "c": 3593.5 - i * 0.4}
+        for i in range(60)
+    ]
+    png = render_trade_snapshot_png(alert, bars, event_type="NEW PAPER TRADE", source_label="TEST_BARS")
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", png[16:24])
+    assert (w, h) == (1000, 560) and len(png) > 4000
+
+    # Honest fallback when candles are empty (no fake candlesticks)
+    png_empty = render_trade_snapshot_png(alert, [], event_type="NEW PAPER TRADE")
+    assert png_empty[:8] == b"\x89PNG\r\n\x1a\n" and len(png_empty) > 2000
+
+    # Live sendPhoto is hard-blocked under unmocked pytest
+    monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking-token")
+    monkeypatch.setattr(tg, "_CHAT_ID", "-100999")
+    monkeypatch.setattr(tg, "_ENABLED", True)
+    assert tg.send_paper_lifecycle_photo("GOLD", "REGISTERED", png, "cap") == {
+        "sent": False, "reason": "blocked_in_pytest"
+    }
+
+    # Auto-send on trade open sends photo once and dedups repeat call
+    tg._MEM_SENT_TS.clear()
+    sent_photos: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(tg, "_already_sent", lambda sym, sig, within_minutes: (sym.upper(), sig.upper()) in tg._MEM_SENT_TS)
+
+    def _fake_photo(sym, tag, pbytes, cap, **kw):
+        sent_photos.append((sym, tag, len(pbytes)))
+        tg._log_sent(sym, tag, cap, True)
+        return {"sent": True, "reason": "sent_photo"}
+
+    monkeypatch.setattr(tg, "send_paper_lifecycle_photo", _fake_photo)
+    res1 = tg.send_trade_opened_alert(alert, candles=bars)
+    assert res1["sent"] is True
+    assert len(sent_photos) == 1 and sent_photos[0][1] == "LC_pa-snap01_REGISTERED" and sent_photos[0][2] > 4000
+    res2 = tg.send_trade_opened_alert(alert, candles=bars)
+    assert res2 == {"sent": False, "reason": "dedup"}
+
+
+def test_session_radar_telegram_formatter_batch_dedup_and_cmd(monkeypatch):
+    monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking-token")
+    monkeypatch.setattr(tg, "_CHAT_ID", "-100999")
+    monkeypatch.setattr(tg, "_ENABLED", True)
+    tg._MEM_SENT_TS.clear()
+
+    row = {
+        "market": "CRYPTO",
+        "symbol": "ETH<script>",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 2000.0,
+        "sl": 1960.0,
+        "tp1": 2080.0,
+        "tp2": 2120.0,
+        "rr": 2.0,
+        "score": 81.2,
+        "verdict": "APPROVED_PAPER",
+        "session_status": "PEAK",
+        "freshness": "LIVE",
+        "data_source": "Binance Spot / MTF",
+        "badges": ["FEE_SENSITIVE"],
+        "scanned_at_utc": "2026-12-29T14:00:00Z",
+    }
+    html_msg = tg.format_session_radar_setup_html(row, tracked_id="pa-radar12345")
+    assert "<script>" not in html_msg.lower()
+    assert "&lt;SCRIPT&gt;" in html_msg
+    assert "Entry" in html_msg and "TP2" in html_msg and "2,120.00" in html_msg
+    assert "#pa-radar12" in html_msg
+    assert "Paper only" in html_msg
+
+    # Unmocked HTTP send is hard-blocked in pytest
+    assert tg.send_session_radar_batch([row]) == {"sent": 0, "skipped_dedup": 0, "skipped_unapproved": 0, "errors": []}
+
+    # Mocked send respects APPROVED_PAPER gate, opt-out env, and 180m fingerprint dedup
+    clean_row = dict(row, symbol="ETHUSDT")
+    blocked_row = dict(clean_row, symbol="DOGEUSDT", verdict="NO_TRADE")
+    sent_calls = []
+    monkeypatch.setattr(tg, "_is_blocked_in_pytest", lambda: False)
+    monkeypatch.setattr(tg, "_already_sent", lambda sym, sig, within_minutes: (sym.upper(), sig.upper()) in tg._MEM_SENT_TS)
+
+    def _fake_send(sym, tag, msg, **kw):
+        sent_calls.append((sym, tag, msg, kw))
+        tg._log_sent(sym, tag, msg, True)
+        return {"sent": True, "reason": "sent"}
+
+    monkeypatch.setattr(tg, "send_paper_lifecycle_text", _fake_send)
+    monkeypatch.setenv("TELEGRAM_SESSION_RADAR_ALERTS", "false")
+    assert tg.send_session_radar_batch([clean_row])["sent"] == 0
+    monkeypatch.delenv("TELEGRAM_SESSION_RADAR_ALERTS", raising=False)
+
+    r1 = tg.send_session_radar_batch([clean_row, blocked_row], tracked_ids={"CRYPTO:ETHUSDT:LONG": "pa-r1"})
+    assert r1["sent"] == 1 and r1["skipped_unapproved"] == 1 and r1["skipped_dedup"] == 0
+    assert sent_calls[0][1].startswith("SR_CRYPTO_ETHUSDT_LONG_1H_")
+    assert "#pa-r1" in sent_calls[0][2]
+    assert sent_calls[0][3].get("parse_mode") == "HTML"
+
+    r2 = tg.send_session_radar_batch([clean_row])
+    assert r2["sent"] == 0 and r2["skipped_dedup"] == 1
+
+    # /radar command reads cached snapshot cleanly and /help advertises it
+    assert "/radar" in tg_cmd.handle_telegram_command("/help")
+    monkeypatch.setattr(
+        "agents.market_intelligence.session_radar.build_session_radar_snapshot",
+        lambda: {
+            "posture": "ACTIONABLE",
+            "ist_clock": "19:30 IST",
+            "scanned_at_ist": "29 Dec, 19:20 IST",
+            "markets": [{"label": "Crypto", "status": "PEAK"}],
+            "top_setups": [clean_row],
+        },
+    )
+    reply = tg_cmd.handle_telegram_command("/radar")
+    assert "Session Radar (19:30 IST)" in reply
+    assert "ETHUSDT LONG 1H" in reply
+    assert "Paper tracking only" in reply

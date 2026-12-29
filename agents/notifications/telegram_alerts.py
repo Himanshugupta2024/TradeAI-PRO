@@ -17,10 +17,12 @@ The module silently no-ops if env vars are missing — safe to deploy.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import quote
 
 import requests
 
@@ -28,6 +30,9 @@ from db.connection import SessionLocal
 from db.models import TelegramAlertLog
 
 logger = logging.getLogger(__name__)
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+_DEFAULT_DASHBOARD_URL = "https://tradeai-pro.tradingpro.workers.dev"
 
 _BOT_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
 _CHAT_ID     = os.getenv("TELEGRAM_CHAT_ID", "")
@@ -57,6 +62,239 @@ _LIFECYCLE_EMOJI = {
     "LIQUIDATED": "💥",
     "BE_TRAIL_EXIT": "⚖️",
 }
+_LIFECYCLE_TITLES = {
+    "REGISTERED": "NEW PAPER TRADE",
+    "ENTRY_TRIGGERED": "ENTRY TRIGGERED",
+    "TP1_HIT": "TP1 HIT · SL → BE",
+    "TP2_HIT": "TP2 HIT · FULL TARGET",
+    "SL_HIT": "STOP LOSS HIT",
+    "LIQUIDATED": "LIQUIDATED (PAPER)",
+    "BE_TRAIL_EXIT": "BE / TRAIL EXIT",
+    "MANUAL_EXIT": "MANUAL EXIT",
+    "PENDING": "NEW PAPER SETUP",
+    "ACTIVE": "ACTIVE PAPER TRADE",
+}
+_CLOSED_STATUSES = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "EXPIRED"}
+
+
+def _is_blocked_in_pytest() -> bool:
+    """Block unmocked outbound Telegram HTTP during pytest runs so test data never hits live channels."""
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    if os.getenv("TELEGRAM_ALLOW_TEST_HTTP", "") == "1":
+        return False
+    return getattr(requests.post, "__module__", "").startswith("requests")
+
+
+def _fmt_tg_price(val: object, symbol: str = "") -> str:
+    try:
+        num = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "—"
+    if num != num:  # NaN
+        return "—"
+    sym_u = str(symbol or "").upper()
+    if ("/" in sym_u or sym_u.endswith("_USD")) and "JPY" not in sym_u and abs(num) < 20:
+        return f"{num:.5f}"
+    an = abs(num)
+    if an > 0 and an < 0.001:
+        return f"{num:.8f}"
+    if an < 0.1:
+        return f"{num:.5f}"
+    if an < 10:
+        return f"{num:.4f}"
+    return f"{num:,.2f}"
+
+
+def _fmt_event_ist(ts_raw: object = None) -> str:
+    dt: Optional[datetime] = None
+    if isinstance(ts_raw, str) and ts_raw.strip():
+        try:
+            dt = datetime.fromisoformat(ts_raw.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            dt = None
+    if dt is None:
+        dt = datetime.now(_IST)
+    return dt.astimezone(_IST).strftime("%d %b, %I:%M %p IST")
+
+
+def _resolve_market_bucket(alert: dict) -> str:
+    raw = str(alert.get("market") or "").strip().upper()
+    if raw in {"CRYPTO", "FOREX", "COMMODITY", "NSE", "FUTURES"}:
+        return raw
+    sym = str(alert.get("symbol") or "").upper()
+    if "/" in sym or sym.endswith("=X"):
+        return "FOREX"
+    if sym.endswith("USDT"):
+        return "CRYPTO"
+    if sym in {"GOLD", "SILVER", "CRUDEOIL", "BRENT", "NATURALGAS", "COPPER"}:
+        return "COMMODITY"
+    return raw or "PAPER"
+
+
+def _build_chart_reply_markup(alert: dict) -> Optional[dict]:
+    """Build an inline Open Chart button using a validated https:// base URL."""
+    base = os.getenv("TELEGRAM_DASHBOARD_BASE_URL", _DEFAULT_DASHBOARD_URL).strip().rstrip("/")
+    if not base.startswith("https://"):
+        return None
+    bucket = _resolve_market_bucket(alert)
+    sym = str(alert.get("symbol") or "").strip().upper()
+    tf = str(alert.get("timeframe") or "1h").strip().lower()
+    if tf == "1day":
+        tf = "1d"
+    if bucket == "CRYPTO" and sym:
+        url = f"{base}/crypto?symbol={quote(sym, safe='')}&tf={quote(tf, safe='')}"
+        label = f"📊 Open {sym} ({tf.upper()})"
+    elif bucket == "FOREX":
+        url = f"{base}/#forex"
+        label = f"📊 Open Forex Terminal"
+    elif bucket == "COMMODITY":
+        url = f"{base}/#commodity"
+        label = f"📊 Open Commodities"
+    else:
+        url = f"{base}/#portfolio"
+        label = "📊 Open Paper Desk"
+    return {"inline_keyboard": [[{"text": label, "url": url}]]}
+
+
+def format_lifecycle_event_html(alert: dict, ev: Optional[dict] = None) -> str:
+    """Format a structured, HTML-escaped Telegram card for paper lifecycle alerts (zero fabricated values)."""
+    ev = ev or {}
+    ev_type = str(ev.get("type") or alert.get("status") or "PENDING").upper()
+    emoji = _LIFECYCLE_EMOJI.get(ev_type, "🔔")
+    title = _LIFECYCLE_TITLES.get(ev_type, ev_type.replace("_", " "))
+    sym = str(alert.get("symbol") or "UNKNOWN").upper()
+    direction = str(alert.get("direction") or "LONG").upper()
+    dir_badge = "🟢 <b>LONG</b>" if direction == "LONG" else "🔴 <b>SHORT</b>"
+    tf = str(alert.get("timeframe") or "1h").upper()
+    bucket = _resolve_market_bucket(alert)
+    status = str(alert.get("status") or ev_type).upper()
+
+    entry_v = alert.get("entry")
+    orig_sl_v = alert.get("original_sl") if alert.get("original_sl") is not None else alert.get("current_sl")
+    curr_sl_v = alert.get("current_sl") if alert.get("current_sl") is not None else orig_sl_v
+    tp1_v = alert.get("tp1")
+    tp2_v = alert.get("tp2")
+
+    entry_f = float(entry_v) if entry_v is not None else 0.0
+    orig_sl_f = float(orig_sl_v) if orig_sl_v is not None else 0.0
+    risk_f = abs(entry_f - orig_sl_f) if (entry_f > 0 and orig_sl_f > 0) else 0.0
+    sl_pct = (risk_f / entry_f * 100.0) if entry_f > 0 and risk_f > 0 else None
+
+    be_active = bool(alert.get("breakeven_active"))
+    rr1 = alert.get("rr_tp1")
+    rr2 = alert.get("rr_tp2")
+
+    if be_active and ev_type in {"TP1_HIT", "BE_TRAIL_EXIT", "TP2_HIT"}:
+        sl_note = "BE locked"
+    elif sl_pct is not None:
+        sl_note = f"-{sl_pct:.2f}%"
+    else:
+        sl_note = ""
+
+    tp1_hit_flag = status in {"TP1_HIT", "TP2_HIT"} or ev_type == "TP1_HIT"
+    tp2_hit_flag = status == "TP2_HIT" or ev_type == "TP2_HIT"
+    tp1_note = f"1:{rr1}" if rr1 is not None else ""
+    if tp1_hit_flag:
+        tp1_note = f"{tp1_note} · HIT" if tp1_note else "HIT"
+    tp2_note = f"1:{rr2}" if rr2 is not None else ""
+    if tp2_hit_flag:
+        tp2_note = f"{tp2_note} · HIT" if tp2_note else "HIT"
+
+    entry_s = _fmt_tg_price(entry_v, sym)
+    sl_s = _fmt_tg_price(curr_sl_v, sym)
+    tp1_s = _fmt_tg_price(tp1_v, sym)
+    tp2_s = _fmt_tg_price(tp2_v, sym)
+    px_w = max(len(entry_s), len(sl_s), len(tp1_s), len(tp2_s))
+
+    table_lines = [
+        f"Entry : {entry_s.rjust(px_w)}",
+        f"SL    : {sl_s.rjust(px_w)}" + (f"  ({sl_note})" if sl_note else ""),
+        f"TP1   : {tp1_s.rjust(px_w)}" + (f"  ({tp1_note})" if tp1_note else ""),
+        f"TP2   : {tp2_s.rjust(px_w)}" + (f"  ({tp2_note})" if tp2_note else ""),
+    ]
+    pre_block = html.escape("\n".join(table_lines))
+
+    lines = [
+        f"{emoji} <b>{html.escape(title)}</b>",
+        f"<b>{html.escape(sym)}</b> · {dir_badge} · <code>{html.escape(tf)}</code> · {html.escape(bucket)}",
+        "",
+        f"<pre>{pre_block}</pre>",
+    ]
+
+    # Outcome / status detail line
+    cost_r_val: Optional[float] = None
+    cost_bps_val: Optional[float] = None
+    try:
+        from agents.execution.signal_lifecycle import _resolve_alert_cost_r
+
+        c_dec, _c_src, c_bps = _resolve_alert_cost_r(alert)
+        if c_dec is not None:
+            cost_r_val = float(c_dec)
+            cost_bps_val = c_bps
+    except Exception:
+        cost_r_val = None
+
+    if ev_type == "TP1_HIT":
+        scaled = max(0, min(90, int(alert.get("scaled_out_pct") or 0)))
+        if scaled > 0:
+            lines.append(f"📌 <b>{scaled}% booked</b> · Runner <b>{100 - scaled}% open</b> · SL → BE")
+        else:
+            lines.append("📌 Runner <b>100% open</b> (0% booked) · SL → fee-adj. BE")
+    elif ev_type in _CLOSED_STATUSES or (status in _CLOSED_STATUSES and alert.get("points_booked") is not None):
+        exit_px = ev.get("price")
+        pts_raw = alert.get("points_booked")
+        result_parts = []
+        if exit_px is not None:
+            result_parts.append(f"Exit <code>{html.escape(_fmt_tg_price(exit_px, sym))}</code>")
+        if pts_raw is not None:
+            pts_f = float(pts_raw)
+            ps = "+" if pts_f >= 0 else ""
+            result_parts.append(f"{ps}{_fmt_tg_price(pts_f, sym)} pts")
+        if result_parts:
+            lines.append("📌 " + " · ".join(result_parts))
+        if pts_raw is not None and risk_f > 0:
+            gr = float(pts_raw) / risk_f
+            r_parts = [f"Gross <b>{gr:+.2f}R</b>"]
+            if cost_r_val is not None:
+                nr = gr - cost_r_val
+                r_parts.append(f"Net* <b>{nr:+.2f}R</b>")
+            r_parts.append("Rem 0%")
+            lines.append("📊 " + " · ".join(r_parts))
+    elif ev_type == "ENTRY_TRIGGERED":
+        if ev.get("price") is not None:
+            lines.append(f"📌 Filled @ <code>{html.escape(_fmt_tg_price(ev.get('price'), sym))}</code> (paper)")
+
+    # Real strategy / trail / regime / quality context (omit blanks & UNKNOWN)
+    ctx_parts = []
+    strat = str(alert.get("strategy_variant") or "").strip().upper()
+    trail = str(alert.get("trail_mode") or "").strip().upper()
+    if strat and strat != "UNKNOWN":
+        ctx_parts.append(f"{strat} · {trail}" if trail else strat)
+    elif trail:
+        ctx_parts.append(f"Trail {trail}")
+    reg = str(alert.get("regime_at_entry") or "").strip().upper()
+    if reg and reg not in {"UNKNOWN", "NONE"}:
+        ctx_parts.append(f"Regime: {reg}")
+    qs = alert.get("quality_score")
+    if isinstance(qs, (int, float)) and float(qs) > 0:
+        ctx_parts.append(f"QS {float(qs):.0f}")
+    if ctx_parts:
+        lines.append("⚙️ " + html.escape(" | ".join(ctx_parts)))
+
+    if cost_r_val is not None and cost_r_val > 0.20:
+        bps_txt = f" ({cost_bps_val:.0f} bps fee)" if cost_bps_val is not None else ""
+        sl_txt = f" · SL {sl_pct:.2f}%" if sl_pct is not None else ""
+        lines.append(f"⚠️ <i>High cost drag: {cost_r_val:.2f}R{html.escape(bps_txt)}{html.escape(sl_txt)}</i>")
+
+    aid_short = str(alert.get("id") or "").strip()[:10]
+    ts_str = _fmt_event_ist(ev.get("timestamp") or alert.get("updated_at") or alert.get("created_at"))
+    id_part = f" · <code>#{html.escape(aid_short)}</code>" if aid_short else ""
+    lines.append(f"🕐 {html.escape(ts_str)}{id_part}")
+    lines.append("<i>TradeAI PRO · Paper only (not financial advice)</i>")
+    return "\n".join(lines)
 
 
 def is_configured() -> bool:
@@ -67,6 +305,11 @@ def is_configured() -> bool:
 def is_lifecycle_auto_push_enabled() -> bool:
     """Opt-out switch for automatic paper lifecycle Telegram pushes."""
     return os.getenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def is_session_radar_alerts_enabled() -> bool:
+    """Opt-out switch for Session Radar APPROVED_PAPER Telegram alerts."""
+    return os.getenv("TELEGRAM_SESSION_RADAR_ALERTS", "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _already_sent(symbol: str, signal: str, within_minutes: int) -> bool:
@@ -134,7 +377,7 @@ def send_signal_alert(
     Returns True if sent successfully, False otherwise.
     Silently returns False if not configured or disabled.
     """
-    if not _ENABLED or not is_configured():
+    if not _ENABLED or not is_configured() or _is_blocked_in_pytest():
         return False
 
     # Dedup — skip if same signal sent for this coin recently
@@ -200,7 +443,7 @@ def send_signal_alert(
 
 def send_whale_alert(symbol: str, price: float, volume_spike: float) -> bool:
     """Send a whale/volume spike alert (2x+ volume)."""
-    if not _ENABLED or not is_configured():
+    if not _ENABLED or not is_configured() or _is_blocked_in_pytest():
         return False
 
     if _already_sent(symbol, f"WHALE_{symbol}", within_minutes=30):
@@ -236,7 +479,7 @@ def send_whale_alert(symbol: str, price: float, volume_spike: float) -> bool:
 
 def send_meme_season_alert(index: float, status: str) -> bool:
     """Alert when Meme Season activates or ends."""
-    if not _ENABLED or not is_configured():
+    if not _ENABLED or not is_configured() or _is_blocked_in_pytest():
         return False
 
     if _already_sent("GLOBAL", "MEME_SEASON", within_minutes=360):
@@ -265,23 +508,40 @@ def send_meme_season_alert(index: float, status: str) -> bool:
     return delivered
 
 
-def send_paper_lifecycle_text(symbol: str, event_tag: str, message: str) -> dict:
+def send_paper_lifecycle_text(
+    symbol: str,
+    event_tag: str,
+    message: str,
+    *,
+    parse_mode: Optional[str] = None,
+    reply_markup: Optional[dict] = None,
+) -> dict:
     """
     Send a formatted paper signal/TP1/TP2 card via Telegram Bot API.
-    Returns honest status dict — silently no-ops when env vars are unset.
+    Returns honest status dict — silently no-ops when env vars are unset or inside unmocked pytest.
     """
     if not is_configured():
         return {"sent": False, "reason": "not_configured"}
     if not _ENABLED:
         return {"sent": False, "reason": "disabled"}
+    if _is_blocked_in_pytest():
+        return {"sent": False, "reason": "blocked_in_pytest"}
 
     url = f"{_API_BASE}{_BOT_TOKEN}/sendMessage"
+    payload: dict = {"chat_id": _CHAT_ID, "text": str(message)[:3800], "disable_web_page_preview": True}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     try:
-        resp = requests.post(
-            url,
-            json={"chat_id": _CHAT_ID, "text": str(message)[:3800]},
-            timeout=10,
-        )
+        resp = requests.post(url, json=payload, timeout=10)
+        if resp.status_code == 400 and (parse_mode or reply_markup):
+            # Safe fallback: retry plain text without markup so an alert is never dropped
+            resp = requests.post(
+                url,
+                json={"chat_id": _CHAT_ID, "text": str(message)[:3800], "disable_web_page_preview": True},
+                timeout=10,
+            )
         resp.raise_for_status()
         _log_sent(symbol, event_tag, message, True)
         return {"sent": True, "reason": "sent"}
@@ -295,6 +555,8 @@ def send_chat_reply(chat_id: str | int, message: str) -> dict:
     """Send a plain-text reply to a specific authorized Telegram chat/channel."""
     if not _BOT_TOKEN or not chat_id:
         return {"sent": False, "reason": "not_configured"}
+    if _is_blocked_in_pytest():
+        return {"sent": False, "reason": "blocked_in_pytest"}
     url = f"{_API_BASE}{_BOT_TOKEN}/sendMessage"
     try:
         resp = requests.post(
@@ -309,17 +571,127 @@ def send_chat_reply(chat_id: str | int, message: str) -> dict:
         return {"sent": False, "reason": str(exc)[:140]}
 
 
-def send_lifecycle_event_batch(alert: dict, new_events: list[dict]) -> int:
-    """Auto-push notable paper lifecycle transitions once per event."""
+def _is_real_lifecycle_text_fn() -> bool:
+    return getattr(send_paper_lifecycle_text, "__module__", "") == __name__
+
+
+def build_alert_snapshot_png(
+    alert: dict,
+    *,
+    candles: Optional[list[dict]] = None,
+    event_type: Optional[str] = None,
+    fetch_live: bool = True,
+) -> Optional[bytes]:
+    """Render a TradingView-style dark PNG snapshot for a paper alert (zero fabricated candles)."""
+    try:
+        from agents.notifications.chart_snapshot import (
+            fetch_candles_for_snapshot,
+            render_trade_snapshot_png,
+        )
+
+        bars = list(candles) if candles is not None else []
+        src = "LIVE_BARS" if bars else ""
+        if not bars and fetch_live and not os.getenv("PYTEST_CURRENT_TEST"):
+            bars, src = fetch_candles_for_snapshot(alert)
+        return render_trade_snapshot_png(
+            alert,
+            bars,
+            event_type=event_type,
+            source_label=src,
+        )
+    except Exception as exc:
+        logger.debug("Chart snapshot render failed for %s: %s", alert.get("symbol"), exc)
+        return None
+
+
+def send_paper_lifecycle_photo(
+    symbol: str,
+    event_tag: str,
+    png_bytes: bytes,
+    caption_html: str,
+    *,
+    reply_markup: Optional[dict] = None,
+) -> dict:
+    """Send a TradingView-style PNG snapshot with HTML caption via Telegram Bot API sendPhoto."""
+    import json as _json
+
+    if not is_configured():
+        return {"sent": False, "reason": "not_configured"}
+    if not _ENABLED:
+        return {"sent": False, "reason": "disabled"}
+    if _is_blocked_in_pytest():
+        return {"sent": False, "reason": "blocked_in_pytest"}
+    if not png_bytes:
+        return send_paper_lifecycle_text(symbol, event_tag, caption_html, parse_mode="HTML", reply_markup=reply_markup)
+
+    url = f"{_API_BASE}{_BOT_TOKEN}/sendPhoto"
+    form_data: dict = {
+        "chat_id": str(_CHAT_ID),
+        "caption": str(caption_html)[:1024],
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        form_data["reply_markup"] = _json.dumps(reply_markup)
+    try:
+        resp = requests.post(
+            url,
+            data=form_data,
+            files={"photo": (f"{str(symbol).upper()}_{str(event_tag).upper()}.png", png_bytes, "image/png")},
+            timeout=15,
+        )
+        if resp.status_code == 400 and ("parse_mode" in form_data or "reply_markup" in form_data):
+            # Retry photo without HTML/button if Telegram rejected markup
+            resp = requests.post(
+                url,
+                data={"chat_id": str(_CHAT_ID), "caption": str(caption_html)[:1024]},
+                files={"photo": (f"{str(symbol).upper()}.png", png_bytes, "image/png")},
+                timeout=15,
+            )
+        resp.raise_for_status()
+        _log_sent(symbol, event_tag, caption_html, True)
+        return {"sent": True, "reason": "sent_photo"}
+    except Exception as exc:
+        logger.warning("Telegram sendPhoto failed (%s %s), falling back to text: %s", symbol, event_tag, exc)
+        return send_paper_lifecycle_text(symbol, event_tag, caption_html, parse_mode="HTML", reply_markup=reply_markup)
+
+
+def send_trade_opened_alert(
+    alert: dict,
+    *,
+    candles: Optional[list[dict]] = None,
+) -> dict:
+    """Auto-push a TradingView-style snapshot + HTML card whenever a new paper trade is placed."""
+    if not _ENABLED or not is_configured() or not is_lifecycle_auto_push_enabled():
+        return {"sent": False, "reason": "disabled_or_unconfigured"}
+    if not isinstance(alert, dict):
+        return {"sent": False, "reason": "invalid_alert"}
+
+    sym = str(alert.get("symbol") or "UNKNOWN").upper()
+    aid = str(alert.get("id") or "").strip()
+    dedup_tag = f"LC_{aid}_REGISTERED" if aid else f"LC_{sym}_REGISTERED"
+    if _already_sent(sym, dedup_tag, within_minutes=1440):
+        return {"sent": False, "reason": "dedup"}
+
+    ev = {"type": "REGISTERED", "price": alert.get("entry"), "timestamp": alert.get("created_at")}
+    caption_html = format_lifecycle_event_html(alert, ev)
+    markup = _build_chart_reply_markup(alert)
+    png_bytes = build_alert_snapshot_png(alert, candles=candles, event_type="NEW PAPER TRADE")
+    if png_bytes:
+        return send_paper_lifecycle_photo(sym, dedup_tag, png_bytes, caption_html, reply_markup=markup)
+    return send_paper_lifecycle_text(sym, dedup_tag, caption_html, parse_mode="HTML", reply_markup=markup)
+
+
+def send_lifecycle_event_batch(alert: dict, new_events: list[dict], *, attach_snapshot: bool = True) -> int:
+    """Auto-push notable paper lifecycle transitions once per event (with chart snapshot)."""
     if not _ENABLED or not is_configured() or not is_lifecycle_auto_push_enabled():
         return 0
     if not isinstance(alert, dict) or not new_events:
         return 0
 
     sym = str(alert.get("symbol") or "UNKNOWN").upper()
-    direction = str(alert.get("direction") or "LONG").upper()
-    tf = str(alert.get("timeframe") or "1h").upper()
     aid = str(alert.get("id") or "")
+    markup = _build_chart_reply_markup(alert)
+    want_photo = bool(attach_snapshot and _is_real_lifecycle_text_fn() and not os.getenv("PYTEST_CURRENT_TEST"))
     sent_count = 0
 
     for ev in new_events:
@@ -329,15 +701,126 @@ def send_lifecycle_event_batch(alert: dict, new_events: list[dict]) -> int:
         dedup_tag = f"LC_{aid}_{ev_type}" if aid else f"LC_{ev_type}"
         if _already_sent(sym, dedup_tag, within_minutes=1440):
             continue
-        emoji = _LIFECYCLE_EMOJI.get(ev_type, "🔔")
-        msg_body = str((ev or {}).get("message") or f"{sym} {direction} {ev_type}")
-        text = (
-            f"{emoji} {sym} {direction} · {tf} ({ev_type})\n"
-            f"{msg_body}\n"
-            f"Entry: {alert.get('entry')} | SL: {alert.get('current_sl')} | TP1: {alert.get('tp1')} | TP2: {alert.get('tp2')}\n"
-            f"TradeAI PRO · Paper lifecycle alert (not financial advice)"
-        )
-        res = send_paper_lifecycle_text(sym, dedup_tag, text)
+        text_html = format_lifecycle_event_html(alert, ev)
+        if want_photo:
+            png_bytes = build_alert_snapshot_png(alert, event_type=ev_type)
+            if png_bytes:
+                res = send_paper_lifecycle_photo(sym, dedup_tag, png_bytes, text_html, reply_markup=markup)
+                if res.get("sent"):
+                    sent_count += 1
+                continue
+        try:
+            res = send_paper_lifecycle_text(sym, dedup_tag, text_html, parse_mode="HTML", reply_markup=markup)
+        except TypeError:
+            # Backward compatibility with monkeypatched 3-arg test doubles
+            res = send_paper_lifecycle_text(sym, dedup_tag, text_html)
         if res.get("sent"):
             sent_count += 1
     return sent_count
+
+
+def format_session_radar_setup_html(row: dict, *, tracked_id: Optional[str] = None) -> str:
+    """Format an APPROVED_PAPER Session Radar setup as an aligned HTML Telegram card."""
+    sym = str(row.get("symbol") or "UNKNOWN").upper()
+    market = str(row.get("market") or "GLOBAL").upper()
+    direction = str(row.get("direction") or "WATCH").upper()
+    dir_emoji = "🟢" if direction == "LONG" else ("🔴" if direction == "SHORT" else "📡")
+    tf = str(row.get("timeframe") or "1h").upper()
+    sess = str(row.get("session_status") or "LIVE").upper()
+    rr_val = row.get("rr")
+    score_val = row.get("score")
+
+    entry_s = _fmt_tg_price(row.get("entry"), sym)
+    sl_s = _fmt_tg_price(row.get("sl"), sym)
+    tp1_s = _fmt_tg_price(row.get("tp1"), sym)
+    tp2_raw = row.get("tp2")
+    tp2_s = _fmt_tg_price(tp2_raw, sym) if tp2_raw not in (None, "", 0, 0.0) else None
+    px_w = max(len(entry_s), len(sl_s), len(tp1_s), len(tp2_s) if tp2_s else 0)
+
+    tbl = [
+        f"Entry : {entry_s.rjust(px_w)}",
+        f"SL    : {sl_s.rjust(px_w)}",
+        f"TP1   : {tp1_s.rjust(px_w)}" + (f"  (1:{float(rr_val):.2f})" if isinstance(rr_val, (int, float)) else ""),
+    ]
+    if tp2_s:
+        tbl.append(f"TP2   : {tp2_s.rjust(px_w)}")
+    pre_block = html.escape("\n".join(tbl))
+
+    meta_parts = [f"Session: {sess}"]
+    if isinstance(score_val, (int, float)):
+        meta_parts.append(f"Score: {float(score_val):.0f}")
+    fresh = str(row.get("freshness") or "").upper()
+    if fresh:
+        meta_parts.append(fresh)
+    src = str(row.get("data_source") or "").strip()
+
+    lines = [
+        f"{dir_emoji} <b>SESSION RADAR · APPROVED (PAPER)</b>",
+        f"<b>{html.escape(sym)}</b> · {html.escape(direction)} · <code>{html.escape(tf)}</code> · {html.escape(market)}",
+        "",
+        f"<pre>{pre_block}</pre>",
+        f"📡 {html.escape(' · '.join(meta_parts))}",
+    ]
+    badges = [str(b) for b in (row.get("badges") or []) if b]
+    if badges:
+        lines.append(f"🏷 {html.escape(' · '.join(badges))}")
+    if src:
+        lines.append(f"🔎 <i>{html.escape(src)}</i>")
+    if tracked_id:
+        lines.append(f"📌 Auto-tracked <code>#{html.escape(str(tracked_id)[:10])}</code> (Entry/SL/TP live alerts ON)")
+    ts_str = _fmt_event_ist(row.get("scanned_at_utc"))
+    lines.append(f"🕐 {html.escape(ts_str)}")
+    lines.append("<i>TradeAI PRO · Paper only (not financial advice)</i>")
+    return "\n".join(lines)
+
+
+def send_session_radar_batch(
+    top_setups: list[dict],
+    *,
+    dedup_minutes: int = 180,
+    tracked_ids: Optional[dict[str, str]] = None,
+    max_per_scan: int = 5,
+) -> dict:
+    """Push new APPROVED_PAPER Session Radar setups to Telegram with fingerprint dedup."""
+    out = {"sent": 0, "skipped_dedup": 0, "skipped_unapproved": 0, "errors": []}
+    if not _ENABLED or not is_configured() or not is_session_radar_alerts_enabled():
+        return out
+    if _is_blocked_in_pytest():
+        return out
+    if not isinstance(top_setups, list) or not top_setups:
+        return out
+
+    tracked_map = tracked_ids or {}
+    for row in top_setups[: max(1, int(max_per_scan or 5))]:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("verdict") or "").upper() != "APPROVED_PAPER":
+            out["skipped_unapproved"] += 1
+            continue
+        market = str(row.get("market") or "GLOBAL").upper()
+        sym = str(row.get("symbol") or "").upper()
+        direction = str(row.get("direction") or "").upper()
+        tf = str(row.get("timeframe") or "1h").upper()
+        if not sym or direction not in ("LONG", "SHORT"):
+            out["skipped_unapproved"] += 1
+            continue
+        try:
+            entry_key = f"{float(row.get('entry') or 0.0):.6g}"
+        except (TypeError, ValueError):
+            entry_key = "0"
+        dedup_tag = f"SR_{market}_{sym}_{direction}_{tf}_{entry_key}"
+        if _already_sent(sym, dedup_tag, within_minutes=max(15, int(dedup_minutes))):
+            out["skipped_dedup"] += 1
+            continue
+        tr_id = tracked_map.get(f"{market}:{sym}:{direction}")
+        msg_html = format_session_radar_setup_html(row, tracked_id=tr_id)
+        markup = _build_chart_reply_markup({"market": market, "symbol": sym, "timeframe": tf.lower()})
+        try:
+            res = send_paper_lifecycle_text(sym, dedup_tag, msg_html, parse_mode="HTML", reply_markup=markup)
+        except TypeError:
+            res = send_paper_lifecycle_text(sym, dedup_tag, msg_html)
+        if res.get("sent"):
+            out["sent"] += 1
+        else:
+            out["errors"].append(f"{sym}: {res.get('reason', 'send_failed')}")
+    return out

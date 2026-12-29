@@ -483,9 +483,9 @@ async function runTests() {
     console.log('✓ Test 9 passed.');
 
     // ------------------------------------------------------------------------
-    // Test 10: market refresh is triggered when CRON_SECRET is configured
+    // Test 10: market refresh and session-radar tick are triggered when CRON_SECRET is configured
     // ------------------------------------------------------------------------
-    console.log('Test 10: market refresh is dispatched when CRON_SECRET is present...');
+    console.log('Test 10: market refresh + session-radar tick are dispatched when CRON_SECRET is present...');
     const refreshCalls = [];
     const refreshFetch = async (url, options = {}) => {
       refreshCalls.push({ url, options });
@@ -500,13 +500,20 @@ async function runTests() {
       at(12, 0)
     );
 
-    assert.strictEqual(refreshCalls.length, 2, 'keep-warm ping + market refresh call');
+    assert.strictEqual(refreshCalls.length, 3, 'keep-warm ping + market refresh + session-radar tick');
     const cronCall = refreshCalls.find((c) => String(c.url).includes('/api/cron/refresh'));
     assert.ok(cronCall, 'must trigger /api/cron/refresh');
     assert.strictEqual(cronCall.options.method, 'POST');
     assert.strictEqual(cronCall.options.headers['X-Cron-Secret'], 'test-secret-123');
     assert.strictEqual(cronCall.options.headers['User-Agent'], 'TradeAI-Cloudflare-Cron-Refresh/1.0');
     assert.strictEqual(refreshResult.refresh.ok, true);
+
+    const radarTickCall = refreshCalls.find((c) => String(c.url).includes('/api/cron/session-radar-tick'));
+    assert.ok(radarTickCall, 'must trigger /api/cron/session-radar-tick');
+    assert.strictEqual(radarTickCall.options.method, 'POST');
+    assert.strictEqual(radarTickCall.options.headers['X-Cron-Secret'], 'test-secret-123');
+    assert.strictEqual(radarTickCall.options.headers['User-Agent'], 'TradeAI-Cloudflare-Cron-RadarTick/1.0');
+    assert.strictEqual(refreshResult.radarTick.ok, true);
     console.log('✓ Test 10 passed.');
 
     // ------------------------------------------------------------------------

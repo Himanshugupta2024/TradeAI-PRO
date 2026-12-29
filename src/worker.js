@@ -1604,6 +1604,7 @@ export async function handleScheduled(event, env, ctx, fetchFn = fetch, now = ne
 
     // Trigger single-flight live market refresh on Render backend during market hours
     let refresh = null;
+    let radarTick = null;
     if (env && env.CRON_SECRET) {
       const cronUrl = `${BACKEND_ORIGIN}/api/cron/refresh`;
       try {
@@ -1619,6 +1620,21 @@ export async function handleScheduled(event, env, ctx, fetchFn = fetch, now = ne
         refresh = { ok: rRes.ok, status: rRes.status };
       } catch (refErr) {
         console.warn(`[cron] Market refresh trigger to ${cronUrl} non-fatal error:`, refErr);
+      }
+
+      const radarTickUrl = `${BACKEND_ORIGIN}/api/cron/session-radar-tick`;
+      try {
+        const rtRes = await fetchFn(radarTickUrl, {
+          method: "POST",
+          headers: {
+            "User-Agent": "TradeAI-Cloudflare-Cron-RadarTick/1.0",
+            "Accept": "application/json",
+            "X-Cron-Secret": env.CRON_SECRET,
+          },
+        });
+        radarTick = { ok: rtRes.ok, status: rtRes.status };
+      } catch (rtErr) {
+        console.warn(`[cron] Session Radar tick to ${radarTickUrl} non-fatal error:`, rtErr);
       }
     } else {
       console.error(
@@ -1643,7 +1659,7 @@ export async function handleScheduled(event, env, ctx, fetchFn = fetch, now = ne
     }
 
     const cycle = await dispatchAutonomousCycle(env, fetchFn, now, event?.cron);
-    return { ok: res.ok, status: res.status, url: healthUrl, refresh, warm, cycle };
+    return { ok: res.ok, status: res.status, url: healthUrl, refresh, radarTick, warm, cycle };
   } catch (err) {
     console.error(`[cron] Health ping to ${healthUrl} failed:`, err);
     throw err;

@@ -542,6 +542,7 @@ def _normalize_forex_rows(
             "entry": _safe_float(s.get("entry") or s.get("entry_price")),
             "sl": _safe_float(s.get("sl") or s.get("stop_loss")),
             "tp1": _safe_float(s.get("tp1") or s.get("take_profit")),
+            "tp2": _safe_float(s.get("tp2") or s.get("target_2")),
             "rr": round(rr, 2) if rr is not None else None,
             "verdict": "APPROVED_PAPER" if is_approved else "NO_TRADE",
             "score": _rank_score(market_info["status"], float(s.get("strength_score") or 50.0), rr, event_caution=ev_caution),
@@ -585,6 +586,7 @@ def _normalize_mtf_rows(
         ltp_ref = _safe_float(s.get("ltp") if market_key == "CRYPTO" else s.get("ltp_usd"))
         sl = _safe_float(rs.get("stop_loss") or active.get("sl") or active.get("invalidation"))
         tp1 = _safe_float(rs.get("target_price") or active.get("tp1") or active.get("primary_target"))
+        tp2 = _safe_float(rs.get("target_2") or rs.get("tp2") or active.get("tp2") or active.get("secondary_target"))
         raw_dir = str(active.get("direction") or checklist.get("direction") or "—").upper()
         direction = "LONG" if raw_dir in ("LONG", "BULLISH") else ("SHORT" if raw_dir in ("SHORT", "BEARISH") else raw_dir)
         dist_pct = (abs(entry - ltp_ref) / ltp_ref * 100.0) if (entry is not None and ltp_ref is not None and ltp_ref > 0) else None
@@ -632,6 +634,7 @@ def _normalize_mtf_rows(
             "dist_pct": round(dist_pct, 2) if dist_pct is not None else None,
             "sl": sl,
             "tp1": tp1,
+            "tp2": tp2,
             "rr": round(rr, 2) if rr is not None else None,
             "verdict": "APPROVED_PAPER" if is_approved else "NO_TRADE",
             "score": _rank_score(market_info["status"], base_score, rr, event_caution=ev_caution),
@@ -674,6 +677,7 @@ def _normalize_nse_rows(intel: Dict[str, Any], market_info: Dict[str, Any]) -> t
             "entry": _safe_float(s.get("entry") or s.get("entry_price") or s.get("price")),
             "sl": _safe_float(s.get("sl") or s.get("stop_loss")),
             "tp1": _safe_float(s.get("tp1") or s.get("target") or s.get("target_price")),
+            "tp2": _safe_float(s.get("tp2") or s.get("target_2")),
             "rr": round(rr, 2) if rr is not None else None,
             "verdict": "APPROVED_PAPER" if is_approved else "NO_TRADE",
             "score": _rank_score(market_info["status"], score, rr),
@@ -1011,3 +1015,152 @@ def run_session_radar_scan(
     out = _filter_snapshot_by_visibility(snapshot, matrix)
     out["cooldown_remaining_sec"] = int(COOLDOWN_SEC) if not ignore_cooldown else 0
     return out
+
+
+def _is_auto_track_enabled(override: Optional[bool] = None) -> bool:
+    if override is not None:
+        return bool(override)
+    import os
+
+    return os.getenv("SESSION_RADAR_AUTO_TRACK", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def dispatch_session_radar_side_effects(
+    snapshot: Dict[str, Any],
+    *,
+    auto_track: Optional[bool] = None,
+    send_telegram: bool = True,
+    dedup_minutes: Optional[int] = None,
+    max_open_global: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Dispatch APPROVED_PAPER Session Radar setups to Telegram and optional paper lifecycle tracking.
+
+    Strictly skips when snapshot is throttled, market is admin-disabled, open cap (default 5)
+    is reached, or matching (market, symbol, direction) is already open.
+    """
+    result: Dict[str, Any] = {
+        "sent": 0,
+        "skipped_dedup": 0,
+        "auto_tracked": 0,
+        "skipped_track": [],
+        "errors": [],
+        "tracked_ids": {},
+    }
+    if not isinstance(snapshot, dict) or snapshot.get("throttled"):
+        result["skipped_reason"] = "throttled_or_empty"
+        return result
+
+    top_setups = [dict(r) for r in (snapshot.get("top_setups") or []) if isinstance(r, dict)]
+    if not top_setups:
+        return result
+
+    import os
+    from agents.execution.market_control import is_market_enabled
+
+    eligible: List[Dict[str, Any]] = []
+    scanned_at_utc = snapshot.get("scanned_at_utc")
+    for row in top_setups:
+        if str(row.get("verdict") or "").upper() != "APPROVED_PAPER":
+            continue
+        mkey = str(row.get("market") or "").upper()
+        try:
+            if not is_market_enabled(mkey):
+                continue
+        except Exception:
+            continue
+        if scanned_at_utc and not row.get("scanned_at_utc"):
+            row["scanned_at_utc"] = scanned_at_utc
+        eligible.append(row)
+
+    if not eligible:
+        return result
+
+    tracked_ids: Dict[str, str] = {}
+    if _is_auto_track_enabled(auto_track):
+        try:
+            from agents.execution.signal_lifecycle import list_paper_alerts, track_paper_signal
+
+            cap = max(1, int(max_open_global if max_open_global is not None else os.getenv("PAPER_MAX_OPEN_GLOBAL", "5")))
+            open_rows = [
+                a for a in (list_paper_alerts(limit=50).get("alerts") or [])
+                if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
+            ]
+            open_count = len(open_rows)
+            open_keys = {
+                (
+                    str(a.get("market") or "").upper(),
+                    str(a.get("symbol") or "").upper(),
+                    str(a.get("direction") or "").upper(),
+                )
+                for a in open_rows
+            }
+            for row in eligible:
+                mkey = str(row.get("market") or "").upper()
+                sym = str(row.get("symbol") or "").upper()
+                direction = str(row.get("direction") or "").upper()
+                if direction not in ("LONG", "SHORT"):
+                    continue
+                key = (mkey, sym, direction)
+                if key in open_keys:
+                    result["skipped_track"].append(f"{sym}:already_open")
+                    continue
+                if open_count >= cap:
+                    result["skipped_track"].append(f"{sym}:max_open_cap({cap})")
+                    continue
+                entry_v = _safe_float(row.get("entry"))
+                sl_v = _safe_float(row.get("sl"))
+                tp1_v = _safe_float(row.get("tp1"))
+                if entry_v is None or sl_v is None or tp1_v is None:
+                    result["skipped_track"].append(f"{sym}:missing_levels")
+                    continue
+                tf_raw = str(row.get("timeframe") or "1h").lower().split("/")[0]
+                if tf_raw not in ("15m", "30m", "1h", "4h", "1d"):
+                    tf_raw = "1h"
+                payload: Dict[str, Any] = {
+                    "symbol": sym,
+                    "market": mkey,
+                    "direction": direction,
+                    "timeframe": tf_raw,
+                    "entry": entry_v,
+                    "sl": sl_v,
+                    "tp1": tp1_v,
+                    "strategy_variant": "SESSION_RADAR",
+                    "regime_at_entry": str(row.get("session_status") or "UNKNOWN"),
+                }
+                tp2_v = _safe_float(row.get("tp2"))
+                if tp2_v is not None and tp2_v > 0:
+                    payload["tp2"] = tp2_v
+                ltp_ref = _safe_float(row.get("ltp_ref"))
+                if ltp_ref is not None and ltp_ref > 0:
+                    payload["current_price"] = ltp_ref
+                try:
+                    alert = track_paper_signal(payload)
+                    aid = str(alert.get("id") or "")
+                    if aid:
+                        tracked_ids[f"{mkey}:{sym}:{direction}"] = aid
+                    open_keys.add(key)
+                    open_count += 1
+                    result["auto_tracked"] += 1
+                except ValueError as val_exc:
+                    result["skipped_track"].append(f"{sym}:{str(val_exc)[:80]}")
+        except Exception as tr_exc:
+            result["errors"].append(f"auto_track: {str(tr_exc)[:120]}")
+            logger.warning("[SessionRadar] Auto-track batch error: %s", tr_exc)
+
+    result["tracked_ids"] = tracked_ids
+    if send_telegram:
+        try:
+            from agents.notifications.telegram_alerts import send_session_radar_batch
+
+            dd_min = int(dedup_minutes if dedup_minutes is not None else os.getenv("SESSION_RADAR_TG_DEDUP_MINUTES", "180"))
+            tg_res = send_session_radar_batch(eligible, dedup_minutes=dd_min, tracked_ids=tracked_ids)
+            result["sent"] = int(tg_res.get("sent") or 0)
+            result["skipped_dedup"] = int(tg_res.get("skipped_dedup") or 0)
+            if tg_res.get("errors"):
+                result["errors"].extend(tg_res["errors"])
+        except Exception as tg_exc:
+            result["errors"].append(f"telegram: {str(tg_exc)[:120]}")
+            logger.warning("[SessionRadar] Telegram dispatch error: %s", tg_exc)
+
+    return result

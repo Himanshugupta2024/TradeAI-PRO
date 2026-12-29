@@ -638,3 +638,168 @@ def test_far_from_ltp_ob_zone_demoted_to_blocked():
     assert [r["symbol"] for r in blocked] == ["CRUDEOIL"]  # 15.7% away > 5%
     assert "FAR_FROM_LTP" in blocked[0]["reason_codes"][0]
     assert "FAR_OB" in blocked[0]["badges"]
+
+
+def test_tp2_propagated_across_all_normalizers():
+    mkt_open = {"is_open": True, "status": "PEAK", "event_risk": {}}
+    fx_top, _ = sr._normalize_forex_rows(
+        [{"symbol": "EUR/USD", "direction": "LONG", "status": "QUALIFIED", "rr_ratio": 2.0, "entry": 1.08, "sl": 1.075, "tp1": 1.09, "tp2": 1.095, "strength_score": 80}],
+        mkt_open,
+    )
+    mtf_top, _ = sr._normalize_mtf_rows(
+        "CRYPTO",
+        [
+            {
+                "symbol": "BTCUSDT",
+                "exec_tf": "1h",
+                "status": "ok",
+                "decision": "APPROVED_PAPER",
+                "ltp": 50000.0,
+                "ltf_15m": {"active_setup": {"direction": "BULLISH", "entry": 50000.0, "sl": 49500.0, "tp1": 51000.0, "tp2": 51500.0}},
+                "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
+                "data_quality": {"freshness": "LIVE"},
+            }
+        ],
+        mkt_open,
+        "Binance Spot",
+    )
+    nse_top, _ = sr._normalize_nse_rows(
+        {"top_setups": [{"symbol": "INFY", "direction": "LONG", "entry": 1500, "sl": 1480, "tp1": 1540, "tp2": 1560, "rr_ratio": 2.0, "composite_score": 78}]},
+        mkt_open,
+    )
+    assert fx_top[0]["tp2"] == 1.095
+    assert mtf_top[0]["tp2"] == 51500.0
+    assert nse_top[0]["tp2"] == 1560.0
+
+
+def test_dispatch_side_effects_respects_gates_caps_and_dedup(monkeypatch):
+    monkeypatch.setattr(
+        "agents.execution.market_control.is_market_enabled",
+        lambda m: str(m).upper() != "NSE",
+    )
+    existing_open = [
+        {"id": "o1", "market": "CRYPTO", "symbol": "BTCUSDT", "direction": "LONG", "status": "ACTIVE"},
+        {"id": "o2", "market": "FOREX", "symbol": "GBP/USD", "direction": "SHORT", "status": "PENDING"},
+        {"id": "o3", "market": "COMMODITY", "symbol": "GOLD", "direction": "LONG", "status": "TP1_HIT"},
+        {"id": "o4", "market": "CRYPTO", "symbol": "ADAUSDT", "direction": "LONG", "status": "ACTIVE"},
+    ]
+    tracked_calls = []
+    tg_calls = []
+
+    monkeypatch.setattr("agents.execution.signal_lifecycle.list_paper_alerts", lambda limit=50: {"alerts": list(existing_open)})
+    monkeypatch.setattr(
+        "agents.execution.signal_lifecycle.track_paper_signal",
+        lambda payload: tracked_calls.append(payload) or {"id": f"new-{len(tracked_calls)}"},
+    )
+    monkeypatch.setattr(
+        "agents.notifications.telegram_alerts.send_session_radar_batch",
+        lambda setups, dedup_minutes=180, tracked_ids=None: tg_calls.append((setups, dedup_minutes, tracked_ids)) or {"sent": 1, "skipped_dedup": 0, "errors": []},
+    )
+
+    # Throttled snapshot is completely ignored
+    th = sr.dispatch_session_radar_side_effects({"throttled": True, "top_setups": [{"market": "CRYPTO", "symbol": "ETHUSDT", "direction": "LONG", "verdict": "APPROVED_PAPER"}]})
+    assert th["skipped_reason"] == "throttled_or_empty"
+    assert tracked_calls == [] and tg_calls == []
+
+    snap = {
+        "scanned_at_utc": "2026-12-29T14:00:00+00:00",
+        "top_setups": [
+            # Disabled NSE -> dropped before tracking/Telegram
+            {"market": "NSE", "symbol": "RELIANCE", "direction": "LONG", "verdict": "APPROVED_PAPER", "entry": 1300, "sl": 1270, "tp1": 1360},
+            # WATCH/NO_TRADE -> dropped
+            {"market": "CRYPTO", "symbol": "DOGEUSDT", "direction": "LONG", "verdict": "NO_TRADE", "entry": 0.25, "sl": 0.24, "tp1": 0.28},
+            # Duplicate open (CRYPTO, BTCUSDT, LONG) -> skip tracking
+            {"market": "CRYPTO", "symbol": "BTCUSDT", "direction": "LONG", "verdict": "APPROVED_PAPER", "timeframe": "1h", "entry": 50000, "sl": 49500, "tp1": 51000},
+            # Valid 5th slot -> tracked!
+            {"market": "CRYPTO", "symbol": "ETHUSDT", "direction": "LONG", "verdict": "APPROVED_PAPER", "timeframe": "1h", "entry": 2000, "ltp_ref": 2005, "sl": 1960, "tp1": 2080, "tp2": 2120, "session_status": "PEAK"},
+            # 6th slot -> blocked by max_open_global=5 cap
+            {"market": "FOREX", "symbol": "EUR/USD", "direction": "SHORT", "verdict": "APPROVED_PAPER", "timeframe": "4h", "entry": 1.08, "sl": 1.085, "tp1": 1.07},
+        ],
+    }
+    out = sr.dispatch_session_radar_side_effects(snap, auto_track=True, send_telegram=True, max_open_global=5)
+    assert out["auto_tracked"] == 1
+    assert out["sent"] == 1
+    assert len(tracked_calls) == 1
+    assert tracked_calls[0]["symbol"] == "ETHUSDT"
+    assert tracked_calls[0]["tp2"] == 2120.0
+    assert tracked_calls[0]["current_price"] == 2005.0
+    assert tracked_calls[0]["strategy_variant"] == "SESSION_RADAR"
+    assert "BTCUSDT:already_open" in out["skipped_track"]
+    assert "EUR/USD:max_open_cap(5)" in out["skipped_track"]
+    # Telegram only received non-NSE APPROVED_PAPER rows, with tracked_id wired for ETHUSDT
+    assert [r["symbol"] for r in tg_calls[0][0]] == ["BTCUSDT", "ETHUSDT", "EUR/USD"]
+    assert tg_calls[0][2] == {"CRYPTO:ETHUSDT:LONG": "new-1"}
+
+
+def test_cron_session_radar_tick_auth_freshness_and_sweep(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.routers.session_radar import router
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+
+    # 1. Fail-closed 503 when CRON_SECRET unset
+    monkeypatch.delenv("CRON_SECRET", raising=False)
+    assert client.post("/api/cron/session-radar-tick").status_code == 503
+
+    # 2. Fail-closed 403 on bad/missing secret
+    monkeypatch.setenv("CRON_SECRET", "cron_secret_ok")
+    assert client.post("/api/cron/session-radar-tick").status_code == 403
+    assert client.post("/api/cron/session-radar-tick", headers={"X-Cron-Secret": "wrong"}).status_code == 403
+
+    # 3. Fresh snapshot (<30m) skips radar scan, still runs backup paper alert sweep
+    scan_calls = []
+    dispatch_calls = []
+    sweep_calls = []
+    fresh_iso = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr(sr, "build_session_radar_snapshot", lambda: {"scanned_at_utc": fresh_iso})
+    monkeypatch.setattr(sr, "run_session_radar_scan", lambda: scan_calls.append(1) or {"posture": "ACTIONABLE", "top_setups": []})
+    monkeypatch.setattr(sr, "dispatch_session_radar_side_effects", lambda s: dispatch_calls.append(s) or {"sent": 1, "auto_tracked": 0})
+    monkeypatch.setattr(
+        "agents.execution.signal_lifecycle.check_all_open_paper_alerts",
+        lambda limit=25: sweep_calls.append(limit) or {"status": "ok", "open_count": 0, "checked": 0, "transitioned": 0},
+    )
+
+    r_fresh = client.post("/api/cron/session-radar-tick", headers={"X-Cron-Secret": "cron_secret_ok"})
+    assert r_fresh.status_code == 200
+    b_fresh = r_fresh.json()
+    assert b_fresh["radar_ran"] is False
+    assert b_fresh["radar_skipped"] == "fresh"
+    assert scan_calls == [] and dispatch_calls == []
+    assert sweep_calls == [25]
+
+    # 4. Stale snapshot triggers scan + side-effect dispatch + backup sweep
+    monkeypatch.setattr(sr, "build_session_radar_snapshot", lambda: {"scanned_at_utc": "2026-01-01T00:00:00+00:00"})
+    r_stale = client.post("/api/cron/session-radar-tick", headers={"X-Cron-Secret": "cron_secret_ok"})
+    assert r_stale.status_code == 200
+    b_stale = r_stale.json()
+    assert b_stale["radar_ran"] is True
+    assert b_stale["notifications"] == {"sent": 1, "auto_tracked": 0}
+    assert len(scan_calls) == 1 and len(dispatch_calls) == 1
+    assert sweep_calls == [25, 25]
+
+
+def test_manual_scan_dispatches_only_when_not_throttled(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.routers.session_radar import router
+
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+
+    calls = []
+    monkeypatch.setattr(sr, "dispatch_session_radar_side_effects", lambda s: calls.append(s) or {"sent": 1, "auto_tracked": 1})
+
+    monkeypatch.setattr(sr, "run_session_radar_scan", lambda: {"posture": "ACTIONABLE", "throttled": True, "top_setups": []})
+    assert client.post("/api/session-radar/scan").status_code == 200
+    assert calls == []
+
+    monkeypatch.setattr(sr, "run_session_radar_scan", lambda: {"posture": "ACTIONABLE", "throttled": False, "top_setups": [{"symbol": "ETHUSDT"}]})
+    resp = client.post("/api/session-radar/scan")
+    assert resp.status_code == 200
+    assert len(calls) == 1
+    assert resp.json()["notifications"] == {"sent": 1, "auto_tracked": 1}

@@ -20,7 +20,7 @@ from agents.notifications import telegram_alerts as tg
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_COMMANDS = ("/help", "/price", "/pnl", "/alerts", "/status")
+SUPPORTED_COMMANDS = ("/help", "/price", "/pnl", "/alerts", "/radar", "/status")
 
 
 def _allowed_chat_ids() -> set[str]:
@@ -200,10 +200,47 @@ def _cmd_status() -> str:
     return "\n".join(lines)
 
 
+def _cmd_radar() -> str:
+    """Read-only summary of latest cached Session Radar snapshot (zero live scan I/O)."""
+    try:
+        from agents.market_intelligence.session_radar import build_session_radar_snapshot
+
+        snap = build_session_radar_snapshot()
+    except Exception as exc:
+        logger.debug("[TG Cmd] Session Radar read failed: %s", exc)
+        return "Session Radar unavailable right now."
+
+    posture = str(snap.get("posture") or "IDLE").upper()
+    clock = str(snap.get("ist_clock") or snap.get("as_of_ist") or "—")
+    scanned = str(snap.get("scanned_at_ist") or "not yet scanned")
+    mkts = ", ".join(f"{m.get('label')}:{m.get('status')}" for m in (snap.get("markets") or [])) or "none"
+    top = list(snap.get("top_setups") or [])
+
+    lines = [
+        f"TradeAI PRO · Session Radar ({clock})",
+        f"Posture: {posture} | Last scan: {scanned}",
+        f"Markets: {mkts}",
+    ]
+    if not top:
+        lines.append("Approved setups: none right now (STAND DOWN / protect capital).")
+    else:
+        lines.append(f"Approved setups ({len(top)}):")
+        for r in top[:5]:
+            rr = r.get("rr")
+            rr_txt = f"1:{float(rr):.2f}" if isinstance(rr, (int, float)) else "—"
+            lines.append(
+                f"- [{r.get('market')}] {r.get('symbol')} {r.get('direction')} {str(r.get('timeframe') or '').upper()} "
+                f"| E:{r.get('entry')} SL:{r.get('sl')} TP1:{r.get('tp1')} (R:R {rr_txt})"
+            )
+    lines.append("Paper tracking only — not financial advice.")
+    return "\n".join(lines)
+
+
 def _cmd_help() -> str:
     return (
         "TradeAI PRO Bot Commands (Paper-Only)\n"
         "/price BTC       - Live Binance Spot or delayed NSE/FX price\n"
+        "/radar           - Latest cached Session Radar setups & session clock\n"
         "/pnl             - Paper lifecycle Gross R / Net R* summary\n"
         "/alerts          - Active PENDING / ACTIVE / TP1_HIT setups\n"
         "/status          - Market focus, learning counts & alert status\n"
@@ -229,6 +266,8 @@ def handle_telegram_command(raw_text: str) -> Optional[str]:
         return _cmd_pnl()
     if cmd == "/alerts":
         return _cmd_alerts()
+    if cmd == "/radar":
+        return _cmd_radar()
     if cmd == "/status":
         return _cmd_status()
     return f"Unknown command: {cmd}. Send /help for available commands."
