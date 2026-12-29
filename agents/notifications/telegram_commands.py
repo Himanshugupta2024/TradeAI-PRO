@@ -1,0 +1,264 @@
+"""Two-way Telegram command router (strictly read-only, paper-trading only).
+
+Supports:
+  - /help, /start         : command list + paper-only disclaimer
+  - /price <SYMBOL>       : live Binance Spot quote (crypto) or yFinance fallback (NSE/FX)
+  - /pnl                  : paper lifecycle Gross R / Net R* summary + Paper Desk stats
+  - /alerts               : active PENDING / ACTIVE / TP1_HIT paper setups
+  - /status               : Market Control, Telegram status, and AI Learning cold-start state
+
+Supports both direct messages (`message`) and channel posts (`channel_post`).
+Only replies to authorized chat IDs (`TELEGRAM_CHAT_ID` + optional `TELEGRAM_ALLOWED_CHAT_IDS`).
+"""
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+from agents.notifications import telegram_alerts as tg
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_COMMANDS = ("/help", "/price", "/pnl", "/alerts", "/status")
+
+
+def _allowed_chat_ids() -> set[str]:
+    allowed: set[str] = set()
+    primary = (tg._CHAT_ID or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+    if primary:
+        allowed.add(primary)
+    extra = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "")
+    for part in extra.split(","):
+        s = part.strip()
+        if s:
+            allowed.add(s)
+    return allowed
+
+
+def _is_authorized_chat(chat_id: Any) -> bool:
+    allowed = _allowed_chat_ids()
+    if not allowed:
+        return False
+    return str(chat_id).strip() in allowed
+
+
+def _fmt_price(val: float) -> str:
+    if val >= 1000:
+        return f"{val:,.2f}"
+    if val >= 1:
+        return f"{val:.4f}"
+    return f"{val:.6f}"
+
+
+def _lookup_price(raw_symbol: str) -> str:
+    sym = str(raw_symbol or "").strip().upper().replace(" ", "")
+    if not sym:
+        return "Usage: /price BTC (or ETHUSDT, SOL, RELIANCE, EURUSD)"
+
+    # 1) Try Binance Spot public mirror for crypto tickers
+    clean = sym.replace("/", "").replace("-", "").replace("_", "")
+    candidates = [clean] if clean.endswith("USDT") else [f"{clean}USDT"]
+    is_fx_or_nse = "/" in sym and not sym.endswith("/USDT")
+
+    if not is_fx_or_nse:
+        try:
+            from agents.data_ingestion.binance_http import fetch_binance_spot_json
+
+            for pair in candidates:
+                row = fetch_binance_spot_json(
+                    f"/api/v3/ticker/24hr?symbol={pair}",
+                    timeout=5.0,
+                    log=logger,
+                    context_label="tg_cmd_price",
+                )
+                if isinstance(row, dict) and row.get("lastPrice"):
+                    px = float(row["lastPrice"])
+                    chg = float(row.get("priceChangePercent") or 0.0)
+                    return (
+                        f"{pair} (Binance Spot)\n"
+                        f"Price: ${_fmt_price(px)} ({chg:+.2f}% 24h)\n"
+                        f"Paper research data only."
+                    )
+        except Exception as exc:
+            logger.debug("[TG Cmd] Binance lookup skipped for %s: %s", sym, exc)
+
+    # 2) Fallback: NSE / Forex via Yahoo Finance
+    try:
+        from agents.market_intelligence.nse_fetcher import fetch_ohlcv
+
+        lookup = sym
+        if is_fx_or_nse:
+            lookup = clean + "=X"
+        df = fetch_ohlcv(lookup, "5d", "1d")
+        close_col = "close" if (df is not None and "close" in df.columns) else ("Close" if (df is not None and "Close" in df.columns) else None)
+        if df is not None and not df.empty and close_col:
+            last_c = float(df[close_col].iloc[-1])
+            prev_c = float(df[close_col].iloc[-2]) if len(df) >= 2 else last_c
+            chg = ((last_c - prev_c) / prev_c * 100.0) if prev_c else 0.0
+            unit = "₹" if not is_fx_or_nse else ""
+            return (
+                f"{sym} (Yahoo delayed)\n"
+                f"Price: {unit}{_fmt_price(last_c)} ({chg:+.2f}%)\n"
+                f"Delayed research data only."
+            )
+    except Exception as exc:
+        logger.debug("[TG Cmd] Yahoo lookup failed for %s: %s", sym, exc)
+
+    return f"Price unavailable for {sym}. Try /price BTC, /price ETH, or /price RELIANCE."
+
+
+def _cmd_pnl() -> str:
+    from agents.execution.signal_lifecycle import list_paper_alerts
+
+    data = list_paper_alerts(limit=50)
+    st = data.get("stats") or {}
+    closed_n = int(st.get("closed_r_trades") or 0)
+    gross_r = st.get("gross_r_booked")
+    net_r = st.get("net_r_after_cost_booked")
+    cost_r = st.get("total_cost_r")
+    hi_cost = int(st.get("high_cost_trades") or 0)
+    wr = st.get("win_rate_pct")
+
+    gross_txt = f"{gross_r:+.2f}R" if gross_r is not None else "—"
+    net_txt = f"{net_r:+.2f}R" if net_r is not None else "—"
+    cost_txt = f"{cost_r:.2f}R" if cost_r is not None else "—"
+    wr_txt = f"{wr:.1f}%" if wr is not None else "—"
+
+    lines = [
+        "TradeAI PRO · Paper P&L Summary",
+        f"Open: {st.get('active', 0)} (Live: {st.get('open_risk_count', 0)} | Pend: {st.get('pending', 0)})",
+        f"Closed (N={closed_n}): TP2={st.get('tp2_hit', 0)} SL={st.get('sl_hit', 0)} BE={st.get('be_exit', 0)} Liq={st.get('liquidated', 0)}",
+        f"Gross R: {gross_txt} | Net R*: {net_txt} (cost {cost_txt})",
+        f"WR: {wr_txt} | High-cost (>0.2R): {hi_cost}",
+    ]
+    if closed_n < 30:
+        lines.append("Sample note: N < 30 (PF masked; not statistically significant).")
+
+    # Best-effort Paper Desk DB summary (never crashes if DB offline)
+    try:
+        from agents.execution.paper_trading import PaperTradingEngine
+
+        eng_stats = PaperTradingEngine().get_stats()
+        if isinstance(eng_stats, dict) and eng_stats.get("total_equity") is not None:
+            lines.append(
+                f"Paper Desk Equity: ₹{float(eng_stats['total_equity']):,.2f} (open: {eng_stats.get('open_positions_count', 0)})"
+            )
+    except Exception:
+        lines.append("Paper Desk DB: unavailable")
+
+    lines.append("Paper trading only — not financial advice.")
+    return "\n".join(lines)
+
+
+def _cmd_alerts() -> str:
+    from agents.execution.signal_lifecycle import list_paper_alerts
+
+    rows = list_paper_alerts(limit=50).get("alerts") or []
+    active = [a for a in rows if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")]
+    if not active:
+        return "No active/pending paper setups right now."
+    lines = [f"Active Paper Setups ({len(active)}):"]
+    for a in active[:10]:
+        tf = str(a.get("timeframe") or "1h").upper()
+        lines.append(
+            f"- [{a.get('status')}] {a.get('symbol')} {a.get('direction')} {tf} | "
+            f"E:{a.get('entry')} SL:{a.get('current_sl')} TP1:{a.get('tp1')}"
+        )
+    if len(active) > 10:
+        lines.append(f"... +{len(active) - 10} more")
+    lines.append("Paper tracking only.")
+    return "\n".join(lines)
+
+
+def _cmd_status() -> str:
+    lines = ["TradeAI PRO · System Status"]
+    try:
+        from agents.execution.market_control import is_crypto_research_allowed, is_market_enabled
+
+        lines.append(f"NSE enabled: {is_market_enabled('NSE')}")
+        lines.append(f"Crypto/FX research allowed: {is_crypto_research_allowed()}")
+    except Exception:
+        lines.append("Market control: unavailable")
+
+    try:
+        from agents.analytics.feedback_loop import get_multi_market_learning_status
+
+        snap = get_multi_market_learning_status()
+        mkts = snap.get("markets") or []
+        summary = ", ".join(
+            f"{m.get('bucket') or m.get('label')}:{m.get('paper_forward_trades', 0)}/{m.get('unlock_min_trades', 30)}"
+            for m in mkts[:6]
+        )
+        lines.append(f"Learning: {summary or 'COLD_START'}")
+    except Exception:
+        lines.append("Learning status: unavailable")
+
+    lines.append(
+        f"Telegram auto-push: {tg.is_lifecycle_auto_push_enabled()} | Commands: {', '.join(SUPPORTED_COMMANDS)}"
+    )
+    return "\n".join(lines)
+
+
+def _cmd_help() -> str:
+    return (
+        "TradeAI PRO Bot Commands (Paper-Only)\n"
+        "/price BTC       - Live Binance Spot or delayed NSE/FX price\n"
+        "/pnl             - Paper lifecycle Gross R / Net R* summary\n"
+        "/alerts          - Active PENDING / ACTIVE / TP1_HIT setups\n"
+        "/status          - Market focus, learning counts & alert status\n"
+        "/help            - Show this command menu\n\n"
+        "Research & paper trading only. Not SEBI-registered or investment advice."
+    )
+
+
+def handle_telegram_command(raw_text: str) -> Optional[str]:
+    """Parse a slash command text and return a plain-text reply (or None for non-commands)."""
+    text = str(raw_text or "").strip()
+    if not text.startswith("/"):
+        return None
+    parts = text.split(None, 1)
+    cmd = parts[0].split("@", 1)[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/help", "/start"):
+        return _cmd_help()
+    if cmd == "/price":
+        return _lookup_price(arg)
+    if cmd == "/pnl":
+        return _cmd_pnl()
+    if cmd == "/alerts":
+        return _cmd_alerts()
+    if cmd == "/status":
+        return _cmd_status()
+    return f"Unknown command: {cmd}. Send /help for available commands."
+
+
+def process_telegram_update(update: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle one Telegram Bot API Update payload (message or channel_post)."""
+    if not isinstance(update, dict):
+        return {"ok": False, "reason": "invalid_update"}
+    msg = update.get("message") or update.get("channel_post") or {}
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    text = str(msg.get("text") or "").strip()
+
+    if not chat_id or not text.startswith("/"):
+        return {"ok": True, "handled": False, "reason": "ignored"}
+
+    if not _is_authorized_chat(chat_id):
+        logger.warning("[TG Cmd] Ignored unauthorized chat_id=%s", chat_id)
+        return {"ok": True, "handled": False, "reason": "unauthorized_chat"}
+
+    reply = handle_telegram_command(text)
+    if not reply:
+        return {"ok": True, "handled": False, "reason": "not_command"}
+
+    send_res = tg.send_chat_reply(chat_id, reply)
+    return {
+        "ok": True,
+        "handled": True,
+        "command": text.split(None, 1)[0].split("@", 1)[0].lower(),
+        "sent": bool(send_res.get("sent")),
+        "reply_preview": reply[:160],
+    }

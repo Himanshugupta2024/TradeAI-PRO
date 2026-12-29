@@ -36,10 +36,27 @@ _API_BASE    = "https://api.telegram.org/bot"
 
 # Minimum gap between alerts for the same symbol (prevents rapid-fire spam)
 _DEDUP_MINUTES = int(os.getenv("TELEGRAM_DEDUP_MINUTES", "60"))
+_LIFECYCLE_EVENTS = {
+    "ENTRY_TRIGGERED",
+    "TP1_HIT",
+    "TP2_HIT",
+    "SL_HIT",
+    "LIQUIDATED",
+    "BE_TRAIL_EXIT",
+}
+_MEM_SENT_TS: dict[tuple[str, str], float] = {}
 
 # Signal emojis
 _SIGNAL_EMOJI = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⏸"}
 _RISK_EMOJI   = {"HIGH": "⚠️", "MEDIUM": "🔶", "LOW": "🔷"}
+_LIFECYCLE_EMOJI = {
+    "ENTRY_TRIGGERED": "🎯",
+    "TP1_HIT": "✅",
+    "TP2_HIT": "🏆",
+    "SL_HIT": "🛑",
+    "LIQUIDATED": "💥",
+    "BE_TRAIL_EXIT": "⚖️",
+}
 
 
 def is_configured() -> bool:
@@ -47,8 +64,20 @@ def is_configured() -> bool:
     return bool(_BOT_TOKEN and _CHAT_ID)
 
 
+def is_lifecycle_auto_push_enabled() -> bool:
+    """Opt-out switch for automatic paper lifecycle Telegram pushes."""
+    return os.getenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
 def _already_sent(symbol: str, signal: str, within_minutes: int) -> bool:
-    """Check DB to avoid sending duplicate alerts too soon."""
+    """Check in-memory cooldown first, then DB, to prevent spam even if DB is offline."""
+    import time as _time
+
+    key = (str(symbol).upper(), str(signal).upper())
+    last_ts = _MEM_SENT_TS.get(key)
+    if last_ts is not None and (_time.time() - last_ts) < within_minutes * 60:
+        return True
+
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=within_minutes)
     try:
         with SessionLocal() as db:
@@ -61,12 +90,19 @@ def _already_sent(symbol: str, signal: str, within_minutes: int) -> bool:
                 )
                 .first()
             )
-            return exists is not None
+            if exists is not None:
+                _MEM_SENT_TS[key] = _time.time()
+                return True
+            return False
     except Exception:
         return False
 
 
 def _log_sent(symbol: str, signal: str, message: str, delivered: bool) -> None:
+    import time as _time
+
+    if delivered:
+        _MEM_SENT_TS[(str(symbol).upper(), str(signal).upper())] = _time.time()
     try:
         with SessionLocal() as db:
             db.add(TelegramAlertLog(
@@ -253,3 +289,55 @@ def send_paper_lifecycle_text(symbol: str, event_tag: str, message: str) -> dict
         logger.warning("Telegram lifecycle alert failed (%s %s): %s", symbol, event_tag, exc)
         _log_sent(symbol, event_tag, message, False)
         return {"sent": False, "reason": str(exc)[:140]}
+
+
+def send_chat_reply(chat_id: str | int, message: str) -> dict:
+    """Send a plain-text reply to a specific authorized Telegram chat/channel."""
+    if not _BOT_TOKEN or not chat_id:
+        return {"sent": False, "reason": "not_configured"}
+    url = f"{_API_BASE}{_BOT_TOKEN}/sendMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={"chat_id": str(chat_id), "text": str(message)[:3800]},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        return {"sent": True, "reason": "sent"}
+    except Exception as exc:
+        logger.warning("Telegram command reply failed: %s", exc)
+        return {"sent": False, "reason": str(exc)[:140]}
+
+
+def send_lifecycle_event_batch(alert: dict, new_events: list[dict]) -> int:
+    """Auto-push notable paper lifecycle transitions once per event."""
+    if not _ENABLED or not is_configured() or not is_lifecycle_auto_push_enabled():
+        return 0
+    if not isinstance(alert, dict) or not new_events:
+        return 0
+
+    sym = str(alert.get("symbol") or "UNKNOWN").upper()
+    direction = str(alert.get("direction") or "LONG").upper()
+    tf = str(alert.get("timeframe") or "1h").upper()
+    aid = str(alert.get("id") or "")
+    sent_count = 0
+
+    for ev in new_events:
+        ev_type = str((ev or {}).get("type") or "").upper()
+        if ev_type not in _LIFECYCLE_EVENTS:
+            continue
+        dedup_tag = f"LC_{aid}_{ev_type}" if aid else f"LC_{ev_type}"
+        if _already_sent(sym, dedup_tag, within_minutes=1440):
+            continue
+        emoji = _LIFECYCLE_EMOJI.get(ev_type, "🔔")
+        msg_body = str((ev or {}).get("message") or f"{sym} {direction} {ev_type}")
+        text = (
+            f"{emoji} {sym} {direction} · {tf} ({ev_type})\n"
+            f"{msg_body}\n"
+            f"Entry: {alert.get('entry')} | SL: {alert.get('current_sl')} | TP1: {alert.get('tp1')} | TP2: {alert.get('tp2')}\n"
+            f"TradeAI PRO · Paper lifecycle alert (not financial advice)"
+        )
+        res = send_paper_lifecycle_text(sym, dedup_tag, text)
+        if res.get("sent"):
+            sent_count += 1
+    return sent_count

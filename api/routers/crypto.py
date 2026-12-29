@@ -1439,7 +1439,42 @@ async def _compute_meme_signals_raw():
 
     _meme_cache["timestamp"] = time.time()
 
+    try:
+        asyncio.get_running_loop().run_in_executor(None, dispatch_meme_telegram_alerts, list(results))
+    except Exception:
+        pass
+
     return payload
+
+
+def dispatch_meme_telegram_alerts(rows_snap: list[dict]) -> dict[str, Any]:
+    """Best-effort Whale Volume Spike & Meme Season Telegram dispatch (deduped in-memory + DB)."""
+    sent = {"whales": 0, "meme_season": False}
+    try:
+        from agents.notifications import telegram_alerts as _tg
+        if not _tg._ENABLED or not _tg.is_configured():
+            return sent
+        min_spike = float(os.getenv("TELEGRAM_WHALE_SPIKE_MIN", "3.0"))
+        whales = sorted(
+            (r for r in rows_snap if float(r.get("volume_spike") or 0.0) >= min_spike and float(r.get("price") or 0.0) > 0),
+            key=lambda r: float(r.get("volume_spike") or 0.0),
+            reverse=True,
+        )[:2]
+        for w in whales:
+            sym = str(w.get("symbol") or "").upper().replace("/", "")
+            if sym and not sym.endswith("USDT"):
+                sym = f"{sym}USDT"
+            if _tg.send_whale_alert(sym, float(w["price"]), float(w["volume_spike"])):
+                sent["whales"] += 1
+        total_n = len(rows_snap)
+        if total_n >= 5:
+            hot_n = sum(1 for r in rows_snap if r.get("is_hot"))
+            meme_idx = min(100.0, (hot_n / total_n) * 100.0)
+            if meme_idx >= 60.0:
+                sent["meme_season"] = bool(_tg.send_meme_season_alert(meme_idx, "ACTIVE"))
+    except Exception as _tg_exc:
+        logger.debug("Meme/whale Telegram dispatch skipped: %s", _tg_exc)
+    return sent
 
 
 _CRYPTO_NEWS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}

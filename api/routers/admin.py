@@ -290,6 +290,86 @@ async def telegram_test_alert():
     }
 
 
+@router.get("/api/telegram/commands/status")
+async def telegram_commands_status():
+    """Return non-secret status for 2-way Telegram commands and lifecycle auto-push."""
+    from agents.notifications import telegram_alerts as _tg
+    from agents.notifications.telegram_commands import SUPPORTED_COMMANDS
+
+    return {
+        "configured": _tg.is_configured(),
+        "enabled": _tg._ENABLED,
+        "lifecycle_auto_push": _tg.is_lifecycle_auto_push_enabled(),
+        "webhook_secret_set": bool(os.getenv("TELEGRAM_WEBHOOK_SECRET")),
+        "commands": list(SUPPORTED_COMMANDS),
+        "setup_hint": "Call POST /api/telegram/webhook/setup (with X-Admin-Key) to activate 2-way commands on Render.",
+    }
+
+
+@router.post("/api/telegram/webhook")
+async def telegram_webhook(request: FastApiRequest):
+    """Receive Telegram Bot API updates (message & channel_post) for 2-way commands."""
+    import hmac
+    from agents.notifications.telegram_commands import process_telegram_update
+
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if secret:
+        provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(provided, secret):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "invalid_webhook_secret"})
+
+    try:
+        update = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_json"})
+
+    return await asyncio.to_thread(process_telegram_update, update)
+
+
+@router.post("/api/telegram/webhook/setup", dependencies=[Depends(require_admin)])
+async def telegram_webhook_setup(request: FastApiRequest):
+    """Register the Render HTTPS webhook and bot command menu with Telegram Bot API."""
+    import requests as _req
+
+    tok = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not tok:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "TELEGRAM_BOT_TOKEN not set"})
+
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    base_url = str(
+        body.get("url")
+        or os.getenv("TELEGRAM_WEBHOOK_URL")
+        or (os.getenv("RENDER_EXTERNAL_URL", "https://trading-api-n1wt.onrender.com").rstrip("/") + "/api/telegram/webhook")
+    ).strip()
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+
+    def _register():
+        wh_payload: dict = {
+            "url": base_url,
+            "allowed_updates": ["message", "channel_post"],
+            "drop_pending_updates": False,
+        }
+        if secret:
+            wh_payload["secret_token"] = secret
+        r_wh = _req.post(f"https://api.telegram.org/bot{tok}/setWebhook", json=wh_payload, timeout=10).json()
+        cmds = [
+            {"command": "price", "description": "Check live crypto or delayed NSE/FX price"},
+            {"command": "pnl", "description": "Paper lifecycle Gross R / Net R* summary"},
+            {"command": "alerts", "description": "Active PENDING / ACTIVE / TP1_HIT setups"},
+            {"command": "status", "description": "Market focus & AI learning status"},
+            {"command": "help", "description": "List available commands"},
+        ]
+        r_cmd = _req.post(f"https://api.telegram.org/bot{tok}/setMyCommands", json={"commands": cmds}, timeout=10).json()
+        return {"webhook": r_wh, "commands": r_cmd, "registered_url": base_url}
+
+    res = await asyncio.to_thread(_register)
+    return {"ok": bool((res.get("webhook") or {}).get("ok")), **res}
+
+
 # ── Autonomous status snapshot cache & single-flight lock ─────────────────────
 _AUTONOMOUS_STATUS_CACHE: Optional[Dict[str, Any]] = None
 _AUTONOMOUS_STATUS_CACHE_TS: float = 0.0

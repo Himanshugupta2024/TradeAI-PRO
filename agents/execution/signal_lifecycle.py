@@ -1288,6 +1288,18 @@ def _maybe_auto_import_alert_to_journal(
         alert["journal_status"] = "ERROR"
 
 
+def _maybe_push_lifecycle_events_to_telegram(alert: Dict[str, Any], new_events: List[Dict[str, Any]]) -> None:
+    """Best-effort auto-push for ENTRY_TRIGGERED/TP1_HIT/TP2_HIT/SL_HIT/LIQUIDATED/BE_TRAIL_EXIT."""
+    if not new_events:
+        return
+    try:
+        from agents.notifications.telegram_alerts import send_lifecycle_event_batch
+
+        send_lifecycle_event_batch(alert, new_events)
+    except Exception as exc:
+        logger.debug("[SignalLifecycle] Telegram auto-push skipped: %s", exc)
+
+
 def check_paper_alert(
     alert_id: str,
     *,
@@ -1325,6 +1337,7 @@ def check_paper_alert(
                         alerts[i] = updated
                         break
                 _save_alerts(alerts)
+            _maybe_push_lifecycle_events_to_telegram(updated, new_events)
         return updated, new_events
 
     bucket = normalize_market_bucket(alert.get("market"), symbol=alert.get("symbol", ""))
@@ -1383,6 +1396,8 @@ def check_paper_alert(
                         alerts[i] = updated
                         break
                 _save_alerts(alerts)
+            if all_new_events:
+                _maybe_push_lifecycle_events_to_telegram(updated, all_new_events)
         return updated, all_new_events
 
     bar = fetch_latest_market_bar(
@@ -1406,6 +1421,7 @@ def check_paper_alert(
                     alerts[i] = updated
                     break
             _save_alerts(alerts)
+        _maybe_push_lifecycle_events_to_telegram(updated, new_events)
     return updated, new_events
 
 
