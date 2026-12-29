@@ -648,12 +648,6 @@ def scan_forex_setup(
 def scan_all_forex(force_refresh: bool = False) -> list[ForexSetup]:
     global _scan_cache, _is_scanning
 
-    now_ts = time.time()
-    cache_age = (now_ts - _scan_cache["fetched_at"]) / 60
-    if not force_refresh and _scan_cache["setups"] and cache_age < settings.FOREX_CACHE_MINUTES:
-        logger.debug("[FOREX] scan_all_forex: cache hit (age=%.1fm)", cache_age)
-        return _scan_cache["setups"]
-
     if _is_scanning:
         logger.info("[FOREX] Scan already in progress; returning cached setups (count=%d)", len(_scan_cache["setups"]))
         return _scan_cache["setups"]
@@ -661,7 +655,13 @@ def scan_all_forex(force_refresh: bool = False) -> list[ForexSetup]:
     from agents.execution.market_control import is_crypto_research_allowed
     if not is_crypto_research_allowed():
         logger.debug("[FOREX] scan_all_forex skipped: research policy is OFF")
-        return _scan_cache["setups"] if _scan_cache["setups"] else []
+        return []
+
+    now_ts = time.time()
+    cache_age = (now_ts - _scan_cache["fetched_at"]) / 60
+    if not force_refresh and _scan_cache["setups"] and cache_age < settings.FOREX_CACHE_MINUTES:
+        logger.debug("[FOREX] scan_all_forex: cache hit (age=%.1fm)", cache_age)
+        return _scan_cache["setups"]
 
     acquired = _scan_lock.acquire(blocking=False)
     if not acquired:

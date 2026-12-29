@@ -51,7 +51,21 @@ def reset_swing_cache(monkeypatch):
     import os
     snapshot = dict(svc._swing_cache)
     orig_persist_date = getattr(svc, "_last_swing_persist_date", None)
-    svc._last_swing_persist_date = None
+    svc._last_swing_persist_date = None
+    svc._swing_cache.clear()
+    svc._swing_cache.update(
+        {
+            "setups": [],
+            "total_found": 0,
+            "symbols_scanned": 0,
+            "real_data": False,
+            "updated_at": None,
+            "market_context": None,
+            "hydrated_from_db": False,
+            "hydrated_from_json": False,
+            "last_scan_source": None,
+        }
+    )
 
     orig_exists = os.path.exists
     monkeypatch.setattr(
