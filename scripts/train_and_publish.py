@@ -592,6 +592,62 @@ def train_stacking_and_calibrator(
     return out
 
 
+def _publish_bundle_with_gate_handling(
+    models_dir: Path,
+    *,
+    metrics: dict[str, Any],
+    source: str,
+    bundle_key: str,
+) -> tuple[str, dict[str, Any]]:
+    """Publish bundle unless blocked solely by the minimum validation accuracy gate.
+
+    Structural/integrity/size validation failures still raise loudly (exit 1).
+    Only an accuracy-gate rejection (`below gate`) returns ("rejected_by_gate", payload)
+    so scheduled workflows record an honest warning without masking real crashes.
+    """
+    from api.model_sync import publish_models_dir
+
+    try:
+        publish_res = publish_models_dir(
+            models_dir,
+            metrics=metrics,
+            source=source,
+            bundle_key=bundle_key,
+        )
+        log.info("Successfully published bundle to Supabase: %s", json.dumps(publish_res, indent=2))
+        return "completed", publish_res
+    except ValueError as exc:
+        err_msg = str(exc)
+        if not err_msg.startswith("Model bundle failed validation:"):
+            raise
+        reason = err_msg.split(":", 1)[1].strip()
+        if "below gate" not in reason:
+            raise
+        log.warning("Bundle NOT published (quality gate rejected): %s", reason)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning title=Model Bundle Rejected by Quality Gate::{reason}")
+        step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if step_summary:
+            try:
+                with open(step_summary, "a", encoding="utf-8") as sf:
+                    sf.write(
+                        f"### Model Bundle Rejected by Quality Gate\n\n"
+                        f"- **Asset:** `{metrics.get('asset_type', 'unknown')}`\n"
+                        f"- **Reason:** `{reason}`\n"
+                        f"- **Published to Supabase:** `false` (existing bundle kept untouched)\n\n"
+                    )
+            except OSError as io_exc:
+                log.debug("Could not write GITHUB_STEP_SUMMARY: %s", io_exc)
+        return "rejected_by_gate", {
+            "ok": False,
+            "rejected_by_gate": True,
+            "bundle_key": bundle_key,
+            "reason": reason,
+            "source": source,
+            "metrics": metrics,
+        }
+
+
 def _check_bundle_size_limits(models_dir: Path) -> dict[str, Any]:
     """Verify models/* artifacts honor <8MB/file and <12MB total limits."""
     from api.model_sync import ALLOWED_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES
@@ -816,15 +872,15 @@ def main():
         except Exception as val_exc:
             log.warning("Validation summary precompute skipped: %s", val_exc)
         log.info("Publishing trained models to database (source=%s)...", args.source)
-        from api.model_sync import BUNDLE_KEY, CRYPTO_BUNDLE_KEY, publish_models_dir
+        from api.model_sync import BUNDLE_KEY, CRYPTO_BUNDLE_KEY
         target_key = CRYPTO_BUNDLE_KEY if args.asset_type == "crypto" else BUNDLE_KEY
-        publish_res = publish_models_dir(
+        pub_status, publish_res = _publish_bundle_with_gate_handling(
             models_dir,
             metrics={"val_accuracy": fractional_acc, "symbols": loaded_symbols, "asset_type": args.asset_type},
             source=args.source,
             bundle_key=target_key,
         )
-        log.info("Successfully published bundle to Supabase: %s", json.dumps(publish_res, indent=2))
+        summary["status"] = pub_status
         summary["publish"] = publish_res
 
     print(json.dumps(summary))

@@ -168,3 +168,50 @@ def test_apply_bundle_prunes_old_backups_and_writes_marker_atomically(tmp_path):
     assert len(backups) <= 2
     assert (tmp_path / MARKER_NAME).is_file()
     assert not (tmp_path / f".{MARKER_NAME}.tmp").exists()
+
+
+def test_train_publish_handles_accuracy_gate_rejection_without_publishing(tmp_path, monkeypatch, capsys):
+    from unittest.mock import patch
+
+    import scripts.train_and_publish as tap
+
+    (tmp_path / "xgb_model.pkl").write_bytes(b"fake-test-bytes")
+    summary_file = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+
+    with patch("api.model_sync.publish_bundle_to_db") as mock_pub_db:
+        status, res = tap._publish_bundle_with_gate_handling(
+            tmp_path,
+            metrics={"val_accuracy": 0.4643, "symbols": ["RELIANCE"], "asset_type": "nse"},
+            source="github_actions",
+            bundle_key="model_bundle:v1",
+        )
+
+    mock_pub_db.assert_not_called()
+    assert status == "rejected_by_gate"
+    assert res["ok"] is False
+    assert res["rejected_by_gate"] is True
+    assert "0.4643" in res["reason"]
+    out = capsys.readouterr().out
+    assert "::warning title=Model Bundle Rejected by Quality Gate::" in out
+    assert "Published to Supabase:** `false`" in summary_file.read_text(encoding="utf-8")
+
+
+def test_train_publish_still_raises_on_integrity_or_size_validation_error(tmp_path):
+    from unittest.mock import patch
+
+    import pytest
+    import scripts.train_and_publish as tap
+
+    with patch(
+        "api.model_sync.publish_models_dir",
+        side_effect=ValueError("Model bundle failed validation: bundle too large: 99999999"),
+    ):
+        with pytest.raises(ValueError, match="bundle too large"):
+            tap._publish_bundle_with_gate_handling(
+                tmp_path,
+                metrics={"val_accuracy": 0.60, "asset_type": "nse"},
+                source="github_actions",
+                bundle_key="model_bundle:v1",
+            )
