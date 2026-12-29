@@ -61,7 +61,7 @@ _DASH_HTML_HEADERS = {
 
 # ── Telegram helper wrappers ─────────────────────────────────────────────────
 try:
-    from agents.notifications.telegram import (
+    from agents.notifications.telegram_alerts import (
         is_configured as tg_is_configured,
         send_signal_alert,
     )
