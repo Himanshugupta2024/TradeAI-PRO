@@ -255,6 +255,8 @@ function createHarness(fetchImpl) {
     alert(msg) { alerts.push(String(msg)); },
     setInterval() { return 1; },
     clearInterval() {},
+    setTimeout(fn, ms) { return typeof win.setTimeout === 'function' ? win.setTimeout(fn, ms) : setTimeout(fn, ms); },
+    clearTimeout(id) { return typeof win.clearTimeout === 'function' ? win.clearTimeout(id) : clearTimeout(id); },
     encodeURIComponent,
     Number,
     String,
@@ -374,6 +376,7 @@ async function run() {
       'LONG',
       105.25,
       2.5,
+      '',
     ]);
     const post = fetchCalls.find((c) => c.url.includes('/api/paper-alerts/track'));
     assert.ok(post, `POST /api/paper-alerts/track not called for ${sym}`);
@@ -528,15 +531,138 @@ async function run() {
   assert.match(cryptoHtml, /\/static\/breakout_overlay\.js\?v=21\b/, 'crypto.html must reference breakout_overlay.js?v=21');
   assert.match(indexHtml, /\/static\/crypto_pro_tools\.js\?v=4\b/, 'index.html must reference crypto_pro_tools.js?v=4');
   assert.match(indexHtml, /\/static\/chart_engine\.js\?v=8\b/, 'index.html must reference chart_engine.js?v=8');
-  assert.match(indexHtml, /\/static\/terminals\.js\?v=18\b/, 'index.html must reference terminals.js?v=18');
-  assert.ok(!/\/static\/terminals\.js\?v=(?!18\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.match(indexHtml, /\/static\/terminals\.js\?v=19\b/, 'index.html must reference terminals.js?v=19');
+  assert.ok(!/\/static\/terminals\.js\?v=(?!19\b)/.test(indexHtml), 'stale terminals.js version in index.html');
   assert.ok(
     indexHtml.indexOf('/static/crypto_pro_tools.js?v=4') < indexHtml.indexOf('/static/chart_engine.js?v=8'),
     'crypto_pro_tools.js must load before chart_engine.js in index.html',
   );
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(indexHtml), 'stale breakout_overlay.js version in index.html');
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(cryptoHtml), 'stale breakout_overlay.js version in crypto.html');
-  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, crypto_pro_tools.js?v=4, chart_engine.js?v=8, terminals.js?v=18)');
+  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, crypto_pro_tools.js?v=4, chart_engine.js?v=8, terminals.js?v=19)');
+
+  // Test 8: Commodity Binance USD-M WebSocket live badge & 60s silence fallback to yfinance
+  {
+    const fetchLog = [];
+    const createdSockets = [];
+    const scheduledTimers = [];
+    let nextTimerId = 1;
+
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.closed = false;
+        this.listeners = new Map();
+        createdSockets.push(this);
+      }
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      }
+      emit(type, payload) {
+        for (const fn of (this.listeners.get(type) || [])) fn(payload);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const h = createHarness(async (url) => {
+      fetchLog.push(String(url));
+      if (String(url).includes('/api/commodity/ohlcv/')) {
+        if (String(url).includes('source=yfinance')) {
+          return jsonRes({
+            symbol: 'COPPER',
+            interval: '1h',
+            source: 'YAHOO_CHART_V8_PROXY',
+            ws_stream: null,
+            freshness: 'DELAYED',
+            candles: [{ timestamp: '2026-12-29T18:00:00Z', open: 5.42, high: 5.44, low: 5.41, close: 5.425, volume: 100 }],
+          });
+        }
+        return jsonRes({
+          symbol: 'COPPER',
+          interval: '1h',
+          source: 'BINANCE_USDM_PROXY',
+          binance_symbol: 'COPPERUSDT',
+          ws_stream: 'copperusdt@kline_1h',
+          freshness: 'CONNECTING',
+          candles: [{ timestamp: '2026-12-29T18:00:00Z', open: 5.43, high: 5.44, low: 5.42, close: 5.431, volume: 50 }],
+        });
+      }
+      if (String(url).includes('/api/commodity/overview')) {
+        return jsonRes({
+          status: 'live',
+          data_source: String(url).includes('source=yfinance') ? 'COMEX_NYMEX_PROXY_YFINANCE' : 'BINANCE_USDM_PROXY',
+          commodities: [],
+          spreads: {},
+          session: { is_open: true, label: 'OPEN' },
+        });
+      }
+      if (String(url).includes('/api/commodity/mtf-setups')) {
+        return jsonRes({ status: 'live', summary: { scanned: 0, approved_paper: 0, no_trade: 0 }, setups: [] });
+      }
+      return jsonRes({ status: 'OK', ta: { ta_bias: 'NEUTRAL', source: String(url).includes('source=yfinance') ? 'YAHOO_CHART_V8_PROXY' : 'BINANCE_USDM_PROXY' }, news: {} });
+    });
+
+    h.win.WebSocket = FakeWS;
+    h.win.requestAnimationFrame = (fn) => fn();
+    h.win.setTimeout = (fn, ms) => {
+      const id = nextTimerId++;
+      scheduledTimers.push({ id, fn, ms, cleared: false });
+      return id;
+    };
+    h.win.clearTimeout = (id) => {
+      const t = scheduledTimers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    };
+
+    const chartBadge = h.doc.getElementById('commChartSourceBadge');
+    const srcBadge = h.doc.getElementById('commSourceBadge');
+    await h.win.loadCommodityChart('COPPER', '1h');
+
+    // Before first WS tick: must use /market/stream lowercase URL and NOT claim LIVE prematurely
+    assert.strictEqual(createdSockets.length, 1);
+    assert.strictEqual(createdSockets[0].url, 'wss://fstream.binance.com/market/stream?streams=copperusdt@kline_1h');
+    assert.strictEqual(chartBadge.textContent, 'CONNECTING · PROXY (Binance)');
+    assert.ok(scheduledTimers.some((t) => t.ms === 60000 && !t.cleared), '60s watchdog timer must be armed');
+
+    // First WS kline tick flips badge to LIVE · PROXY (Binance)
+    createdSockets[0].emit('message', {
+      data: JSON.stringify({
+        stream: 'copperusdt@kline_1h',
+        data: { k: { t: Date.parse('2026-12-29T19:00:00Z'), i: '1h', o: '5.431', h: '5.440', l: '5.430', c: '5.435', v: '75' } },
+      }),
+    });
+    assert.strictEqual(chartBadge.textContent, 'LIVE · PROXY (Binance)');
+    assert.strictEqual(chartBadge.className, 'ob-badge bull');
+    assert.strictEqual(srcBadge.textContent, 'LIVE · PROXY (Binance)');
+
+    // Trigger active 60s silence watchdog -> must close WS and reload EVERYTHING from yfinance
+    const activeWatchdog = [...scheduledTimers].reverse().find((t) => t.ms === 60000 && !t.cleared);
+    assert.ok(activeWatchdog, 're-armed 60s watchdog must exist after tick');
+    fetchLog.length = 0;
+    activeWatchdog.fn();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    assert.strictEqual(createdSockets[0].closed, true, 'old Binance WS must be closed on fallback');
+    assert.strictEqual(chartBadge.textContent, 'DELAYED · PROXY');
+    assert.strictEqual(chartBadge.className, 'ob-badge warn');
+    assert.ok(fetchLog.some((u) => u.includes('/api/commodity/overview?source=yfinance')), 'overview must reload from yfinance');
+    assert.ok(fetchLog.some((u) => u.includes('/api/commodity/mtf-setups?source=yfinance')), 'mtf-setups must reload from yfinance');
+    assert.ok(fetchLog.some((u) => u.includes('/api/commodity/ohlcv/COPPER?interval=1h&bars=160&source=yfinance')), 'chart must reload from yfinance');
+    assert.ok(fetchLog.some((u) => u.includes('/api/intelligence/ta-analysis') && u.includes('source=yfinance')), 'TA strip must reload from yfinance');
+
+    // Late message on closed Binance socket must be ignored (never flips back to LIVE)
+    createdSockets[0].emit('message', {
+      data: JSON.stringify({
+        data: { k: { t: Date.parse('2026-12-29T20:00:00Z'), i: '1h', o: '5.5', h: '5.6', l: '5.4', c: '5.55', v: '99' } },
+      }),
+    });
+    assert.strictEqual(chartBadge.textContent, 'DELAYED · PROXY');
+    console.log('PASS 8: Commodity Binance USD-M WS live badge, 60s silence watchdog & full yfinance reload verified');
+  }
 
   console.log('All terminals.js security regression tests passed.');
 }

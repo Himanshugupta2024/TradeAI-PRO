@@ -1,12 +1,16 @@
 """
-Keyless Commodity Futures Proxy Fetcher (COMEX / NYMEX / ICE via yFinance).
+Keyless Commodity Futures Proxy Fetcher.
 
-ZERO paid APIs, ZERO fabricated prices/OI, Render Free 512MB RAM friendly:
-- Fetches delayed continuous futures proxies (GC=F, SI=F, CL=F, BZ=F, NG=F, HG=F)
-  plus DX-Y.NYB for DXY return correlation.
-- Uses bounded in-memory TTL caching (default 300s).
-- Clearly tags every conversion as `ESTIMATED_PARITY_INR` (excludes import duty,
-  GST, and local MCX basis spread).
+Primary real-time proxy (auto mode): Binance USD-M Futures public TradFi perpetuals
+  (XAUUSDT, XAGUSDT, CLUSDT, BZUSDT, COPPERUSDT, NATGASUSDT) — zero account, zero key.
+Fallback & long-backtest proxy: COMEX / NYMEX / ICE via Yahoo Chart v8 JSON.
+
+Strict single-source invariant per symbol:
+- Never mixes Binance and Yahoo bars inside one symbol's OHLCV frames.
+- If any required Binance timeframe fails or is geo-blocked (e.g. HTTP 451), the
+  entire symbol falls back cleanly to Yahoo Chart v8 in `auto` mode.
+- Clearly tags every INR conversion as `ESTIMATED_PARITY_INR` (excludes import duty,
+  GST, and local MCX basis spread). Paper-trading only; zero synthetic OI/prices.
 """
 from __future__ import annotations
 
@@ -24,12 +28,17 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 
+BINANCE_SOURCE = "BINANCE_USDM_PROXY"
+YFINANCE_SOURCE = "YAHOO_CHART_V8_PROXY"
+BINANCE_COMMODITY_WS_BASE = "wss://fstream.binance.com/market/stream"
+
 _IST = ZoneInfo("Asia/Kolkata")
 _MCX_START = dtime(9, 0, 0)
 _MCX_END = dtime(23, 30, 0)
 
 _CACHE_LOCK = threading.Lock()
-_FRAME_CACHE: Dict[str, Any] = {"timestamp": 0.0, "frames": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
+_FRAME_CACHE: Dict[str, Any] = {"timestamp": 0.0, "frames": {}, "sources": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
+_MODE_CACHES: Dict[str, Dict[str, Any]] = {}
 
 
 def reset_commodity_cache() -> None:
@@ -37,8 +46,10 @@ def reset_commodity_cache() -> None:
     with _CACHE_LOCK:
         _FRAME_CACHE["timestamp"] = 0.0
         _FRAME_CACHE["frames"] = {}
+        _FRAME_CACHE["sources"] = {}
         _FRAME_CACHE["dxy_1d"] = pd.DataFrame()
         _FRAME_CACHE["errors"] = {}
+        _MODE_CACHES.clear()
 
 
 def get_mcx_session_status(dt: Optional[datetime] = None) -> Dict[str, Any]:
@@ -275,82 +286,222 @@ def _default_yf_downloader(ticker: str, interval: str, period: str) -> pd.DataFr
     return pd.DataFrame()
 
 
+def fetch_binance_commodity_klines(
+    binance_symbol: str,
+    interval: str,
+    limit: int = 200,
+    *,
+    drop_last_forming: bool = True,
+    fetcher: Optional[Callable[[str, float], Any]] = None,
+) -> pd.DataFrame:
+    """
+    Fetch keyless Binance USD-M Futures public klines (`/fapi/v1/klines`).
+    Returns empty DataFrame on geo-block (451), rate-limit, or error — never mixes sources.
+    """
+    from agents.data_ingestion.binance_http import fetch_binance_futures_json
+
+    sym = str(binance_symbol or "").strip().upper()
+    iv = str(interval or "1h").strip().lower()
+    if iv == "1day":
+        iv = "1d"
+    if not sym or iv not in ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"):
+        return pd.DataFrame()
+    lim = max(10, min(500, int(limit or 200)))
+    raw = fetch_binance_futures_json(
+        f"/fapi/v1/klines?symbol={sym}&interval={iv}&limit={lim}",
+        timeout=8.0,
+        fetcher=fetcher,
+        log=logger,
+        context_label="commodity",
+    )
+    if not isinstance(raw, list) or not raw:
+        return pd.DataFrame()
+    now_ms = int(time.time() * 1000)
+    rows = []
+    for k in raw:
+        if not isinstance(k, (list, tuple)) or len(k) < 7:
+            continue
+        try:
+            open_ms = int(k[0])
+            close_ms = int(k[6])
+            if drop_last_forming and close_ms > now_ms:
+                continue
+            rows.append({
+                "timestamp": pd.to_datetime(open_ms, unit="ms", utc=True),
+                "open": float(k[1]),
+                "high": float(k[2]),
+                "low": float(k[3]),
+                "close": float(k[4]),
+                "volume": float(k[5]),
+            })
+        except (TypeError, ValueError):
+            continue
+    if not rows:
+        return pd.DataFrame()
+    out = (
+        pd.DataFrame(rows)
+        .dropna(subset=["timestamp", "open", "high", "low", "close"])
+        .drop_duplicates(subset=["timestamp"])
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+    out["volume"] = out["volume"].fillna(0.0).clip(lower=0.0)
+    return out
+
+
 def fetch_commodity_frames(
     symbols: Optional[List[str]] = None,
     *,
     force_refresh: bool = False,
+    source_mode: str = "auto",
     yf_downloader: Optional[Callable[[str, str, str], pd.DataFrame]] = None,
+    binance_fetcher: Optional[Callable[[str, float], Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Fetch (or return cached) 1d, 4h, and 15m completed OHLCV frames for
-    configured commodity proxy tickers plus DX-Y.NYB daily closes.
+    Fetch (or return cached) 1d, 4h, 1h, and 15m completed OHLCV frames for
+    configured commodities plus DX-Y.NYB daily closes.
+
+    Strict single-source-per-symbol contract:
+    - `auto`: tries Binance USD-M Futures first; if ANY required timeframe fails/empty
+      (or HTTP 451), discards partial Binance bars and reloads ALL 4 timeframes from Yahoo.
+    - `binance`: Binance USD-M only (never falls back to Yahoo).
+    - `yfinance`: Yahoo Chart v8 only (used on 60s WS timeout fallback and long backtests).
     """
     catalog: Dict[str, Dict[str, Any]] = dict(getattr(settings, "COMMODITY_SYMBOLS", {}))
     target_syms = [s for s in (symbols or list(catalog.keys())) if s in catalog]
-    ttl = float(getattr(settings, "COMMODITY_CACHE_TTL_SEC", 300.0))
-    now_ts = time.time()
+    mode = str(source_mode or "auto").strip().lower()
+    if mode not in ("auto", "binance", "yfinance"):
+        mode = "auto"
 
-    if yf_downloader is None and not force_refresh:
+    bn_enabled = bool(getattr(settings, "COMMODITY_BINANCE_ENABLED", True))
+    if mode == "auto" and not bn_enabled:
+        mode = "yfinance"
+    # Keep unit tests passing custom yf_downloader offline unless binance_fetcher is also supplied.
+    try_binance = (
+        (mode in ("auto", "binance"))
+        and (yf_downloader is None or binance_fetcher is not None or mode == "binance")
+    )
+    allow_yf_fallback = mode in ("auto", "yfinance")
+
+    default_ttl = float(getattr(settings, "COMMODITY_CACHE_TTL_SEC", 300.0))
+    ttl = min(default_ttl, 60.0) if mode in ("auto", "binance") else default_ttl
+    now_ts = time.time()
+    use_cache = (yf_downloader is None and binance_fetcher is None)
+
+    if use_cache and not force_refresh:
         with _CACHE_LOCK:
-            cached_frames = _FRAME_CACHE.get("frames") or {}
-            age = now_ts - float(_FRAME_CACHE.get("timestamp") or 0.0)
+            bucket = _MODE_CACHES.get(mode) or {}
+            cached_frames = bucket.get("frames") or {}
+            cached_sources = bucket.get("sources") or {}
+            age = now_ts - float(bucket.get("timestamp") or 0.0)
             if cached_frames and age < ttl and all(s in cached_frames for s in target_syms):
                 return {
                     "frames": {s: cached_frames[s] for s in target_syms if s in cached_frames},
-                    "dxy_1d": _FRAME_CACHE.get("dxy_1d", pd.DataFrame()),
-                    "errors": dict(_FRAME_CACHE.get("errors") or {}),
+                    "sources": {s: cached_sources.get(s, YFINANCE_SOURCE) for s in target_syms},
+                    "dxy_1d": bucket.get("dxy_1d", pd.DataFrame()),
+                    "errors": dict(bucket.get("errors") or {}),
+                    "source_mode": mode,
                     "cache_hit": True,
                 }
 
     downloader = yf_downloader or _default_yf_downloader
     frames: Dict[str, Dict[str, pd.DataFrame]] = {}
+    sources: Dict[str, str] = {}
     errors: Dict[str, str] = {}
 
     for sym in target_syms:
         meta = catalog[sym]
         ticker = str(meta["yahoo_ticker"])
+        bn_sym = str(meta.get("binance_symbol") or "").strip().upper()
         sym_bundle: Dict[str, pd.DataFrame] = {}
-        try:
-            d1_raw = downloader(ticker, "1d", "6mo")
-            d1 = _normalize_yf_df(d1_raw, drop_last_forming=True)
-            h1_raw = downloader(ticker, "1h", "30d")
-            h1 = _normalize_yf_df(h1_raw, drop_last_forming=True)
-            m15_raw = downloader(ticker, "15m", "7d")
-            m15 = _normalize_yf_df(m15_raw, drop_last_forming=True)
-            sym_bundle = {
-                "1d": d1,
-                "1h": h1,
-                "4h": resample_1h_to_4h(h1),
-                "15m": m15,
-            }
-            if d1.empty and h1.empty and m15.empty:
-                errors[sym] = "EMPTY_YFINANCE_RESPONSE"
-        except Exception as exc:
-            logger.warning("[Commodity] yFinance fetch failed for %s (%s): %s", sym, ticker, exc)
-            errors[sym] = str(exc)[:140]
+        used_src = ""
+
+        if try_binance and bn_sym:
+            try:
+                bn_d1 = fetch_binance_commodity_klines(bn_sym, "1d", 260, fetcher=binance_fetcher)
+                bn_h4 = fetch_binance_commodity_klines(bn_sym, "4h", 200, fetcher=binance_fetcher)
+                bn_h1 = fetch_binance_commodity_klines(bn_sym, "1h", 200, fetcher=binance_fetcher)
+                bn_m15 = fetch_binance_commodity_klines(bn_sym, "15m", 200, fetcher=binance_fetcher)
+                if not bn_d1.empty and not bn_h4.empty and not bn_h1.empty and not bn_m15.empty:
+                    sym_bundle = {"1d": bn_d1, "4h": bn_h4, "1h": bn_h1, "15m": bn_m15}
+                    used_src = BINANCE_SOURCE
+                else:
+                    missing = [k for k, v in (("1d", bn_d1), ("4h", bn_h4), ("1h", bn_h1), ("15m", bn_m15)) if v.empty]
+                    errors[sym] = f"BINANCE_INCOMPLETE({','.join(missing)})"
+            except Exception as exc:
+                logger.warning("[Commodity] Binance USD-M fetch failed for %s (%s): %s", sym, bn_sym, exc)
+                errors[sym] = f"BINANCE_ERR: {str(exc)[:100]}"
+
+        if not used_src and allow_yf_fallback:
+            try:
+                d1_raw = downloader(ticker, "1d", "6mo")
+                d1 = _normalize_yf_df(d1_raw, drop_last_forming=True)
+                h1_raw = downloader(ticker, "1h", "30d")
+                h1 = _normalize_yf_df(h1_raw, drop_last_forming=True)
+                m15_raw = downloader(ticker, "15m", "7d")
+                m15 = _normalize_yf_df(m15_raw, drop_last_forming=True)
+                sym_bundle = {
+                    "1d": d1,
+                    "1h": h1,
+                    "4h": resample_1h_to_4h(h1),
+                    "15m": m15,
+                }
+                used_src = YFINANCE_SOURCE
+                if d1.empty and h1.empty and m15.empty:
+                    errors[sym] = "EMPTY_YFINANCE_RESPONSE"
+                    used_src = "UNAVAILABLE"
+                elif sym in errors and errors[sym].startswith("BINANCE_"):
+                    # Fallback succeeded cleanly; preserve diagnostic note without failing symbol
+                    errors[f"{sym}_fallback"] = f"{errors.pop(sym)} -> {YFINANCE_SOURCE}"
+            except Exception as exc:
+                logger.warning("[Commodity] yFinance fetch failed for %s (%s): %s", sym, ticker, exc)
+                errors[sym] = str(exc)[:140]
+                sym_bundle = {"1d": pd.DataFrame(), "1h": pd.DataFrame(), "4h": pd.DataFrame(), "15m": pd.DataFrame()}
+                used_src = "UNAVAILABLE"
+        elif not used_src:
             sym_bundle = {"1d": pd.DataFrame(), "1h": pd.DataFrame(), "4h": pd.DataFrame(), "15m": pd.DataFrame()}
+            used_src = "UNAVAILABLE"
+            errors.setdefault(sym, "BINANCE_UNAVAILABLE")
+
         frames[sym] = sym_bundle
+        sources[sym] = used_src
 
     dxy_1d = pd.DataFrame()
-    try:
-        dxy_raw = downloader("DX-Y.NYB", "1d", "6mo")
-        dxy_1d = _normalize_yf_df(dxy_raw, drop_last_forming=True)
-    except Exception as exc:
-        logger.debug("[Commodity] DX-Y.NYB fetch failed: %s", exc)
-        errors["DXY"] = str(exc)[:140]
+    if mode != "binance":
+        try:
+            dxy_raw = downloader("DX-Y.NYB", "1d", "6mo")
+            dxy_1d = _normalize_yf_df(dxy_raw, drop_last_forming=True)
+        except Exception as exc:
+            logger.debug("[Commodity] DX-Y.NYB fetch failed: %s", exc)
+            errors["DXY"] = str(exc)[:140]
 
-    if yf_downloader is None:
+    if use_cache:
         with _CACHE_LOCK:
-            merged = dict(_FRAME_CACHE.get("frames") or {})
-            merged.update(frames)
-            _FRAME_CACHE["frames"] = merged
-            _FRAME_CACHE["dxy_1d"] = dxy_1d if not dxy_1d.empty else _FRAME_CACHE.get("dxy_1d", pd.DataFrame())
-            _FRAME_CACHE["errors"] = errors
-            _FRAME_CACHE["timestamp"] = now_ts
+            prev = _MODE_CACHES.get(mode) or {"frames": {}, "sources": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
+            merged_f = dict(prev.get("frames") or {})
+            merged_f.update(frames)
+            merged_s = dict(prev.get("sources") or {})
+            merged_s.update(sources)
+            saved_dxy = dxy_1d if not dxy_1d.empty else prev.get("dxy_1d", pd.DataFrame())
+            _MODE_CACHES[mode] = {
+                "frames": merged_f,
+                "sources": merged_s,
+                "dxy_1d": saved_dxy,
+                "errors": errors,
+                "timestamp": now_ts,
+            }
+            if mode == "auto":
+                _FRAME_CACHE["frames"] = merged_f
+                _FRAME_CACHE["sources"] = merged_s
+                _FRAME_CACHE["dxy_1d"] = saved_dxy
+                _FRAME_CACHE["errors"] = errors
+                _FRAME_CACHE["timestamp"] = now_ts
 
     return {
         "frames": frames,
+        "sources": sources,
         "dxy_1d": dxy_1d,
         "errors": errors,
+        "source_mode": mode,
         "cache_hit": False,
     }

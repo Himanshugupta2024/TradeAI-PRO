@@ -265,6 +265,7 @@ class TrackPaperAlertRequest(BaseModel):
     enforce_cost_gate: Optional[bool] = None
     max_cost_r: Optional[float] = None
     min_net_rr: Optional[float] = None
+    data_source: Optional[str] = None
 
 
 class DynamicSlTpRequest(BaseModel):
@@ -598,6 +599,7 @@ async def get_ta_analysis_route(
     symbol: str = "BTCUSDT",
     timeframe: str = "1h",
     direction: str = "",
+    source: str = "auto",
 ):
     """Unified zero-lookahead TA, chart-pattern, MACD/RSI-divergence & live RSS news analysis."""
     response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
@@ -610,8 +612,31 @@ async def get_ta_analysis_route(
         mkt_u = str(market or "CRYPTO").strip().upper()
         sym_u = str(symbol or "BTCUSDT").strip().upper()
         tf = str(timeframe or "1h").strip().lower()
+        src_mode = str(source or "auto").strip().lower()
+        if src_mode in ("binance_usdm_proxy", "binance_usdm"):
+            src_mode = "binance"
+        elif src_mode in ("yahoo_chart_v8_proxy", "yahoo"):
+            src_mode = "yfinance"
+        if src_mode not in ("auto", "binance", "yfinance"):
+            src_mode = "auto"
+
         bars = None
         src = "DATA_UNAVAILABLE"
+        comm_src_used = ""
+        comm_bn_sym = ""
+        yf_sym = sym_u
+
+        def _df_to_bars_dict(df_in):
+            if df_in is None or getattr(df_in, "empty", True):
+                return None
+            return {
+                "t": [ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts for ts in df_in["timestamp"].tolist()],
+                "o": [float(x) for x in df_in["open"].tolist()],
+                "h": [float(x) for x in df_in["high"].tolist()],
+                "l": [float(x) for x in df_in["low"].tolist()],
+                "c": [float(x) for x in df_in["close"].tolist()],
+                "v": [float(x) for x in df_in["volume"].tolist()],
+            }
 
         if mkt_u == "CRYPTO":
             b_sym = sym_u.replace("/", "")
@@ -621,23 +646,46 @@ async def get_ta_analysis_route(
             bars = _fetch_binance(b_sym, b_tf, 260)
             src = "BINANCE_SPOT_COMPLETED"
         else:
-            yf_sym = sym_u
             if mkt_u == "FOREX":
                 c = sym_u.replace("/", "").replace("_", "")
                 yf_sym = f"{c}=X" if len(c) == 6 and not c.endswith("=X") else sym_u
             elif mkt_u == "COMMODITY":
-                yf_map = {"GOLD": "GC=F", "SILVER": "SI=F", "CRUDEOIL": "CL=F", "BRENT": "BZ=F", "NATURALGAS": "NG=F", "COPPER": "HG=F"}
-                yf_sym = yf_map.get(sym_u, sym_u)
+                from agents.data_ingestion.commodity_fetcher import (
+                    BINANCE_SOURCE,
+                    YFINANCE_SOURCE,
+                    fetch_binance_commodity_klines,
+                )
+                from config import settings as _cfg
+
+                comm_meta = getattr(_cfg, "COMMODITY_SYMBOLS", {}).get(sym_u) or {}
+                comm_bn_sym = str(comm_meta.get("binance_symbol") or "")
+                yf_sym = str(comm_meta.get("yahoo_ticker") or sym_u)
+                if src_mode in ("auto", "binance") and comm_bn_sym:
+                    b_tf = tf if tf in ("5m", "15m", "30m", "1h", "4h", "1d") else "1h"
+                    df_bn = fetch_binance_commodity_klines(comm_bn_sym, b_tf, limit=260, drop_last_forming=True)
+                    bars = _df_to_bars_dict(df_bn)
+                    if bars and len(bars.get("c") or []) >= 20:
+                        comm_src_used = BINANCE_SOURCE
+                        src = BINANCE_SOURCE
+                    else:
+                        bars = None
+                if not bars and src_mode in ("auto", "yfinance"):
+                    yf_tf = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}.get(tf, "60m")
+                    yf_rng = "60d" if yf_tf != "1d" else "2y"
+                    bars = _fetch_yahoo_chart(yf_sym, yf_rng, yf_tf, 260)
+                    comm_src_used = YFINANCE_SOURCE
+                    src = f"YAHOO_CHART_V8_DELAYED ({yf_sym})"
             elif mkt_u in ("NSE_EQUITY", "ORDERBLOCK", "FNO", "INDEX_MOVERS"):
                 idx_map = {"NIFTY": "^NSEI", "NIFTY50": "^NSEI", "BANKNIFTY": "^NSEBANK", "SENSEX": "^BSESN"}
                 clean = sym_u.replace("FUT", "").strip()
                 yf_sym = idx_map.get(clean, sym_u if (sym_u.startswith("^") or sym_u.endswith(".NS")) else f"{clean}.NS")
-            yf_tf = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}.get(tf, "60m")
-            yf_rng = "60d" if yf_tf != "1d" else "2y"
-            bars = _fetch_yahoo_chart(yf_sym, yf_rng, yf_tf, 260)
-            src = f"YAHOO_CHART_V8_DELAYED ({yf_sym})"
+            if mkt_u != "COMMODITY":
+                yf_tf = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}.get(tf, "60m")
+                yf_rng = "60d" if yf_tf != "1d" else "2y"
+                bars = _fetch_yahoo_chart(yf_sym, yf_rng, yf_tf, 260)
+                src = f"YAHOO_CHART_V8_DELAYED ({yf_sym})"
 
-        if bars:
+        if bars and comm_src_used != "BINANCE_USDM_PROXY":
             bars, dropped = _drop_forming_bars(bars, tf)
         else:
             dropped = 0
@@ -665,6 +713,12 @@ async def get_ta_analysis_route(
                     if hb:
                         hb, _ = _drop_forming_bars(hb, "4h")
                         htf_closes = hb.get("c") or []
+                elif mkt_u == "COMMODITY" and comm_src_used == "BINANCE_USDM_PROXY" and tf in ("5m", "15m", "30m", "1h", "4h"):
+                    from agents.data_ingestion.commodity_fetcher import fetch_binance_commodity_klines
+
+                    hdf = fetch_binance_commodity_klines(comm_bn_sym, "1d", limit=120, drop_last_forming=True)
+                    if hdf is not None and not hdf.empty:
+                        htf_closes = [float(x) for x in hdf["close"].tolist()]
                 elif mkt_u != "CRYPTO" and tf in ("5m", "15m", "30m", "1h", "4h"):
                     hb = _fetch_yahoo_chart(yf_sym, "1y", "1d", 120)
                     if hb:

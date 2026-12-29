@@ -553,6 +553,7 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "timeframe": timeframe,
         "timeframe_warning": timeframe_warning,
         "setup_tf": str(payload.get("setup_tf") or timeframe).strip().lower(),
+        "data_source": str(payload.get("data_source") or "").strip().upper() or None,
         "entry": entry,
         "entry_fill_price": fill_px,
         "rr_at_fill": rr_at_fill,
@@ -1558,11 +1559,38 @@ def fetch_latest_market_bar(
     symbol: str,
     timeframe: str = "1h",
     market: str = "CRYPTO",
+    *,
+    source: Optional[str] = None,
 ) -> Optional[Tuple[float, float, float, float]]:
     """Fetch latest COMPLETED OHLC+ATR bar for any of the 6 market terminals (keyless, zero mock)."""
     bucket = normalize_market_bucket(market, symbol=symbol)
     if bucket == "CRYPTO":
         return fetch_latest_crypto_bar(symbol, timeframe)
+
+    src_u = str(source or "").strip().upper()
+    if bucket == "COMMODITY" and src_u == "BINANCE_USDM_PROXY":
+        try:
+            from agents.data_ingestion.commodity_fetcher import fetch_binance_commodity_klines
+            from config import settings as _cfg
+
+            sym_k = str(symbol or "").strip().upper()
+            meta = getattr(_cfg, "COMMODITY_SYMBOLS", {}).get(sym_k) or {}
+            bn_sym = str(meta.get("binance_symbol") or "")
+            if not bn_sym:
+                return None
+            df = fetch_binance_commodity_klines(bn_sym, timeframe, limit=20, drop_last_forming=True)
+            if df is None or len(df) < 3:
+                return None
+            tail = df.tail(16)
+            hs = tail["high"].tolist()
+            ls = tail["low"].tolist()
+            cs = tail["close"].tolist()
+            trs = [max(hs[i] - ls[i], abs(hs[i] - cs[i - 1]), abs(ls[i] - cs[i - 1])) for i in range(1, len(tail))]
+            atr = (sum(trs) / len(trs)) if trs else 0.0
+            return float(hs[-1]), float(ls[-1]), float(cs[-1]), float(atr)
+        except Exception as exc:
+            logger.debug("[SignalLifecycle] Binance USD-M bar fetch failed for %s: %s", symbol, exc)
+            return None
 
     import httpx
 
@@ -1888,6 +1916,7 @@ def check_paper_alert(
         alert.get("symbol", ""),
         alert.get("timeframe", "5m"),
         alert.get("market", "CRYPTO"),
+        source=alert.get("data_source"),
     )
     if bar is None:
         return alert, []

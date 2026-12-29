@@ -8613,7 +8613,7 @@
                             <span class="ob-badge" id="commSessionBadge">MCX HOURS REF</span>
                         </div>
                         <p id="commDisclaimerLine" style="font-size:.74rem;color:var(--text-2);margin:.3rem 0 0;">
-                            Delayed COMEX/NYMEX/ICE proxy via yFinance. Estimated MCX parity INR excludes import duty, GST, and local MCX basis spread. MCX live OI offline (PRICE_VOLUME_ONLY).
+                            Live Binance USD-M public TradFi perpetual proxy (primary) with delayed COMEX/NYMEX/ICE Yahoo fallback after 60s silence. Estimated MCX parity INR excludes import duty, GST, and local MCX basis spread. Live OI offline (PRICE_VOLUME_ONLY).
                         </p>
                     </div>
                     <button type="button" id="commRefreshBtn" style="background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:6px;padding:.34rem .72rem;font-size:.74rem;font-weight:600;cursor:pointer;" onclick="window.loadCommodityTerminal && window.loadCommodityTerminal(true)">↺ Refresh</button>
@@ -8629,12 +8629,12 @@
                         <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
                             <strong style="font-size:.86rem;" id="commChartTitle">GOLD Chart</strong>
                             <select id="commChartSymbolSelect" class="toggle-btn" style="font-size:.74rem;padding:.25rem .55rem;" aria-label="Select commodity">
-                                <option value="GOLD">GOLD (GC=F)</option>
-                                <option value="SILVER">SILVER (SI=F)</option>
-                                <option value="CRUDEOIL">CRUDEOIL (CL=F)</option>
-                                <option value="BRENT">BRENT (BZ=F)</option>
-                                <option value="NATURALGAS">NATURALGAS (NG=F)</option>
-                                <option value="COPPER">COPPER (HG=F)</option>
+                                <option value="GOLD">GOLD (XAUUSDT / GC=F)</option>
+                                <option value="SILVER">SILVER (XAGUSDT / SI=F)</option>
+                                <option value="CRUDEOIL">CRUDEOIL (CLUSDT / CL=F)</option>
+                                <option value="BRENT">BRENT (BZUSDT / BZ=F)</option>
+                                <option value="NATURALGAS">NATURALGAS (NATGASUSDT / NG=F)</option>
+                                <option value="COPPER">COPPER (COPPERUSDT / HG=F)</option>
                             </select>
                             <div style="display:flex;gap:.25rem;" id="commChartTfBtns" role="group" aria-label="Commodity chart timeframe">
                                 <button type="button" class="toggle-btn" data-comm-tf="15m" style="font-size:.7rem;padding:.2rem .5rem;">15m</button>
@@ -8660,7 +8660,7 @@
                     </div>
                     <div id="commChartMeta" style="display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;font-size:.68rem;color:var(--text-2);margin-top:.45rem;" class="ob-num">
                         <span>Click any commodity card below to switch chart · Drag pan · Scroll zoom · Double-click reset</span>
-                        <span>COMEX/NYMEX/ICE delayed proxy · Paper-only</span>
+                        <span>Binance USD-M live proxy (60s fallback to Yahoo) · Paper-only</span>
                     </div>
                     <div id="commTaIntelStrip" style="margin-top:.55rem;padding:.55rem .7rem;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);font-size:.7rem;color:var(--text-2);font-family:var(--font-num);">Loading Commodity TA, chart patterns &amp; global event intel…</div>
                 </div>
@@ -9836,7 +9836,7 @@
     <script src="/static/breakout_overlay.js?v=21"></script>
 <script src="/static/crypto_pro_tools.js?v=4"></script>
 <script src="/static/chart_engine.js?v=8"></script>
-<script src="/static/terminals.js?v=18"></script>
+<script src="/static/terminals.js?v=19"></script>
 <script src="/static/paper_desk.js?v=4"></script>
 <script src="/static/session_radar.js?v=8"></script>
 <script src="/static/global_markets_news.js?v=2"></script>

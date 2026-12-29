@@ -172,11 +172,11 @@ def test_commodity_contract_specs_and_gatekeeper_and_stale_veto():
 def test_commodity_api_routes_no_store_and_private(monkeypatch):
     monkeypatch.setattr(
         "agents.market_intelligence.commodity_scanner.build_commodity_overview",
-        lambda force_refresh=False: {"status": "unavailable", "commodities": [], "paper_only": True},
+        lambda force_refresh=False, source_mode="auto": {"status": "unavailable", "commodities": [], "paper_only": True},
     )
     monkeypatch.setattr(
         "agents.market_intelligence.commodity_scanner.scan_commodity_mtf_setups",
-        lambda syms, force_refresh=False, risk_state=None: {
+        lambda syms, force_refresh=False, risk_state=None, source_mode="auto": {
             "status": "live",
             "summary": {"scanned": len(syms), "approved_paper": 0, "no_trade": len(syms)},
             "setups": [{"symbol": s, "decision": "NO_TRADE"} for s in syms],
@@ -201,3 +201,139 @@ def test_commodity_api_routes_no_store_and_private(monkeypatch):
 
     r3 = client.get("/api/commodity/mtf-setups?symbols=INVALID_ONLY")
     assert r3.status_code == 400
+
+
+def _make_bn_klines(n: int, start_price: float, step_ms: int, end_ms: int):
+    rows = []
+    for i in range(n):
+        open_ms = end_ms - step_ms * (n - i)
+        close_ms = open_ms + step_ms - 1
+        px = start_price + i * 0.5
+        rows.append([open_ms, str(px), str(px + 1.0), str(px - 1.0), str(px + 0.2), "123.4", close_ms])
+    return rows
+
+
+def test_binance_single_source_and_atomic_yfinance_fallback(monkeypatch):
+    from agents.data_ingestion.commodity_fetcher import (
+        BINANCE_SOURCE,
+        YFINANCE_SOURCE,
+        fetch_commodity_frames,
+        reset_commodity_cache,
+    )
+
+    reset_commodity_cache()
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_utc = datetime.now(timezone.utc)
+    yf_calls = []
+
+    def _yf(ticker, interval, period):
+        yf_calls.append((ticker, interval, period))
+        step = {"1d": 1440, "1h": 60, "15m": 15}.get(interval, 60)
+        return _make_df(40, 3550.0, step, now_utc, seed=99)
+
+    def _bn_ok(url, timeout):
+        if "interval=1d" in url:
+            return _make_bn_klines(40, 3550.0, 86_400_000, now_ms)
+        if "interval=4h" in url:
+            return _make_bn_klines(40, 3550.0, 14_400_000, now_ms)
+        if "interval=1h" in url:
+            return _make_bn_klines(40, 3550.0, 3_600_000, now_ms)
+        return _make_bn_klines(40, 3550.0, 900_000, now_ms)
+
+    # 1. All 4 Binance TFs healthy -> single-source BINANCE_USDM_PROXY, zero Yahoo commodity calls
+    b_ok = fetch_commodity_frames(["GOLD", "COPPER"], source_mode="auto", yf_downloader=_yf, binance_fetcher=_bn_ok)
+    assert b_ok["sources"]["GOLD"] == BINANCE_SOURCE
+    assert b_ok["sources"]["COPPER"] == BINANCE_SOURCE
+    assert all(t == "DX-Y.NYB" for t, _, _ in yf_calls)
+
+    # 2. If ONE Binance TF fails (e.g. 15m empty), entire symbol falls back to Yahoo (no mixed frames!)
+    yf_calls.clear()
+
+    def _bn_partial_fail(url, timeout):
+        if "interval=15m" in url:
+            return []
+        return _bn_ok(url, timeout)
+
+    b_fb = fetch_commodity_frames(["GOLD"], source_mode="auto", yf_downloader=_yf, binance_fetcher=_bn_partial_fail)
+    assert b_fb["sources"]["GOLD"] == YFINANCE_SOURCE
+    assert any(t == "GC=F" and iv == "1d" for t, iv, _ in yf_calls)
+    assert any(t == "GC=F" and iv == "15m" for t, iv, _ in yf_calls)
+    assert not b_fb["frames"]["GOLD"]["1d"].empty
+    assert not b_fb["frames"]["GOLD"]["15m"].empty
+
+    # 3. source_mode="binance" never silently falls back to Yahoo
+    yf_calls.clear()
+    b_strict = fetch_commodity_frames(["GOLD"], source_mode="binance", yf_downloader=_yf, binance_fetcher=lambda u, t: [])
+    assert b_strict["sources"]["GOLD"] == "UNAVAILABLE"
+    assert b_strict["frames"]["GOLD"]["1d"].empty
+    assert yf_calls == []
+
+    # 4. source_mode="yfinance" skips Binance completely
+    bn_called = []
+    b_yf = fetch_commodity_frames(
+        ["COPPER"],
+        source_mode="yfinance",
+        yf_downloader=_yf,
+        binance_fetcher=lambda u, t: bn_called.append(u) or [],
+    )
+    assert b_yf["sources"]["COPPER"] == YFINANCE_SOURCE
+    assert bn_called == []
+    reset_commodity_cache()
+
+
+def test_commodity_ohlcv_route_source_and_ws_stream(monkeypatch):
+    from agents.data_ingestion.commodity_fetcher import BINANCE_SOURCE, YFINANCE_SOURCE
+
+    now_utc = datetime.now(timezone.utc)
+    sample_df = _make_df(30, 5.43, 60, now_utc, seed=21)
+
+    def _fake_frames(syms, force_refresh=False, source_mode="auto"):
+        src = YFINANCE_SOURCE if source_mode == "yfinance" else BINANCE_SOURCE
+        return {
+            "frames": {syms[0]: {"1h": sample_df}},
+            "sources": {syms[0]: src},
+            "dxy_1d": pd.DataFrame(),
+            "errors": {},
+            "source_mode": source_mode,
+        }
+
+    monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_commodity_frames", _fake_frames)
+    client = TestClient(app)
+
+    r_bn = client.get("/api/commodity/ohlcv/COPPER?interval=1h&bars=20")
+    assert r_bn.status_code == 200
+    d_bn = r_bn.json()
+    assert d_bn["source"] == BINANCE_SOURCE
+    assert d_bn["binance_symbol"] == "COPPERUSDT"
+    assert d_bn["ws_stream"] == "copperusdt@kline_1h"
+    assert d_bn["freshness"] == "CONNECTING"
+    assert "no-store" in r_bn.headers.get("cache-control", "").lower()
+
+    r_yf = client.get("/api/commodity/ohlcv/COPPER?interval=1h&bars=20&source=yfinance")
+    assert r_yf.status_code == 200
+    d_yf = r_yf.json()
+    assert d_yf["source"] == YFINANCE_SOURCE
+    assert d_yf["ws_stream"] is None
+    assert d_yf["freshness"] == "DELAYED"
+
+    assert client.get("/api/commodity/ohlcv/COPPER?source=invalid").status_code == 400
+
+
+def test_signal_lifecycle_respects_binance_commodity_source(monkeypatch):
+    from agents.execution.signal_lifecycle import fetch_latest_market_bar
+
+    now_utc = datetime.now(timezone.utc)
+    seen = []
+
+    def _fake_bn_klines(bn_sym, tf, limit=20, drop_last_forming=True):
+        seen.append((bn_sym, tf, limit, drop_last_forming))
+        return _make_df(16, 3550.0, 60, now_utc, seed=33)
+
+    monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_binance_commodity_klines", _fake_bn_klines)
+    bar = fetch_latest_market_bar("GOLD", "1h", "COMMODITY", source="BINANCE_USDM_PROXY")
+    assert bar is not None and len(bar) == 4
+    assert seen == [("XAUUSDT", "1h", 20, True)]
+
+    # Empty Binance bar must NOT silently mix Yahoo bars
+    monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_binance_commodity_klines", lambda *a, **kw: pd.DataFrame())
+    assert fetch_latest_market_bar("GOLD", "1h", "COMMODITY", source="BINANCE_USDM_PROXY") is None

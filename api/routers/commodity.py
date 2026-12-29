@@ -4,8 +4,10 @@ TradeAI PRO — Commodity Trading Intelligence API Routes (Paper-Only).
 Routes:
   - GET /api/commodity/overview     (public-cacheable when live; no-store on unavailable/force_refresh)
   - GET /api/commodity/mtf-setups   (strictly private, no-store — embeds account risk state)
+  - GET /api/commodity/ohlcv/{sym}  (single-source completed OHLCV bars; Binance USD-M primary, Yahoo fallback)
 
-Uses delayed keyless COMEX/NYMEX/ICE yFinance proxies + estimated MCX parity INR
+Uses keyless Binance USD-M public TradFi perpetuals (auto mode) with full per-symbol
+fallback to delayed COMEX/NYMEX/ICE Yahoo Chart v8 proxies + estimated MCX parity INR
 (excludes import duty, GST, and local basis). Zero fabricated OI/prices.
 """
 from __future__ import annotations
@@ -21,28 +23,37 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["commodity"])
 
 
+def _norm_source_mode(raw: str) -> str:
+    mode = str(raw or "auto").strip().lower()
+    if mode not in ("auto", "binance", "yfinance"):
+        raise HTTPException(status_code=400, detail=f"Unsupported source: {raw}. Allowed: auto, binance, yfinance")
+    return mode
+
+
 @router.get("/api/commodity/overview")
 async def get_commodity_overview(
     response: Response,
     force_refresh: bool = Query(default=False),
+    source: str = Query(default="auto", description="Data source mode: auto, binance, yfinance"),
 ):
     """Benchmark commodity quotes, estimated MCX parity INR, spreads, VaR/CVaR, and DXY correlation."""
     if not getattr(settings, "COMMODITY_ENABLED", True):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         return {
             "status": "disabled",
-            "data_source": "COMEX_NYMEX_PROXY_YFINANCE",
+            "data_source": "UNAVAILABLE",
             "commodities": [],
             "paper_only": True,
         }
 
+    src_mode = _norm_source_mode(source)
     from agents.market_intelligence.commodity_scanner import build_commodity_overview
 
-    data = await asyncio.to_thread(build_commodity_overview, force_refresh=force_refresh)
-    if force_refresh or data.get("status") != "live":
+    data = await asyncio.to_thread(build_commodity_overview, force_refresh=force_refresh, source_mode=src_mode)
+    if force_refresh or data.get("status") != "live" or src_mode == "yfinance":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     else:
-        response.headers["Cache-Control"] = "public, max-age=60, s-maxage=120"
+        response.headers["Cache-Control"] = "public, max-age=15, s-maxage=30"
     return data
 
 
@@ -54,6 +65,7 @@ async def get_commodity_mtf_setups(
         description="Comma-separated commodity symbols or Yahoo tickers (max 6)",
     ),
     force_refresh: bool = Query(default=False),
+    source: str = Query(default="auto", description="Data source mode: auto, binance, yfinance"),
 ):
     """
     Multi-timeframe (1D + 4H + 15m SMC + 7-Step Pre-Trade Gatekeeper)
@@ -70,6 +82,7 @@ async def get_commodity_mtf_setups(
             "paper_only": True,
         }
 
+    src_mode = _norm_source_mode(source)
     from agents.market_intelligence.commodity_scanner import (
         normalize_commodity_symbols,
         scan_commodity_mtf_setups,
@@ -86,6 +99,7 @@ async def get_commodity_mtf_setups(
             sym_list,
             force_refresh=force_refresh,
             risk_state=risk_payload,
+            source_mode=src_mode,
         )
 
     return await asyncio.to_thread(_run)
@@ -97,13 +111,19 @@ async def get_commodity_ohlcv(
     response: Response,
     interval: str = Query(default="1h", description="Candle interval: 15m, 1h, 4h, 1d"),
     bars: int = Query(default=160, ge=10, le=500),
+    source: str = Query(default="auto", description="Data source mode: auto, binance, yfinance"),
 ):
-    """Completed OHLCV bars for commodity proxy chart (Yahoo Chart v8, delayed, paper-only)."""
+    """Single-source completed OHLCV bars for commodity proxy chart (Binance USD-M primary, Yahoo fallback)."""
     if not getattr(settings, "COMMODITY_ENABLED", True):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         return {"symbol": symbol.upper(), "interval": interval, "candles": [], "count": 0, "freshness": "UNAVAILABLE"}
 
-    from agents.data_ingestion.commodity_fetcher import fetch_commodity_frames
+    src_mode = _norm_source_mode(source)
+    from agents.data_ingestion.commodity_fetcher import (
+        BINANCE_SOURCE,
+        YFINANCE_SOURCE,
+        fetch_commodity_frames,
+    )
     from agents.market_intelligence.commodity_scanner import normalize_commodity_symbols
 
     syms = normalize_commodity_symbols(symbol)
@@ -116,8 +136,13 @@ async def get_commodity_ohlcv(
     if iv not in ("15m", "1h", "4h", "1d"):
         raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}. Allowed: 15m, 1h, 4h, 1d")
 
-    bundle = await asyncio.to_thread(fetch_commodity_frames, [sym], force_refresh=False)
+    meta = dict(getattr(settings, "COMMODITY_SYMBOLS", {}).get(sym) or {})
+    bn_sym = str(meta.get("binance_symbol") or "")
+    yf_ticker = str(meta.get("yahoo_ticker") or "")
+
+    bundle = await asyncio.to_thread(fetch_commodity_frames, [sym], force_refresh=False, source_mode=src_mode)
     df = ((bundle.get("frames") or {}).get(sym) or {}).get(iv)
+    actual_src = str((bundle.get("sources") or {}).get(sym) or ("UNAVAILABLE" if (df is None or getattr(df, "empty", True)) else YFINANCE_SOURCE))
     if df is None or getattr(df, "empty", True):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         return {
@@ -126,7 +151,10 @@ async def get_commodity_ohlcv(
             "candles": [],
             "count": 0,
             "freshness": "UNAVAILABLE",
-            "source": "YAHOO_CHART_V8_PROXY",
+            "source": actual_src,
+            "binance_symbol": bn_sym or None,
+            "yahoo_ticker": yf_ticker or None,
+            "ws_stream": None,
             "paper_only": True,
         }
 
@@ -134,13 +162,18 @@ async def get_commodity_ohlcv(
     records = df_tail.assign(
         timestamp=df_tail["timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     ).to_dict(orient="records")
-    response.headers["Cache-Control"] = "public, max-age=60, s-maxage=120"
+    is_binance = actual_src == BINANCE_SOURCE
+    ws_stream = f"{bn_sym.lower()}@kline_{iv}" if (is_binance and bn_sym) else None
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0" if (is_binance or src_mode == "yfinance") else "public, max-age=30, s-maxage=60"
     return {
         "symbol": sym,
         "interval": iv,
         "candles": records,
         "count": len(records),
-        "freshness": "DELAYED",
-        "source": "YAHOO_CHART_V8_PROXY",
+        "freshness": "CONNECTING" if is_binance else "DELAYED",
+        "source": actual_src,
+        "binance_symbol": bn_sym or None,
+        "yahoo_ticker": yf_ticker or None,
+        "ws_stream": ws_stream,
         "paper_only": True,
     }

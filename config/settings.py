@@ -1535,9 +1535,14 @@ COMMODITY_RESEARCH_ALLOWED_24X7: bool = os.getenv(
     "COMMODITY_RESEARCH_ALLOWED_24X7", "true"
 ).strip().lower() in ("1", "true", "yes")
 COMMODITY_CACHE_TTL_SEC: float = float(os.getenv("COMMODITY_CACHE_TTL_SEC", "300.0"))
+COMMODITY_BINANCE_ENABLED: bool = os.getenv(
+    "COMMODITY_BINANCE_ENABLED", "true"
+).strip().lower() in ("1", "true", "yes")
+COMMODITY_WS_STALE_SEC: float = float(os.getenv("COMMODITY_WS_STALE_SEC", "60.0"))
 COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     "GOLD": {
         "yahoo_ticker": "GC=F",
+        "binance_symbol": "XAUUSDT",
         "name": "Gold Futures Proxy",
         "category": "PRECIOUS_METAL",
         "usd_unit": "$/oz",
@@ -1547,6 +1552,7 @@ COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     },
     "SILVER": {
         "yahoo_ticker": "SI=F",
+        "binance_symbol": "XAGUSDT",
         "name": "Silver Futures Proxy",
         "category": "PRECIOUS_METAL",
         "usd_unit": "$/oz",
@@ -1556,6 +1562,7 @@ COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     },
     "CRUDEOIL": {
         "yahoo_ticker": "CL=F",
+        "binance_symbol": "CLUSDT",
         "name": "WTI Crude Oil Proxy",
         "category": "ENERGY",
         "usd_unit": "$/bbl",
@@ -1565,6 +1572,7 @@ COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     },
     "BRENT": {
         "yahoo_ticker": "BZ=F",
+        "binance_symbol": "BZUSDT",
         "name": "Brent Crude Benchmark",
         "category": "ENERGY",
         "usd_unit": "$/bbl",
@@ -1574,6 +1582,7 @@ COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     },
     "NATURALGAS": {
         "yahoo_ticker": "NG=F",
+        "binance_symbol": "NATGASUSDT",
         "name": "Natural Gas Proxy",
         "category": "ENERGY",
         "usd_unit": "$/MMBtu",
@@ -1583,6 +1592,7 @@ COMMODITY_SYMBOLS: dict[str, dict[str, object]] = {
     },
     "COPPER": {
         "yahoo_ticker": "HG=F",
+        "binance_symbol": "COPPERUSDT",
         "name": "Copper Futures Proxy",
         "category": "BASE_METAL",
         "usd_unit": "$/lb",

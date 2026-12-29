@@ -22,6 +22,8 @@ import numpy as np
 import pandas as pd
 
 from agents.data_ingestion.commodity_fetcher import (
+    BINANCE_SOURCE,
+    YFINANCE_SOURCE,
     convert_usd_to_mcx_inr,
     fetch_commodity_frames,
     get_fx_usd_inr,
@@ -62,9 +64,21 @@ _ALIASES: Dict[str, str] = {
 }
 
 _PARITY_DISCLAIMER = (
-    "Delayed COMEX/NYMEX/ICE proxy via yFinance. Estimated MCX parity INR "
-    "excludes import duty, GST, and local MCX basis spread."
+    "Binance USD-M public TradFi perpetual proxy (primary) with delayed "
+    "COMEX/NYMEX/ICE Yahoo fallback. Estimated MCX parity INR excludes import "
+    "duty, GST, and local MCX basis spread."
 )
+
+
+def _envelope_source_label(sources_map: Dict[str, str], active_syms: List[str]) -> str:
+    used = {sources_map.get(s) for s in active_syms if sources_map.get(s) and sources_map.get(s) != "UNAVAILABLE"}
+    if not used:
+        return "UNAVAILABLE"
+    if used == {BINANCE_SOURCE}:
+        return BINANCE_SOURCE
+    if used == {YFINANCE_SOURCE}:
+        return "COMEX_NYMEX_PROXY_YFINANCE"
+    return "MIXED_PER_SYMBOL"
 
 
 def normalize_commodity_symbols(raw: Optional[str]) -> List[str]:
@@ -139,6 +153,7 @@ def _price_decimals(sym: str) -> int:
 def build_commodity_overview(
     *,
     force_refresh: bool = False,
+    source_mode: str = "auto",
     frames_provider: Optional[Callable[..., Dict[str, Any]]] = None,
     fx_provider: Optional[Callable[[], Tuple[Optional[float], str]]] = None,
     now_utc: Optional[datetime] = None,
@@ -149,11 +164,15 @@ def build_commodity_overview(
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
 
-    bundle = (frames_provider or fetch_commodity_frames)(
-        list(catalog.keys()),
-        force_refresh=force_refresh,
-    )
+    if frames_provider is not None:
+        try:
+            bundle = frames_provider(list(catalog.keys()), force_refresh=force_refresh, source_mode=source_mode)
+        except TypeError:
+            bundle = frames_provider(list(catalog.keys()), force_refresh=force_refresh)
+    else:
+        bundle = fetch_commodity_frames(list(catalog.keys()), force_refresh=force_refresh, source_mode=source_mode)
     frames_map: Dict[str, Dict[str, pd.DataFrame]] = bundle.get("frames") or {}
+    sources_map: Dict[str, str] = dict(bundle.get("sources") or {})
     dxy_1d: pd.DataFrame = bundle.get("dxy_1d") if isinstance(bundle.get("dxy_1d"), pd.DataFrame) else pd.DataFrame()
     errors: Dict[str, str] = bundle.get("errors") or {}
     fx_usd_inr, fx_source = (fx_provider or get_fx_usd_inr)()
@@ -167,6 +186,9 @@ def build_commodity_overview(
         df_15m = b.get("15m") if isinstance(b.get("15m"), pd.DataFrame) else pd.DataFrame()
         if df_1d.empty and df_15m.empty:
             continue
+        sym_src = str(sources_map.get(sym) or YFINANCE_SOURCE)
+        bn_sym = str(meta.get("binance_symbol") or "")
+        dq_src = f"binance_usdm:{bn_sym}" if (sym_src == BINANCE_SOURCE and bn_sym) else f"yfinance:{meta['yahoo_ticker']}"
 
         # Prefer latest 15m close if available, else 1d close.
         px_series = df_15m["close"] if not df_15m.empty else df_1d["close"]
@@ -191,7 +213,7 @@ def build_commodity_overview(
             dq_target,
             symbol=sym,
             timeframe=dq_tf,
-            source=f"yfinance:{meta['yahoo_ticker']}",
+            source=dq_src,
             max_live_age_sec=1800.0 if dq_tf == "15m" else 172800.0,
             max_stale_age_sec=7200.0 if dq_tf == "15m" else 432000.0,
             now_utc=ref_now,
@@ -201,6 +223,7 @@ def build_commodity_overview(
         rows.append({
             "symbol": sym,
             "yahoo_ticker": meta["yahoo_ticker"],
+            "binance_symbol": bn_sym or None,
             "name": meta["name"],
             "category": meta["category"],
             "usd_unit": meta["usd_unit"],
@@ -219,7 +242,7 @@ def build_commodity_overview(
             "var_cvar_95": var_metrics,
             "dxy_corr_60d": dxy_corr,
             "oi_mode": "PRICE_VOLUME_ONLY",
-            "data_source": "COMEX_NYMEX_PROXY",
+            "data_source": sym_src,
         })
 
     gold_silver_ratio = None
@@ -242,7 +265,9 @@ def build_commodity_overview(
 
     return {
         "status": "live" if rows else "unavailable",
-        "data_source": "COMEX_NYMEX_PROXY_YFINANCE",
+        "data_source": _envelope_source_label(sources_map, [r["symbol"] for r in rows]),
+        "sources": {r["symbol"]: r["data_source"] for r in rows},
+        "source_mode": str(bundle.get("source_mode") or source_mode),
         "parity_disclaimer": _PARITY_DISCLAIMER,
         "oi_mode": "PRICE_VOLUME_ONLY",
         "paper_only": True,
@@ -268,13 +293,14 @@ def scan_commodity_mtf_setups(
     *,
     exec_tf: str = "15m",
     force_refresh: bool = False,
+    source_mode: str = "auto",
     risk_state: Optional[Dict[str, Any]] = None,
     capital_inr: Optional[float] = None,
     frames_provider: Optional[Callable[..., Dict[str, Any]]] = None,
     fx_provider: Optional[Callable[[], Tuple[Optional[float], str]]] = None,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Evaluate commodities across 1D + resampled 4H + execution SMC TF (15m/1h/4h) + 7-Step Paper Gatekeeper."""
+    """Evaluate commodities across 1D + 4H + execution SMC TF (15m/1h/4h) + 7-Step Paper Gatekeeper."""
     catalog: Dict[str, Dict[str, Any]] = dict(getattr(settings, "COMMODITY_SYMBOLS", {}))
     sym_list = [s for s in (symbols or list(catalog.keys())) if s in catalog][:6]
     tf_clean = str(exec_tf or "15m").strip().lower()
@@ -285,8 +311,15 @@ def scan_commodity_mtf_setups(
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
 
-    bundle = (frames_provider or fetch_commodity_frames)(sym_list, force_refresh=force_refresh)
+    if frames_provider is not None:
+        try:
+            bundle = frames_provider(sym_list, force_refresh=force_refresh, source_mode=source_mode)
+        except TypeError:
+            bundle = frames_provider(sym_list, force_refresh=force_refresh)
+    else:
+        bundle = fetch_commodity_frames(sym_list, force_refresh=force_refresh, source_mode=source_mode)
     frames_map: Dict[str, Dict[str, pd.DataFrame]] = bundle.get("frames") or {}
+    sources_map: Dict[str, str] = dict(bundle.get("sources") or {})
     fx_usd_inr, fx_source = (fx_provider or get_fx_usd_inr)()
     cap_inr = float(capital_inr if capital_inr is not None else getattr(settings, "PAPER_TRADING_CAPITAL", 500000.0))
 
@@ -294,6 +327,9 @@ def scan_commodity_mtf_setups(
     for sym in sym_list:
         meta = catalog[sym]
         b = frames_map.get(sym) or {}
+        sym_src = str(sources_map.get(sym) or YFINANCE_SOURCE)
+        bn_sym = str(meta.get("binance_symbol") or "")
+        dq_src = f"binance_usdm:{bn_sym}" if (sym_src == BINANCE_SOURCE and bn_sym) else f"yfinance:{meta['yahoo_ticker']}"
         df_1d = b.get("1d") if isinstance(b.get("1d"), pd.DataFrame) else pd.DataFrame()
         df_4h = b.get("4h") if isinstance(b.get("4h"), pd.DataFrame) else pd.DataFrame()
         df_15m = b.get("15m") if isinstance(b.get("15m"), pd.DataFrame) else pd.DataFrame()
@@ -307,7 +343,7 @@ def scan_commodity_mtf_setups(
             exec_df,
             symbol=sym,
             timeframe=tf_clean,
-            source=f"yfinance:{meta['yahoo_ticker']}",
+            source=dq_src,
             max_live_age_sec=age_limits[0],
             max_stale_age_sec=age_limits[1],
             now_utc=ref_now,
@@ -329,6 +365,7 @@ def scan_commodity_mtf_setups(
                 "symbol": sym,
                 "exec_tf": tf_clean,
                 "yahoo_ticker": meta["yahoo_ticker"],
+                "binance_symbol": bn_sym or None,
                 "usd_unit": meta["usd_unit"],
                 "mcx_unit": meta["mcx_unit"],
                 "status": "unavailable",
@@ -341,6 +378,7 @@ def scan_commodity_mtf_setups(
                 "checklist": cl,
                 "decision": "NO_TRADE",
                 "oi_mode": "PRICE_VOLUME_ONLY",
+                "data_source": sym_src,
                 "paper_only": True,
             })
             continue
@@ -459,6 +497,7 @@ def scan_commodity_mtf_setups(
             "symbol": sym,
             "exec_tf": tf_clean,
             "yahoo_ticker": meta["yahoo_ticker"],
+            "binance_symbol": bn_sym or None,
             "name": meta["name"],
             "usd_unit": meta["usd_unit"],
             "mcx_unit": meta["mcx_unit"],
@@ -478,14 +517,16 @@ def scan_commodity_mtf_setups(
             "checklist": checklist,
             "decision": checklist["decision"],
             "oi_mode": "PRICE_VOLUME_ONLY",
-            "data_source": "COMEX_NYMEX_PROXY",
+            "data_source": sym_src,
             "paper_only": True,
         })
 
     approved_cnt = sum(1 for x in setups if x.get("decision") == "APPROVED_PAPER")
     return {
         "status": "live" if any(x.get("status") == "ok" for x in setups) else "unavailable",
-        "data_source": "COMEX_NYMEX_PROXY_YFINANCE",
+        "data_source": _envelope_source_label(sources_map, [x["symbol"] for x in setups if x.get("status") == "ok"]),
+        "sources": {x["symbol"]: x.get("data_source") for x in setups},
+        "source_mode": str(bundle.get("source_mode") or source_mode),
         "parity_disclaimer": _PARITY_DISCLAIMER,
         "fx_usd_inr": round(fx_usd_inr, 4) if fx_usd_inr else None,
         "fx_source": fx_source,

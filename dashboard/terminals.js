@@ -142,13 +142,14 @@
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.bindOhlcvChartEvents(_fxChart, _fxChartIds, _fxChartOpts);
   }
 
-  async function _loadTaIntelStrip(market, symbol, tf, elId, decFn) {
+  async function _loadTaIntelStrip(market, symbol, tf, elId, decFn, opts = {}) {
     const el = document.getElementById(elId);
     if (!el) return;
     const fmtPx = (v) => (typeof decFn === 'function' ? Number(v).toFixed(decFn(v)) : Number(v).toFixed(2));
+    const srcQ = opts && opts.source ? `&source=${encodeURIComponent(String(opts.source))}` : '';
     el.textContent = `Loading ${symbol} (${tf}) TA, chart patterns & global news…`;
     try {
-      const res = await fetch(`${API_BASE}/api/intelligence/ta-analysis?market=${encodeURIComponent(market)}&symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}`, { cache: 'no-store' });
+      const res = await fetch(`${API_BASE}/api/intelligence/ta-analysis?market=${encodeURIComponent(market)}&symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}${srcQ}`, { cache: 'no-store' });
       const d = await res.json().catch(() => ({}));
       if (!res.ok || !d.ta) {
         el.textContent = `TA & news intel unavailable (${res.status}).`;
@@ -170,7 +171,8 @@
       const morePats = (ta.all_patterns_count && ta.all_patterns_count > (ta.patterns || []).length) ? ` (+${ta.all_patterns_count - (ta.patterns || []).length} older)` : '';
       const canTrack = (ta.ta_bias === 'BULLISH' || ta.ta_bias === 'BEARISH') && Number.isFinite(Number(ta.last_close)) && Number(ta.last_close) > 0 && Number.isFinite(Number(ta.atr14)) && Number(ta.atr14) > 0;
       const trackDir = ta.ta_bias === 'BULLISH' ? 'LONG' : 'SHORT';
-      const trackBtn = canTrack ? `<button type="button" class="terminal-ghost-btn" style="padding:2px 7px;font-size:0.65rem;" data-ta-track="1" data-market="${esc(market)}" data-symbol="${esc(symbol)}" data-tf="${esc(tf)}" data-dir="${esc(trackDir)}" data-entry="${Number(ta.last_close)}" data-atr="${Number(ta.atr14)}">Track Paper</button>` : '';
+      const taSrc = String((ta && ta.source) || (opts && opts.source) || '');
+      const trackBtn = canTrack ? `<button type="button" class="terminal-ghost-btn" style="padding:2px 7px;font-size:0.65rem;" data-ta-track="1" data-market="${esc(market)}" data-symbol="${esc(symbol)}" data-tf="${esc(tf)}" data-dir="${esc(trackDir)}" data-entry="${Number(ta.last_close)}" data-atr="${Number(ta.atr14)}" data-source="${esc(taSrc)}">Track Paper</button>` : '';
       const heads = (news.top_items || []).slice(0, 2).map((h) => `<span style="opacity:.85;">• ${esc(h.source)}: ${esc(String(h.headline || '').slice(0, 95))}</span>`).join(' ');
       el.innerHTML = `<div style="display:flex;gap:.45rem;flex-wrap:wrap;align-items:center;">
           <span class="ob-badge ${biasCls}">TA: ${esc(ta.ta_bias || 'UNKNOWN')}</span>
@@ -194,6 +196,7 @@
             trackEl.dataset.dir,
             Number(trackEl.dataset.entry),
             Number(trackEl.dataset.atr),
+            trackEl.dataset.source || '',
           );
         });
       }
@@ -202,16 +205,18 @@
     }
   }
 
-  window.trackGlobalTaSetup = async function (market, symbol, tf, direction, entry, atr) {
+  window.trackGlobalTaSetup = async function (market, symbol, tf, direction, entry, atr, dataSource = '') {
     const risk = Math.max(atr * 1.8, entry * 0.0025);
     const sl = direction === 'LONG' ? entry - risk : entry + risk;
     const tp1 = direction === 'LONG' ? entry + risk * 1.7 : Math.max(0.000001, entry - risk * 1.7);
     const tp2 = direction === 'LONG' ? entry + risk * 2.5 : Math.max(0.000001, entry - risk * 2.5);
     try {
+      const payload = { market, symbol, timeframe: tf, direction, entry, sl, tp1, tp2, atr, strategy_variant: 'TA_CONFLUENCE', regime_at_entry: 'UNKNOWN', auto_log_feedback: true };
+      if (dataSource) payload.data_source = String(dataSource);
       const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ market, symbol, timeframe: tf, direction, entry, sl, tp1, tp2, atr, strategy_variant: 'TA_CONFLUENCE', regime_at_entry: 'UNKNOWN', auto_log_feedback: true }),
+        body: JSON.stringify(payload),
       });
       const d = await res.json().catch(() => ({}));
       alert(res.ok ? `Paper alert tracked: ${symbol} ${direction} (${d.alert?.id || 'ok'})` : `Blocked: ${d.detail || res.status}`);
@@ -421,24 +426,178 @@
     }
   };
 
-  // ── Commodities Terminal (Paper-Only COMEX/NYMEX Proxies) ─────────────────
+  // ── Commodities Terminal (Binance USD-M Live Proxy + Yahoo 60s Fallback) ─
   function _commDec(sym, v) {
     if (sym === 'NATURALGAS' || sym === 'COPPER') return 4;
     return Math.abs(Number(v || 0)) < 1 ? 4 : 2;
   }
 
+  const _COMM_WS_BASE = 'wss://fstream.binance.com/market/stream?streams=';
+  const _COMM_WS_STALE_MS = 60000;
+  const _COMM_BINANCE_SRC = 'BINANCE_USDM_PROXY';
+  const _COMM_YAHOO_SRC = 'YAHOO_CHART_V8_PROXY';
+
   // ── Interactive Commodity Candlestick Chart (shared TradeAIChartEngine) ──
-  const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false, vol: true } };
+  const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], dataSource: '', wsStream: '', wsLive: false, lastTickMs: 0, ws: null, wsTimer: null, wsGen: 0, wsRaf: false, visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false, vol: true } };
   const _commChartOpts = { decFn: _commDec, activeTabId: 'commodityTab', market: 'COMMODITY', pricePrefix: '$', emptyText: 'No commodity OHLCV candles available right now.' };
   function _drawOhlcvChart(st, ids) {
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(st, ids, _commChartOpts);
   }
 
   const _commChartIds = { canvas: 'commChartCanvas', wrap: 'commChartWrap', hud: 'commChartHud', meta: 'commChartMeta' };
-  window.loadCommodityChart = async function (symbolOverride, tfOverride) {
+
+  function _setCommChartBadge(text, tone) {
+    const badge = document.getElementById('commChartSourceBadge');
+    if (badge) { badge.textContent = text; badge.className = `ob-badge ${tone}`; }
+  }
+
+  function _stopCommWs() {
+    _commChart.wsGen += 1;
+    if (_commChart.wsTimer) {
+      clearTimeout(_commChart.wsTimer);
+      _commChart.wsTimer = null;
+    }
+    if (_commChart.ws) {
+      const old = _commChart.ws;
+      _commChart.ws = null;
+      try { old.close(); } catch (_) {}
+    }
+    _commChart.wsLive = false;
+    _commChart.wsStream = '';
+  }
+
+  function _scheduleCommRedraw() {
+    if (_commChart.wsRaf) return;
+    _commChart.wsRaf = true;
+    const run = () => {
+      _commChart.wsRaf = false;
+      _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
+    };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function _applyCommKlineUpdate(k) {
+    if (!k || typeof k !== 'object') return false;
+    const openMs = Number(k.t);
+    const o = Number(k.o), h = Number(k.h), l = Number(k.l), c = Number(k.c), v = Number(k.v || 0);
+    if (!Number.isFinite(openMs) || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
+      return false;
+    }
+    // Strictly never append Binance ticks onto non-Binance history.
+    if (_commChart.dataSource !== _COMM_BINANCE_SRC) return false;
+    const tsIso = new Date(openMs).toISOString().replace('.000Z', 'Z');
+    const bar = { timestamp: tsIso, open: o, high: h, low: l, close: c, volume: Number.isFinite(v) ? v : 0 };
+    const arr = _commChart.candles;
+    if (!arr.length) {
+      arr.push(bar);
+    } else {
+      const last = arr[arr.length - 1];
+      const lastMs = Date.parse(String(last.timestamp || last.t || ''));
+      if (Number.isFinite(lastMs) && lastMs === openMs) {
+        arr[arr.length - 1] = bar;
+      } else if (!Number.isFinite(lastMs) || openMs > lastMs) {
+        arr.push(bar);
+        if (arr.length > 200) arr.shift();
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function _triggerCommYahooFallback(gen) {
+    if (gen !== _commChart.wsGen) return;
+    _stopCommWs();
+    _commChart.dataSource = _COMM_YAHOO_SRC;
+    _commChart.candles = [];
+    _setCommChartBadge('DELAYED · PROXY', 'warn');
+    if (typeof window.loadCommodityTerminal === 'function') {
+      void window.loadCommodityTerminal(false, { source: 'yfinance' });
+    } else {
+      void window.loadCommodityChart(_commChart.symbol, _commChart.tf, { source: 'yfinance', skipTerminalReload: true });
+    }
+  }
+
+  function _startCommWs(wsStream, expectedSymbol, expectedTf) {
+    _stopCommWs();
+    const clean = String(wsStream || '').trim().toLowerCase();
+    if (!/^[a-z0-9]+@kline_(15m|1h|4h|1d)$/.test(clean)) return;
+    const WSImpl = window.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
+    if (!WSImpl) {
+      _setCommChartBadge('DELAYED · PROXY', 'warn');
+      return;
+    }
+    const gen = _commChart.wsGen;
+    _commChart.wsStream = clean;
+    _commChart.wsLive = false;
+    _commChart.lastTickMs = 0;
+    _setCommChartBadge('CONNECTING · PROXY (Binance)', 'muted');
+
+    const armWatchdog = () => {
+      if (_commChart.wsTimer) clearTimeout(_commChart.wsTimer);
+      _commChart.wsTimer = setTimeout(() => _triggerCommYahooFallback(gen), _COMM_WS_STALE_MS);
+    };
+    armWatchdog();
+
+    let ws;
+    try {
+      ws = new WSImpl(`${_COMM_WS_BASE}${clean}`);
+    } catch (_) {
+      return;
+    }
+    _commChart.ws = ws;
+
+    const onMsg = (evt) => {
+      if (gen !== _commChart.wsGen) return;
+      let msg;
+      try { msg = JSON.parse(String(evt && evt.data ? evt.data : '')); } catch (_) { return; }
+      const k = msg && (msg.data ? msg.data.k : msg.k);
+      if (!k || String(k.i || '').toLowerCase() !== String(expectedTf || '').toLowerCase()) return;
+      if (_commChart.symbol !== expectedSymbol || _commChart.dataSource !== _COMM_BINANCE_SRC) return;
+      if (!_applyCommKlineUpdate(k)) return;
+      _commChart.lastTickMs = Date.now();
+      armWatchdog();
+      if (!_commChart.wsLive) {
+        _commChart.wsLive = true;
+        _setCommChartBadge('LIVE · PROXY (Binance)', 'bull');
+        const srcBadge = document.getElementById('commSourceBadge');
+        if (srcBadge) { srcBadge.textContent = 'LIVE · PROXY (Binance)'; srcBadge.className = 'ob-badge bull'; }
+      }
+      _scheduleCommRedraw();
+    };
+    const onErr = () => {
+      // Keep the 60s watchdog active; only switch after silence timeout expires.
+    };
+    const onClose = () => {
+      if (gen !== _commChart.wsGen) return;
+      _commChart.ws = null;
+      _commChart.wsLive = false;
+      if (_commChart.dataSource === _COMM_BINANCE_SRC) {
+        _setCommChartBadge('CONNECTING · PROXY (Binance)', 'muted');
+      }
+    };
+    if (typeof ws.addEventListener === 'function') {
+      ws.addEventListener('message', onMsg);
+      ws.addEventListener('error', onErr);
+      ws.addEventListener('close', onClose);
+    } else {
+      ws['on' + 'message'] = onMsg;
+      ws['on' + 'error'] = onErr;
+      ws['on' + 'close'] = onClose;
+    }
+  }
+
+  window.stopCommodityLiveStream = _stopCommWs;
+
+  window.loadCommodityChart = async function (symbolOverride, tfOverride, opts = {}) {
     const sel = document.getElementById('commChartSymbolSelect');
     const title = document.getElementById('commChartTitle');
-    const badge = document.getElementById('commChartSourceBadge');
+    const reqSource = String((opts && opts.source) || 'auto').trim().toLowerCase();
+    const skipTerminalReload = Boolean(opts && opts.skipTerminalReload);
+    const prevSource = _commChart.dataSource;
+
+    _stopCommWs();
     if (symbolOverride) _commChart.symbol = String(symbolOverride).trim().toUpperCase();
     else if (sel && sel.value) _commChart.symbol = String(sel.value).trim().toUpperCase();
     if (tfOverride) _commChart.tf = String(tfOverride).trim();
@@ -447,26 +606,43 @@
     document.querySelectorAll('#commChartTfBtns [data-comm-tf]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-comm-tf') === _commChart.tf);
     });
-    if (badge) { badge.textContent = 'LOADING…'; badge.className = 'ob-badge muted'; }
+    _setCommChartBadge('LOADING…', 'muted');
     try {
-      const res = await fetch(`${API_BASE}/api/commodity/ohlcv/${encodeURIComponent(_commChart.symbol)}?interval=${encodeURIComponent(_commChart.tf)}&bars=160`, { cache: 'no-store' });
+      const srcQ = reqSource && reqSource !== 'auto' ? `&source=${encodeURIComponent(reqSource)}` : '';
+      const res = await fetch(`${API_BASE}/api/commodity/ohlcv/${encodeURIComponent(_commChart.symbol)}?interval=${encodeURIComponent(_commChart.tf)}&bars=160${srcQ}`, { cache: 'no-store' });
       const data = await res.json().catch(() => ({}));
-      _commChart.candles = res.ok && Array.isArray(data.candles) ? data.candles : [];
+      const nextCandles = res.ok && Array.isArray(data.candles) ? data.candles : [];
+      const nextSource = nextCandles.length ? String(data.source || _COMM_YAHOO_SRC) : 'UNAVAILABLE';
+      const sourceChanged = Boolean(prevSource && nextCandles.length && prevSource !== nextSource);
+
+      _commChart.candles = nextCandles;
+      _commChart.dataSource = nextSource;
       _commChart.panOffset = 0; _commChart.hoverIx = null;
-      if (badge) {
-        badge.textContent = _commChart.candles.length ? 'DELAYED · PROXY' : 'UNAVAILABLE';
-        badge.className = `ob-badge ${_commChart.candles.length ? 'warn' : 'bear'}`;
+
+      if (!nextCandles.length) {
+        _setCommChartBadge('UNAVAILABLE', 'bear');
+      } else if (nextSource === _COMM_BINANCE_SRC && data.ws_stream) {
+        // Never show LIVE until WS updates actually arrive.
+        _startCommWs(data.ws_stream, _commChart.symbol, _commChart.tf);
+      } else {
+        _setCommChartBadge('DELAYED · PROXY', 'warn');
       }
+
       _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
-      void _loadTaIntelStrip('COMMODITY', _commChart.symbol, _commChart.tf, 'commTaIntelStrip', _commDec);
+      const taSrcMode = nextSource === _COMM_BINANCE_SRC ? 'binance' : (nextSource === _COMM_YAHOO_SRC ? 'yfinance' : 'auto');
+      void _loadTaIntelStrip('COMMODITY', _commChart.symbol, _commChart.tf, 'commTaIntelStrip', _commDec, { source: taSrcMode });
+      if (sourceChanged && !skipTerminalReload && typeof window.loadCommodityTerminal === 'function') {
+        void window.loadCommodityTerminal(false, { source: taSrcMode, skipChartReload: true });
+      }
     } catch (_) {
       _commChart.candles = [];
-      if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'ob-badge bear'; }
+      _commChart.dataSource = 'UNAVAILABLE';
+      _setCommChartBadge('OFFLINE', 'bear');
       _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
     }
   };
 
-  window.loadCommodityTerminal = async function (forceRefresh = false) {
+  window.loadCommodityTerminal = async function (forceRefresh = false, opts = {}) {
     const spreadEl = document.getElementById('commSpreadStrip');
     const gridEl = document.getElementById('commodityGrid');
     const mtfEl = document.getElementById('commodityMtfGrid');
@@ -476,7 +652,12 @@
     const mtfBadge = document.getElementById('commMtfSummaryBadge');
     if (!gridEl) return;
 
-    const q = forceRefresh ? '?force_refresh=true' : '';
+    const reqSource = String((opts && opts.source) || 'auto').trim().toLowerCase();
+    const skipChartReload = Boolean(opts && opts.skipChartReload);
+    const params = [];
+    if (forceRefresh) params.push('force_refresh=true');
+    if (reqSource && reqSource !== 'auto') params.push(`source=${encodeURIComponent(reqSource)}`);
+    const q = params.length ? `?${params.join('&')}` : '';
     const ovReq = fetch(`${API_BASE}/api/commodity/overview${q}`, { cache: 'no-store' })
       .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }))
       .catch((e) => ({ ok: false, status: 0, data: { error: e.message } }));
@@ -500,7 +681,16 @@
     } else {
       const d = ov.data;
       const sess = d.session || {};
-      if (srcBadge) { srcBadge.textContent = `COMEX/NYMEX PROXY · PAPER ONLY`; srcBadge.className = 'ob-badge warn'; }
+      const ovSrc = String(d.data_source || '');
+      if (srcBadge) {
+        if (ovSrc === _COMM_BINANCE_SRC) {
+          srcBadge.textContent = _commChart.wsLive ? 'LIVE · PROXY (Binance)' : 'CONNECTING · PROXY (Binance)';
+          srcBadge.className = `ob-badge ${_commChart.wsLive ? 'bull' : 'muted'}`;
+        } else {
+          srcBadge.textContent = 'DELAYED · PROXY';
+          srcBadge.className = 'ob-badge warn';
+        }
+      }
       if (sessBadge) {
         sessBadge.textContent = sess.label || sess.status || 'MCX HOURS REF';
         sessBadge.className = `ob-badge ${sess.is_open ? 'bull' : ''}`;
@@ -535,7 +725,7 @@
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.35rem;">
               <div>
                 <strong style="font-size:.88rem;">${esc(c.symbol)}</strong>
-                <span style="font-size:.66rem;color:var(--text-2);margin-left:.3rem;">${esc(c.yahoo_ticker)}</span>
+                <span style="font-size:.66rem;color:var(--text-2);margin-left:.3rem;">${esc(c.data_source === _COMM_BINANCE_SRC && c.binance_symbol ? c.binance_symbol : c.yahoo_ticker)}</span>
               </div>
               <span class="ob-badge ${dqCls}" style="font-size:.62rem;">${esc(dqStatus)}</span>
             </div>
@@ -627,7 +817,9 @@
         }).join('') || '<div class="ob-empty">No MTF setup results returned.</div>';
       }
     }
-    if (typeof window.loadCommodityChart === 'function') void window.loadCommodityChart();
+    if (!skipChartReload && typeof window.loadCommodityChart === 'function') {
+      void window.loadCommodityChart(undefined, undefined, { source: reqSource, skipTerminalReload: true });
+    }
   };
 
   document.addEventListener('DOMContentLoaded', () => {
