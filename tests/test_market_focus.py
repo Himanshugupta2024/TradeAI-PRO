@@ -5,11 +5,30 @@ Tests for Market Focus & Asset Class Dynamic Control.
 import pytest
 from starlette.testclient import TestClient
 from server import app
+from agents.execution import market_control as mc
 from agents.execution.market_control import (
     get_market_focus_state,
     set_market_focus_state,
     get_market_control_state,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_market_focus_state():
+    """Restore persisted focus/control rows and clear the 60s in-memory cache."""
+    from db.runtime_state import get_runtime_state, set_runtime_state
+
+    prev_focus = get_runtime_state(mc.FOCUS_STATE_KEY)
+    prev_control = get_runtime_state(mc.STATE_KEY)
+    mc._FOCUS_STATE_CACHE = {}
+    mc._FOCUS_STATE_CACHE_TIME = 0.0
+    try:
+        yield
+    finally:
+        set_runtime_state(mc.FOCUS_STATE_KEY, prev_focus)
+        set_runtime_state(mc.STATE_KEY, prev_control)
+        mc._FOCUS_STATE_CACHE = {}
+        mc._FOCUS_STATE_CACHE_TIME = 0.0
 
 
 def test_market_focus_defaults():
