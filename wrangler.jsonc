@@ -10,8 +10,8 @@
     ]
   },
   "vars": {
-    "ML_BACKEND_ORIGIN": "https://trading-ml-8umr.onrender.com",
-    "FEED_BACKEND_ORIGIN": "https://trading-feed-pp80.onrender.com",
+    "ML_BACKEND_ORIGIN": "",
+    "FEED_BACKEND_ORIGIN": "",
     "SIDECAR_MARKET_HOURS_ONLY": "true",
     "OFFHOURS_CRYPTO_DISPATCH": "true"
   },

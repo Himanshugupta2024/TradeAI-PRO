@@ -382,7 +382,18 @@ def _store_prediction_cache(symbol: str, payload: Dict[str, Any]) -> None:
         _PREDICTION_CACHE.popitem(last=False)
 
 
-def _persisted_prediction_ttl_sec() -> float:
+def _persisted_prediction_ttl_sec(record: Optional[Dict[str, Any]] = None) -> float:
+    if isinstance(record, dict) and (
+        record.get("batch_worker") == "github_actions"
+        or record.get("source") == "github_actions_ml"
+    ):
+        try:
+            custom_ttl = float(record.get("freshness_ttl_sec") or 0.0)
+            if custom_ttl > 0:
+                return min(custom_ttl, 21600.0)
+        except Exception:
+            pass
+        return 14400.0
     try:
         from agents.data_ingestion.nse_live_quote import is_nse_market_open
         return 180.0 if is_nse_market_open() else 21600.0
@@ -401,7 +412,7 @@ def _load_persisted_prediction_sync(symbol: str) -> Optional[Dict[str, Any]]:
         if not isinstance(rec, dict) or rec.get("status") != "PREDICTION_ACTIVE" or bool(rec.get("is_vetoed")):
             return None
         cached_at = float(rec.get("_cached_at") or 0.0)
-        if (time.time() - cached_at) >= _persisted_prediction_ttl_sec():
+        if (time.time() - cached_at) >= _persisted_prediction_ttl_sec(rec):
             return None
         return dict(rec)
     except Exception:

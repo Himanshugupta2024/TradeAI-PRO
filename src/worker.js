@@ -1389,7 +1389,11 @@ async function dispatchAutonomousCycle(env, fetchFn, now, eventCron) {
     return { dispatched: false, reason: "deduped_cron" };
   }
 
-  if (decision.reason === "offhours_crypto_cadence" && env.ML_BACKEND_ORIGIN) {
+  if (
+    decision.reason === "offhours_crypto_cadence" &&
+    env.ML_BACKEND_ORIGIN &&
+    shouldPingSidecars(env, now).ping
+  ) {
     try {
       await fetchFn(`${env.ML_BACKEND_ORIGIN.replace(/\/+$/, "")}/health/live`, {
         method: "GET",

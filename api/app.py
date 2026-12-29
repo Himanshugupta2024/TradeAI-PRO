@@ -148,7 +148,7 @@ async def _keep_alive_task():
     """Periodically ping public URL (and ML sidecar during market hours) to prevent Render spin-down."""
     public_url = os.environ.get("RENDER_EXTERNAL_URL") or "https://trading-api-n1wt.onrender.com"
     url = f"{public_url.rstrip('/')}/api/health/live"
-    ml_url = os.environ.get("ML_SIDECAR_URL", "https://trading-ml-8umr.onrender.com").rstrip("/")
+    ml_url = os.environ.get("ML_SIDECAR_URL", "").rstrip("/")
     ml_health_url = f"{ml_url}/health/live" if ml_url else None
 
     try:

@@ -1,0 +1,79 @@
+name: Batch ML Scoring (Replaces Render ML Sidecar)
+
+on:
+  schedule:
+    # Every 3 hours at :15 UTC (off-peak, covers Crypto + heartbeat & NSE when enabled)
+    - cron: '15 */3 * * *'
+    # Hourly at :20 UTC during 08:50-15:50 IST Mon-Fri for fresher NSE forecasts when enabled
+    - cron: '20 3-10 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      universe:
+        description: 'Universe to score (auto respects Admin Market Focus)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - nse
+          - crypto
+          - all
+      symbols:
+        description: 'Optional comma-separated symbol override'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Compute without writing to Supabase'
+        required: false
+        type: boolean
+        default: false
+
+# Public repo safety: NEVER trigger on pull_request (secrets remain schedule/dispatch on main only).
+concurrency:
+  group: ml-batch-score
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    name: Run Full ML Batch Inference & Persist Heartbeat
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Score Enabled Markets & Persist Heartbeat
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LIGHTWEIGHT_API_MODE: "false"
+          ENABLE_PYTORCH_MODELS: "false"
+          ML_SIDECAR_URL: ""
+          PYTHONUNBUFFERED: "1"
+          INPUT_UNIVERSE: ${{ github.event.inputs.universe }}
+          INPUT_SYMBOLS: ${{ github.event.inputs.symbols }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          ARGS=(--universe "${INPUT_UNIVERSE:-auto}" --ttl-sec 14400)
+          if [ -n "$INPUT_SYMBOLS" ]; then
+            ARGS+=(--symbols "$INPUT_SYMBOLS")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/ml_batch_score.py "${ARGS[@]}"

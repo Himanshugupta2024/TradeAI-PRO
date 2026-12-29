@@ -849,6 +849,7 @@ async function runTests() {
       {
         GH_PAT: 'test-pat',
         OFFHOURS_CRYPTO_DISPATCH: 'true',
+        SIDECAR_MARKET_HOURS_ONLY: 'true',
         ML_BACKEND_ORIGIN: 'https://trading-ml-8umr.onrender.com',
       },
       {},
@@ -860,10 +861,32 @@ async function runTests() {
     );
     assert.strictEqual(resOff.cycle.dispatched, true);
     assert.strictEqual(resOff.cycle.reason, 'offhours_crypto_cadence');
-    assert.ok(offDispatchCalls.some((c) => c.url === 'https://trading-ml-8umr.onrender.com/health/live'));
+    assert.strictEqual(
+      offDispatchCalls.some((c) => c.url === 'https://trading-ml-8umr.onrender.com/health/live'),
+      false,
+      'SIDECAR_MARKET_HOURS_ONLY=true must prevent off-hours ML_BACKEND_ORIGIN wake pings'
+    );
     const offGhCall = offDispatchCalls.find((c) => c.url.includes('/dispatches'));
     assert.ok(offGhCall);
     assert.strictEqual(JSON.parse(offGhCall.opts.body).inputs.universe, 'crypto');
+
+    // Legacy mode (no SIDECAR_MARKET_HOURS_ONLY gate) still pings when ML_BACKEND_ORIGIN is set
+    const legacyOffCalls = [];
+    await handleScheduled(
+      { cron: '*/10 * * * *' },
+      {
+        GH_PAT: 'test-pat',
+        OFFHOURS_CRYPTO_DISPATCH: 'true',
+        ML_BACKEND_ORIGIN: 'https://trading-ml-8umr.onrender.com',
+      },
+      {},
+      async (url) => {
+        legacyOffCalls.push(String(url));
+        return { ok: true, status: 204 };
+      },
+      at(12, 30, 7)
+    );
+    assert.ok(legacyOffCalls.some((u) => u === 'https://trading-ml-8umr.onrender.com/health/live'));
     console.log('✓ Test 21 passed.');
 
   } finally {

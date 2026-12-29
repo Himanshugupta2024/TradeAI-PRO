@@ -1079,6 +1079,52 @@ def _neutral(reason: str) -> dict:
 import os
 
 
+ML_BATCH_HEARTBEAT_KEY = "ml_batch_heartbeat:v1"
+_BATCH_HB_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_BATCH_HB_CACHE_TTL_SEC = 30.0
+
+
+def _load_batch_ml_heartbeat() -> dict[str, Any] | None:
+    """Read GitHub Actions batch ML heartbeat from runtime_state with a 30s memory cache."""
+    import time as _time
+
+    now_mono = _time.monotonic()
+    if (now_mono - float(_BATCH_HB_CACHE["ts"])) < _BATCH_HB_CACHE_TTL_SEC:
+        cached = _BATCH_HB_CACHE["data"]
+        return dict(cached) if isinstance(cached, dict) else None
+    try:
+        from db.runtime_state import get_runtime_state
+
+        hb = get_runtime_state(ML_BATCH_HEARTBEAT_KEY)
+        _BATCH_HB_CACHE["ts"] = now_mono
+        _BATCH_HB_CACHE["data"] = dict(hb) if isinstance(hb, dict) else None
+        return dict(hb) if isinstance(hb, dict) else None
+    except Exception:
+        _BATCH_HB_CACHE["ts"] = now_mono
+        _BATCH_HB_CACHE["data"] = None
+        return None
+
+
+def _evaluate_batch_ml_status(now_ts_iso: str) -> dict[str, Any]:
+    """Summarize freshness and model counts of the GitHub Actions batch ML worker."""
+    import time as _time
+
+    hb = _load_batch_ml_heartbeat()
+    if not isinstance(hb, dict):
+        return {"active": False, "status": "MISSING", "age_minutes": None, "heartbeat": None}
+    updated_ts = float(hb.get("updated_ts") or 0.0)
+    ttl_sec = max(300.0, min(float(hb.get("freshness_ttl_sec") or 14400.0), 86400.0))
+    age_sec = max(0.0, _time.time() - updated_ts) if updated_ts > 0 else float("inf")
+    is_fresh = hb.get("status") in ("OK", "SKIPPED") and age_sec <= ttl_sec
+    return {
+        "active": bool(is_fresh),
+        "status": str(hb.get("status") or "UNKNOWN"),
+        "age_minutes": round(age_sec / 60.0, 1) if updated_ts > 0 else None,
+        "heartbeat": hb,
+        "checked_at": now_ts_iso,
+    }
+
+
 def get_model_status() -> dict:
     """Return status of all models in the ensemble, distinguishing lightweight baseline from full execution."""
     from datetime import datetime, timezone
@@ -1199,6 +1245,9 @@ def get_model_status() -> dict:
         calib_disk = _has_model("calibrator.pkl")
 
         is_lw = _is_lightweight_mode()
+        batch_ml = _evaluate_batch_ml_status(now_ts)
+        batch_hb = batch_ml.get("heartbeat") or {}
+        batch_fitted = sum(1 for v in (batch_hb.get("models_fitted") or {}).values() if v) if isinstance(batch_hb.get("models_fitted"), dict) else 0
         if not is_lw and not nse_enabled:
             mode = "NSE Paused (ML Standby — RAM Saved)"
             active_inf_mode = "NSE_PAUSED_STANDBY"
@@ -1206,6 +1255,21 @@ def get_model_status() -> dict:
             badge_text = "AI Engine: NSE Disabled in Admin (ML Standby to save RAM)"
             last_inf_val = None
             calib_exec = False
+        elif batch_ml["active"]:
+            age_min = batch_ml.get("age_minutes")
+            age_lbl = f"{int(round(age_min))}m ago" if age_min is not None else "fresh"
+            if batch_ml["status"] == "OK" and int(batch_hb.get("scored_count") or 0) > 0:
+                mode = f"GitHub Actions Batch ML ({batch_fitted} models, {age_lbl})"
+                active_inf_mode = "GITHUB_ACTIONS_BATCH_ML"
+                badge_short = f"🧠 GA ML • {int(round(age_min))}m" if age_min is not None else "🧠 GA Batch ML"
+                badge_text = f"AI Engine: GitHub Actions Batch ML (updated {age_lbl}, {batch_fitted} models)"
+            else:
+                mode = f"GitHub Actions Batch ML (standby, {age_lbl})"
+                active_inf_mode = "GITHUB_ACTIONS_BATCH_ML"
+                badge_short = "🧠 GA ML Standby"
+                badge_text = f"AI Engine: GitHub Actions Batch ML ready (last check {age_lbl})"
+            last_inf_val = batch_hb.get("updated_at") or now_ts
+            calib_exec = calib_disk
         else:
             mode = "Lightweight Mode (Statistical Heuristic + Calibrator)" if calib_disk else "Lightweight Mode (Statistical Heuristic)"
             active_inf_mode = "LIGHTWEIGHT_BASELINE"
@@ -1221,8 +1285,18 @@ def get_model_status() -> dict:
         return {
             "mode": mode,
             "active_inference_mode": active_inf_mode,
-            "fitted_count": sum([xgb_disk, lgbm_disk, lstm_disk, logit_disk]),
+            "fitted_count": max(sum([xgb_disk, lgbm_disk, lstm_disk, logit_disk]), batch_fitted if batch_ml["active"] else 0),
             "executing_in_memory": False,
+            "batch_ml_active": bool(batch_ml["active"]),
+            "batch_ml": {
+                "active": bool(batch_ml["active"]),
+                "status": batch_ml["status"],
+                "age_minutes": batch_ml.get("age_minutes"),
+                "updated_at": batch_hb.get("updated_at"),
+                "bundle_version": batch_hb.get("bundle_version"),
+                "scored_count": int(batch_hb.get("scored_count") or 0),
+                "source": batch_hb.get("source") or "github_actions_ml",
+            },
             "total_ml_models": 4,
             "statistical_heuristic": True,
             "xgboost_fitted": xgb_disk,

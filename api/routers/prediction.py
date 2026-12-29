@@ -55,6 +55,24 @@ async def get_prediction_engine_status() -> Dict[str, Any]:
             sidecar_reachable = False
 
     diag = ml_client.get_ml_sidecar_diagnostics() if hasattr(ml_client, "get_ml_sidecar_diagnostics") else {}
+    batch_ml: Dict[str, Any] = {"active": False, "status": "MISSING"}
+    try:
+        from agents.ai_engine.ensemble import _evaluate_batch_ml_status
+        from datetime import datetime, timezone
+
+        bm = _evaluate_batch_ml_status(datetime.now(timezone.utc).isoformat())
+        bhb = bm.get("heartbeat") or {}
+        batch_ml = {
+            "active": bool(bm.get("active")),
+            "status": bm.get("status"),
+            "age_minutes": bm.get("age_minutes"),
+            "updated_at": bhb.get("updated_at"),
+            "bundle_version": bhb.get("bundle_version"),
+            "scored_count": int(bhb.get("scored_count") or 0),
+            "source": bhb.get("source") or "github_actions_ml",
+        }
+    except Exception:
+        pass
     return {
         "engine": "TradeAI PRO 6-Layer Advanced Prediction Engine",
         "version": "1.0.0",
@@ -63,6 +81,8 @@ async def get_prediction_engine_status() -> Dict[str, Any]:
         "lightweight_api_mode": bool(getattr(settings, "LIGHTWEIGHT_API_MODE", True)),
         "sidecar_reachable": sidecar_reachable,
         "sidecar_active": sidecar_reachable,
+        "batch_ml_active": bool(batch_ml.get("active")),
+        "batch_ml": batch_ml,
         "ml_sidecar": {
             "configured": bool(sidecar_url),
             "reachable": sidecar_reachable,
@@ -174,11 +194,28 @@ async def get_single_stock_prediction(
       - Calibrated confidence score
       - Data delay transparency (15 minutes)
     """
-    from agents.ai_engine.prediction_engine import _save_persisted_prediction_sync, predict_stock_price
+    from agents.ai_engine.prediction_engine import (
+        _load_persisted_prediction_sync,
+        _save_persisted_prediction_sync,
+        predict_stock_price,
+    )
+    from config import settings
 
     clean_sym = symbol.strip().upper()
     if not clean_sym:
         raise HTTPException(status_code=400, detail="Stock symbol must be specified")
+
+    base_sym = clean_sym.replace(".NS", "")
+    env_lw = os.getenv("LIGHTWEIGHT_API_MODE", "").strip().lower()
+    is_lw = (env_lw in ("1", "true", "yes", "on")) if env_lw else bool(getattr(settings, "LIGHTWEIGHT_API_MODE", False))
+    if is_lw and not force:
+        persisted = await asyncio.to_thread(_load_persisted_prediction_sync, base_sym)
+        if isinstance(persisted, dict) and (
+            persisted.get("batch_worker") == "github_actions"
+            or persisted.get("source") in ("github_actions_ml", "ML_ENSEMBLE", "ML_SIDECAR")
+        ):
+            persisted["served_from_cache"] = True
+            return persisted
 
     res = await predict_stock_price(clean_sym, force_refresh=force)
     if "source" not in res and res.get("status") == "PREDICTION_ACTIVE":
