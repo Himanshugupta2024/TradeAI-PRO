@@ -1,6 +1,12 @@
 name: Batch ML Scoring (Replaces Render ML Sidecar)
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/ml_batch_score.py'
+      - '.github/workflows/ml_batch_score.yml'
   schedule:
     # Every 3 hours at :15 UTC (off-peak, covers Crypto + heartbeat & NSE when enabled)
     - cron: '15 */3 * * *'
