@@ -118,6 +118,7 @@ class TestEdgeScoreEngine:
 
             # Mock all components returning 0
             with patch.object(engine.macro_scorer, "get_macro_score", return_value=0.0), \
+                 patch.object(engine, "_fetch_keyless_fx_macro_proxy", return_value=None), \
                  patch.object(engine.cot_scorer, "get_cot_score", return_value=0.0), \
                  patch.object(engine.sentiment_scorer, "get_sentiment_score", return_value=0.0), \
                  patch.object(engine.risk_gauge, "get_risk_score", return_value=0.0), \
@@ -179,6 +180,7 @@ class TestEdgeScoreEngine:
             engine.cache_file = cache_file
 
             with patch.object(engine.macro_scorer, "get_macro_score", return_value=0.0), \
+                 patch.object(engine, "_fetch_keyless_fx_macro_proxy", return_value=None), \
                  patch.object(engine.cot_scorer, "get_cot_score", return_value=0.0), \
                  patch.object(engine.sentiment_scorer, "get_sentiment_score", return_value=0.0), \
                  patch.object(engine.risk_gauge, "get_risk_score", return_value=0.0), \
@@ -193,9 +195,10 @@ class TestEdgeScoreEngine:
 
                 breakdown = engine.get_edge_score("EUR/USD", "forex")
 
-                # 40 * EDGE_WEIGHT_MOMENTUM(0.15) = 6
+                # macro (0.30) and sentiment (0.20) return 0.0 -> UNAVAILABLE, excluded from denominator.
+                # Active weight = cot (0.25) + risk (0.10) + momentum (0.15) = 0.50 -> 40 * (0.15 / 0.50) = 12.0
                 assert breakdown.momentum_score == 40.0
-                assert breakdown.edge_score == 6.0
+                assert breakdown.edge_score == 12.0
 
     def test_component_weights_sum_to_one(self):
         """Test that component weights sum to 1.0"""

@@ -154,7 +154,7 @@ def test_both_upstreams_fail_returns_unavailable_never_fabricated():
 def test_forex_live_quotes_route_headers_and_gate():
     import api.routers.forex as fx_router
 
-    with patch("api.routers.forex.is_crypto_forex_enabled", return_value=False):
+    with patch("api.routers.forex.is_crypto_research_allowed", return_value=False):
         resp_403 = asyncio.run(fx_router.get_forex_live_quotes(force=False))
     assert resp_403.status_code == 403
 
@@ -166,14 +166,14 @@ def test_forex_live_quotes_route_headers_and_gate():
         "freshness": "DELAYED",
         "paper_only": True,
     }
-    with patch("api.routers.forex.is_crypto_forex_enabled", return_value=True), \
+    with patch("api.routers.forex.is_crypto_research_allowed", return_value=True), \
          patch("api.routers.forex.get_global_live_quotes", return_value=delayed_payload):
         resp_delayed = asyncio.run(fx_router.get_forex_live_quotes(force=False))
     assert resp_delayed.status_code == 200
     assert "no-store" in resp_delayed.headers.get("Cache-Control", "")
 
     live_payload = dict(delayed_payload, source="TWELVE_DATA", freshness="LIVE")
-    with patch("api.routers.forex.is_crypto_forex_enabled", return_value=True), \
+    with patch("api.routers.forex.is_crypto_research_allowed", return_value=True), \
          patch("api.routers.forex.get_global_live_quotes", return_value=live_payload):
         resp_live = asyncio.run(fx_router.get_forex_live_quotes(force=False))
     assert resp_live.status_code == 200

@@ -203,7 +203,8 @@ def test_zero_work_when_crypto_forex_off(monkeypatch):
     from agents.execution.market_control import STATE_KEY
 
     # Force OFF
-    set_runtime_state(STATE_KEY, {"crypto_forex_enabled": False, "version": 1})
+    set_runtime_state(STATE_KEY, {"crypto_forex_enabled": False, "version": 1})
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_schedule_active", lambda: False)
     assert is_crypto_forex_enabled() is False
 
     # 1. Universe excludes all crypto

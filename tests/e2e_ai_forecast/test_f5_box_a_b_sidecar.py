@@ -91,9 +91,22 @@ def test_f5_t1_box_a_lightweight_fuses_box_b_sidecar(
 
 
 def test_f5_t1_box_a_full_mode_accepts_ml_ensemble(
-    api_client_factory, market_feed_registry, isolated_models_dir
+    api_client_factory, market_feed_registry, isolated_models_dir, monkeypatch
 ):
     """F5-T1-04: Box A full mode (LIGHTWEIGHT_API_MODE=false) preserves ML_ENSEMBLE provenance."""
+    import agents.ai_engine.ensemble as ens_mod
+
+    monkeypatch.setattr(
+        ens_mod,
+        "_get_cached_ml_gate",
+        lambda ttl_sec=60.0: {
+            "approved": True,
+            "ml_weight": 1.0,
+            "badge": "Test Approved Gate",
+            "reasons": [],
+            "metrics": {},
+        },
+    )
     df = make_uptrend_ohlcv(260)
     market_feed_registry["RELIANCE"] = df
     fit_minimal_tabular_stack(isolated_models_dir, df)

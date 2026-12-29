@@ -24,7 +24,9 @@ def test_pp80_urls_and_env_defaults_in_configs():
     assert int(api_envs["PAPER_MAX_OPEN_GLOBAL"]["value"]) == 5
 
     wrangler_raw = (ROOT / "wrangler.jsonc").read_text(encoding="utf-8")
-    assert "https://trading-feed-pp80.onrender.com" in wrangler_raw
+    # Account 2 suspended sidecar keep-warm pings are intentionally blanked in wrangler.jsonc (replaced by GA batch ML).
+    assert '"FEED_BACKEND_ORIGIN": ""' in wrangler_raw
+    assert '"ML_BACKEND_ORIGIN": ""' in wrangler_raw
     assert '"OFFHOURS_CRYPTO_DISPATCH": "true"' in wrangler_raw
 
 

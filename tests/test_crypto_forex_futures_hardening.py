@@ -139,7 +139,8 @@ def test_forex_scanner_honest_spread_and_nan_safe_divergence():
     with patch("agents.market_intelligence.forex_scanner.is_session_active", return_value=(True, "LONDON")):
         setup = scan_forex_setup("EUR/USD", df_4h, df_1d, return_skipped=True)
     assert setup is not None
-    assert setup.indicators["spread_status"] == "UNAVAILABLE"
+    assert setup.indicators["spread_status"] == "ESTIMATED_MODEL"
+    assert setup.indicators["spread_bps_est"] > 0
     assert not math.isnan(setup.indicators["adx"])
 
 
