@@ -586,6 +586,35 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
 
     trade_dict = trade.__dict__ if hasattr(trade, "__dict__") else dict(trade)
 
+    try:
+        from agents.notifications.telegram_alerts import send_trade_opened_alert
+
+        en_f = float(trade_dict.get("entry_price") or trade_dict.get("entry") or 0)
+        sl_f = float(trade_dict.get("stop_loss") or trade_dict.get("sl") or 0)
+        tp_f = float(trade_dict.get("target") or trade_dict.get("tp") or 0)
+        rk = abs(en_f - sl_f)
+        rr = round(abs(tp_f - en_f) / rk, 2) if rk > 0 and tp_f > 0 else None
+        snap_alert = {
+            "id": str(trade_dict.get("id") or ""),
+            "symbol": str(trade_dict.get("symbol") or ""),
+            "market": str(trade_dict.get("asset_class") or ""),
+            "direction": str(trade_dict.get("direction") or "LONG").upper(),
+            "timeframe": str(trade_dict.get("timeframe") or "1h"),
+            "status": "ACTIVE",
+            "entry": en_f,
+            "original_sl": sl_f,
+            "current_sl": sl_f,
+            "tp1": tp_f,
+            "tp2": tp_f,
+            "rr_tp1": rr,
+            "strategy_variant": str(trade_dict.get("signal_type") or "PAPER_DESK"),
+            "regime_at_entry": str(trade_dict.get("regime") or "UNKNOWN"),
+            "created_at": str(trade_dict.get("entry_time") or ""),
+        }
+        asyncio.create_task(asyncio.to_thread(send_trade_opened_alert, snap_alert))
+    except Exception:
+        pass
+
     stats = engine.get_stats()
 
     return {

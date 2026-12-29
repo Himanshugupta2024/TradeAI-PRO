@@ -126,7 +126,7 @@
   }
 
   // ── Interactive Forex & Spot Metals Candlestick Chart (shared TradeAIChartEngine) ──
-  const _fxChart = { symbol: 'EUR/USD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false } };
+  const _fxChart = { symbol: 'EUR/USD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false, vol: true } };
   const _fxChartIds = { canvas: 'fxChartCanvas', wrap: 'fxChartWrap', hud: 'fxChartHud', meta: 'fxChartMeta' };
 
   function _fxChartDec(sym, v) {
@@ -134,7 +134,7 @@
     if (sym === 'XAU/USD' || sym === 'XAG/USD') return 2;
     return Math.abs(Number(v || 0)) >= 20 ? 3 : 5;
   }
-  const _fxChartOpts = { decFn: _fxChartDec, activeTabId: 'forexTab', pricePrefix: '', emptyText: 'No Forex OHLCV candles available right now.' };
+  const _fxChartOpts = { decFn: _fxChartDec, activeTabId: 'forexTab', market: 'FOREX', pricePrefix: '', emptyText: 'No Forex OHLCV candles available right now.' };
   function _drawFxChart() {
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(_fxChart, _fxChartIds, _fxChartOpts);
   }
@@ -428,8 +428,8 @@
   }
 
   // ── Interactive Commodity Candlestick Chart (shared TradeAIChartEngine) ──
-  const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false } };
-  const _commChartOpts = { decFn: _commDec, activeTabId: 'commodityTab', pricePrefix: '$', emptyText: 'No commodity OHLCV candles available right now.' };
+  const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false, vol: true } };
+  const _commChartOpts = { decFn: _commDec, activeTabId: 'commodityTab', market: 'COMMODITY', pricePrefix: '$', emptyText: 'No commodity OHLCV candles available right now.' };
   function _drawOhlcvChart(st, ids) {
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(st, ids, _commChartOpts);
   }
@@ -656,6 +656,11 @@
           if (k === 'rsi') {
             st.oscMode = st.oscMode === 'rsi' ? 'none' : 'rsi';
             b.classList.toggle('active', st.oscMode === 'rsi');
+            const host = b.parentElement;
+            if (host) {
+              const macdBtn = host.querySelector('[data-ce-ov="macd"]');
+              if (macdBtn) macdBtn.classList.toggle('active', st.oscMode === 'macd');
+            }
           } else {
             st.overlays[k] = !st.overlays[k];
             b.classList.toggle('active', Boolean(st.overlays[k]));

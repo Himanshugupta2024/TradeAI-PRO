@@ -803,3 +803,67 @@ def test_manual_scan_dispatches_only_when_not_throttled(monkeypatch):
     assert resp.status_code == 200
     assert len(calls) == 1
     assert resp.json()["notifications"] == {"sent": 1, "auto_tracked": 1}
+
+
+def test_session_radar_clean_regime_and_halt_notice(monkeypatch):
+    from agents.notifications import telegram_alerts as tg
+
+    # 1. Clean regime_at_entry: session_status="PEAK" must NOT leak into regime_at_entry
+    tracked_payloads = []
+    monkeypatch.setattr("agents.execution.market_control.is_market_enabled", lambda m: True)
+    monkeypatch.setattr("agents.execution.signal_lifecycle.list_paper_alerts", lambda limit=50: {"alerts": []})
+    monkeypatch.setattr("agents.execution.signal_lifecycle.track_paper_signal", lambda p: tracked_payloads.append(dict(p)) or {"id": "sr-clean-1"})
+    monkeypatch.setattr(tg, "send_session_radar_batch", lambda *a, **kw: {"sent": 1, "skipped_dedup": 0, "errors": []})
+
+    snap_ok = {
+        "scanned_at_utc": "2026-12-29T16:00:00+00:00",
+        "top_setups": [{
+            "market": "CRYPTO", "symbol": "BTCUSDT", "direction": "SHORT", "timeframe": "4h",
+            "verdict": "APPROVED_PAPER", "entry": 48500.0, "sl": 49100.0, "tp1": 47300.0,
+            "session_status": "PEAK", "regime": "",
+        }],
+    }
+    res = sr.dispatch_session_radar_side_effects(snap_ok, auto_track=True)
+    assert res["auto_tracked"] == 1
+    assert tracked_payloads[0]["regime_at_entry"] == "UNKNOWN"
+    assert tracked_payloads[0]["session_status"] == "PEAK"
+
+    # 2. Halt notice fires 1x/day when daily halt blocks >=1.5R candidates (and dedups repeat calls)
+    orig_halt_fn = tg.send_session_radar_halt_notice
+    halt_calls = []
+    monkeypatch.setattr(
+        tg,
+        "send_session_radar_halt_notice",
+        lambda rows, **kw: halt_calls.append((rows, kw)) or {"sent": True, "reason": "sent"},
+    )
+    snap_halt = {
+        "top_setups": [],
+        "risk_gate": {"daily_halt_active": True, "consecutive_losses": 3, "max_consecutive_losses": 3},
+        "blocked_setups": [
+            {"market": "CRYPTO", "symbol": "BNBUSDT", "direction": "SHORT", "timeframe": "4h", "rr": 1.8, "reason_codes": ["Step 6: Daily halt active (3 consecutive losses >= 3)."]},
+            {"market": "CRYPTO", "symbol": "XRPUSDT", "direction": "SHORT", "timeframe": "1h", "rr": 0.71, "reason_codes": ["R:R 0.71 < 1.5x"]},
+        ],
+    }
+    res_h = sr.dispatch_session_radar_side_effects(snap_halt, send_telegram=True)
+    assert res_h.get("halt_notice_sent") is True
+    assert len(halt_calls) == 1 and [r["symbol"] for r in halt_calls[0][0]] == ["BNBUSDT"]
+
+    # 3. Direct unit check of PaperTradingEngine IST day-rollover in get_risk_state()
+    from agents.execution import paper_trading as pt_mod
+
+    eng = pt_mod.PaperTradingEngine.__new__(pt_mod.PaperTradingEngine)
+    eng._consecutive_losses = 3
+    eng._last_trade_date = "2026-12-28"
+    monkeypatch.setattr(pt_mod, "_today_ist", lambda: "2026-12-29")
+    assert eng._effective_consecutive_losses() == 0
+    eng._last_trade_date = "2026-12-29"
+    assert eng._effective_consecutive_losses() == 3
+
+    # 4. Real send_session_radar_halt_notice blocks unmocked pytest HTTP
+    monkeypatch.setattr(tg, "send_session_radar_halt_notice", orig_halt_fn)
+    monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking")
+    monkeypatch.setattr(tg, "_CHAT_ID", "-100999")
+    monkeypatch.setattr(tg, "_ENABLED", True)
+    tg._MEM_SENT_TS.clear()
+    monkeypatch.setattr(tg, "_already_sent", lambda *a, **kw: False)
+    assert tg.send_session_radar_halt_notice(snap_halt["blocked_setups"], consecutive_losses=3, max_consecutive_losses=3, date_ist_key="2026-12-29")["reason"] == "blocked_in_pytest"

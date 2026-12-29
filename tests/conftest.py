@@ -47,6 +47,15 @@ if os.getenv("PYTEST_ALLOW_REAL_DB") != "1":
     # (security tests explicitly monkeypatch ADMIN_API_KEY as needed).
     os.environ["ADMIN_API_KEY"] = ""
 
+# Hard-isolate outbound Telegram credentials across ALL pytest runs so local
+# .env tokens can never leak fixture signals (INFY/RELIANCE/BTC) to live chats.
+if os.getenv("TELEGRAM_ALLOW_TEST_HTTP") != "1":
+    os.environ["TELEGRAM_ALERTS_ENABLED"] = "false"
+    os.environ["TELEGRAM_BOT_TOKEN"] = ""
+    os.environ["TELEGRAM_CHAT_ID"] = ""
+    os.environ["TELEGRAM_LIFECYCLE_AUTO_PUSH"] = "false"
+    os.environ["SESSION_RADAR_TG_ALERTS"] = "false"
+
 from db.connection import SessionLocal, engine, init_db  # noqa: E402
 from db.models import RuntimeState  # noqa: E402
 

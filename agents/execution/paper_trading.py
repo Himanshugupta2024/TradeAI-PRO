@@ -1728,7 +1728,8 @@ class PaperTradingEngine:
             "median_trade_pnl": sq["median_trade_pnl_inr"],
             "best_trade": sq["best_trade_inr"],
             "worst_trade": sq["worst_trade_inr"],
-            "consecutive_losses": self._consecutive_losses,
+            "consecutive_losses": self._effective_consecutive_losses(),
+            "last_trade_date": self._last_trade_date,
             "daily_pnl": round(agg["daily_pnl"].get(today_key, 0.0), 2),
             "sharpe_ratio": sq["sharpe_ratio"],
             "sortino_ratio": sq["sortino_ratio"],
@@ -1778,16 +1779,27 @@ class PaperTradingEngine:
             open_risk_base += native_risk * fx
         return max(open_risk_base / self.capital, 0.0)
 
+    def _effective_consecutive_losses(self) -> int:
+        """Return today's IST consecutive-loss count without mutating disk on read-only paths."""
+        if self._last_trade_date and self._last_trade_date != _today_ist():
+            return 0
+        return int(self._consecutive_losses)
+
     @_with_state_lock
     def get_risk_state(self) -> dict:
         """Expose live risk guard state for API consumers."""
         self._update_circuit_breaker_state()
-        daily = self._daily_pnl.get(_today_ist(), 0.0)
+        today_key = _today_ist()
+        daily = self._daily_pnl.get(today_key, 0.0)
         drawdown_pct = 0.0
         if self.initial_capital > 0:
             drawdown_pct = max((self.initial_capital - self.capital) / self.initial_capital, 0.0)
         daily_loss_pct = abs(daily) / max(self.capital, 1.0)
         from agents.execution.runtime_controls import effective_float, effective_int
+
+        raw_date = self._last_trade_date
+        rolled_over = bool(raw_date and raw_date != today_key and self._consecutive_losses > 0)
+        eff_consec = self._effective_consecutive_losses()
 
         return {
             "circuit_breaker_active": self._circuit_breaker_active,
@@ -1796,7 +1808,9 @@ class PaperTradingEngine:
             "drawdown_threshold": float(settings.CIRCUIT_BREAKER_THRESHOLD),
             "portfolio_heat_pct": round(self.get_portfolio_heat_pct(), 6),
             "portfolio_heat_max": float(settings.MAX_PORTFOLIO_HEAT_PCT),
-            "consecutive_losses": int(self._consecutive_losses),
+            "consecutive_losses": eff_consec,
+            "last_trade_date": raw_date,
+            "consecutive_losses_reset_on_new_day": rolled_over,
             "max_consecutive_losses": effective_int(
                 "MAX_CONSECUTIVE_LOSSES", int(settings.MAX_CONSECUTIVE_LOSSES)
             ),

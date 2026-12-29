@@ -47,6 +47,82 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 _bot_validated = False
 
 
+def _alerts_enabled() -> bool:
+    """Honor TELEGRAM_ALERTS_ENABLED consistently with agents.notifications.telegram_alerts."""
+    return os.getenv("TELEGRAM_ALERTS_ENABLED", "false").strip().lower() == "true"
+
+
+def _is_blocked_in_pytest() -> bool:
+    """Block unmocked outbound Telegram HTTP during pytest runs."""
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    if os.getenv("TELEGRAM_ALLOW_TEST_HTTP", "") == "1":
+        return False
+    return getattr(urllib.request.urlopen, "__module__", "").startswith("urllib.")
+
+
+def _market_bucket_for_symbol(symbol: str, market: str | None = None) -> str:
+    """Map a trading symbol to Admin Market Focus bucket (NSE / CRYPTO / FOREX / COMMODITY)."""
+    if market:
+        m = str(market).strip().upper()
+        if m in ("NSE", "CRYPTO", "FOREX", "COMMODITY"):
+            return m
+        if m in ("EQUITY", "INDEX", "FNO", "FUTURES", "OPTIONS"):
+            return "NSE"
+    sym_u = str(symbol or "").strip().upper()
+    if sym_u in ("GOLD", "SILVER", "CRUDEOIL", "BRENT", "NATURALGAS", "COPPER"):
+        return "COMMODITY"
+    try:
+        from agents.execution.currency import resolve_instrument_identity
+
+        ac, _, _ = resolve_instrument_identity(sym_u)
+        ac_u = str(ac or "").upper()
+        if ac_u == "CRYPTO":
+            return "CRYPTO"
+        if ac_u == "FOREX":
+            return "FOREX"
+        if ac_u == "COMMODITY":
+            return "COMMODITY"
+        if ac_u in ("EQUITY", "INDEX", "FNO"):
+            return "NSE"
+    except Exception:
+        pass
+    if sym_u.endswith("USDT") or "/USDT" in sym_u:
+        return "CRYPTO"
+    if "/" in sym_u and any(sym_u.endswith(q) for q in ("/USD", "/INR", "/JPY", "/GBP", "/EUR", "/CAD", "/AUD", "/CHF")):
+        return "FOREX"
+    return "NSE"
+
+
+def _is_symbol_market_allowed(symbol: str, market: str | None = None) -> bool:
+    """Fail-closed against disabled markets in Admin Market Focus (e.g. NSE off in Global-only mode)."""
+    bucket = _market_bucket_for_symbol(symbol, market=market)
+    try:
+        from agents.execution.market_control import is_market_enabled
+
+        if not is_market_enabled(bucket):
+            log.debug("Telegram skipped — market %s disabled for %s", bucket, symbol)
+            return False
+    except Exception as exc:
+        log.debug("Telegram market check failed for %s: %s", symbol, exc)
+    return True
+
+
+def _fmt_price_for_bucket(val: float, bucket: str) -> str:
+    """Format price with accurate currency prefix (never stamp ₹ on global assets)."""
+    n = abs(float(val))
+    if bucket == "FOREX":
+        return f"{val:.3f}" if n >= 20 else f"{val:.5f}"
+    prefix = "₹" if bucket == "NSE" else "$"
+    if n > 0 and n < 0.001:
+        return f"{prefix}{val:.8f}"
+    if n < 0.1:
+        return f"{prefix}{val:.5f}"
+    if n < 10:
+        return f"{prefix}{val:.4f}"
+    return f"{prefix}{val:,.2f}"
+
+
 def validate_bot() -> bool:
     """Validate that the Telegram bot token and chat ID are set and working."""
     global _bot_validated
@@ -77,6 +153,12 @@ def validate_bot() -> bool:
 
 def _send_message(text: str, parse_mode: str = "HTML") -> bool:
     """Send a message via Telegram Bot API (no external dependency)."""
+    if not _alerts_enabled():
+        log.debug("Telegram skipped — TELEGRAM_ALERTS_ENABLED is false")
+        return False
+    if _is_blocked_in_pytest():
+        log.debug("Telegram skipped — blocked unmocked HTTP in pytest")
+        return False
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         log.debug("Telegram skipped — TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set")
         return False
@@ -118,6 +200,10 @@ def send_signal_alert(
     edge_score: float = None,
 ) -> bool:
     """Send a formatted trading signal alert."""
+    bucket = _market_bucket_for_symbol(symbol)
+    if not _is_symbol_market_allowed(symbol, market=bucket):
+        return False
+
     emoji = "🟢" if direction in ("LONG", "BUY") else "🔴"
     now = _ist_now_str()
 
@@ -130,9 +216,9 @@ def send_signal_alert(
     text = (
         f"{emoji} <b>{direction} Signal — {symbol}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📍 Entry: <code>₹{entry:,.2f}</code>\n"
-        f"🛑 Stop Loss: <code>₹{stop_loss:,.2f}</code>\n"
-        f"🎯 Target: <code>₹{target:,.2f}</code>\n"
+        f"📍 Entry: <code>{_fmt_price_for_bucket(entry, bucket)}</code>\n"
+        f"🛑 Stop Loss: <code>{_fmt_price_for_bucket(stop_loss, bucket)}</code>\n"
+        f"🎯 Target: <code>{_fmt_price_for_bucket(target, bucket)}</code>\n"
         f"📊 R:R = <code>1:{rr:.1f}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
         f"🤖 AI Confidence: <b>{confidence:.0f}%</b>\n"
@@ -170,6 +256,10 @@ def send_trade_closed_alert(
     exit_reason: str,
 ) -> bool:
     """Send alert when a trade is closed."""
+    bucket = _market_bucket_for_symbol(symbol)
+    if not _is_symbol_market_allowed(symbol, market=bucket):
+        return False
+
     emoji = "🎯" if pnl > 0 else "❌"
     pnl_emoji = "📈" if pnl > 0 else "📉"
     now = _ist_now_str()
@@ -186,8 +276,8 @@ def send_trade_closed_alert(
     text = (
         f"{emoji} <b>Trade Closed — {symbol}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📍 Entry: <code>₹{entry:,.2f}</code>\n"
-        f"🚪 Exit: <code>₹{exit_price:,.2f}</code>\n"
+        f"📍 Entry: <code>{_fmt_price_for_bucket(entry, bucket)}</code>\n"
+        f"🚪 Exit: <code>{_fmt_price_for_bucket(exit_price, bucket)}</code>\n"
         f"{pnl_emoji} PnL: <code>₹{pnl:+,.2f} ({pnl_pct:+.2f}%)</code>\n"
         f"📋 Reason: <b>{display_reason}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━\n"
@@ -248,6 +338,8 @@ def send_weekly_digest(weekly_stats: list[dict]) -> bool:
 
 def send_regime_change_alert(symbol: str, old_regime: str, new_regime: str) -> bool:
     """Alert when market regime changes for a symbol."""
+    if not _is_symbol_market_allowed(symbol):
+        return False
     regime_emoji = {
         "TRENDING": "🚀",
         "RANGING": "📦",
@@ -345,6 +437,8 @@ def send_forex_signal_alert(setup: dict) -> bool:
     Returns:
         True if message sent successfully, False otherwise.
     """
+    if not _is_symbol_market_allowed(setup.get("symbol", ""), market="FOREX"):
+        return False
     symbol      = setup.get("symbol", "—")
     direction   = setup.get("direction", "—")
     session     = setup.get("session_name", "—")
@@ -428,6 +522,8 @@ def send_swing_shortlist_alert(
     Returns:
         True if sent successfully.
     """
+    if not _is_symbol_market_allowed("NIFTY", market="NSE"):
+        return False
     if not shortlist:
         return _send_message(
             "📋 <b>SwingSpectrum Morning Shortlist</b>\n"

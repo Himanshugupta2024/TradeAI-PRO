@@ -55,6 +55,7 @@ _MEM_SENT_TS: dict[tuple[str, str], float] = {}
 _SIGNAL_EMOJI = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⏸"}
 _RISK_EMOJI   = {"HIGH": "⚠️", "MEDIUM": "🔶", "LOW": "🔷"}
 _LIFECYCLE_EMOJI = {
+    "REGISTERED": "🆕",
     "ENTRY_TRIGGERED": "🎯",
     "TP1_HIT": "✅",
     "TP2_HIT": "🏆",
@@ -190,7 +191,7 @@ def format_lifecycle_event_html(alert: dict, ev: Optional[dict] = None) -> str:
     if be_active and ev_type in {"TP1_HIT", "BE_TRAIL_EXIT", "TP2_HIT"}:
         sl_note = "BE locked"
     elif sl_pct is not None:
-        sl_note = f"-{sl_pct:.2f}%"
+        sl_note = f"risk {sl_pct:.2f}%"
     else:
         sl_note = ""
 
@@ -580,9 +581,10 @@ def build_alert_snapshot_png(
     *,
     candles: Optional[list[dict]] = None,
     event_type: Optional[str] = None,
+    focus_price: Optional[float] = None,
     fetch_live: bool = True,
 ) -> Optional[bytes]:
-    """Render a TradingView-style dark PNG snapshot for a paper alert (zero fabricated candles)."""
+    """Render a TradingView-style v2 dark PNG snapshot for a paper alert (zero fabricated candles)."""
     try:
         from agents.notifications.chart_snapshot import (
             fetch_candles_for_snapshot,
@@ -598,6 +600,7 @@ def build_alert_snapshot_png(
             bars,
             event_type=event_type,
             source_label=src,
+            focus_price=focus_price,
         )
     except Exception as exc:
         logger.debug("Chart snapshot render failed for %s: %s", alert.get("symbol"), exc)
@@ -703,7 +706,9 @@ def send_lifecycle_event_batch(alert: dict, new_events: list[dict], *, attach_sn
             continue
         text_html = format_lifecycle_event_html(alert, ev)
         if want_photo:
-            png_bytes = build_alert_snapshot_png(alert, event_type=ev_type)
+            ev_px = ev.get("price")
+            focus_px = float(ev_px) if ev_px is not None else None
+            png_bytes = build_alert_snapshot_png(alert, event_type=ev_type, focus_price=focus_px)
             if png_bytes:
                 res = send_paper_lifecycle_photo(sym, dedup_tag, png_bytes, text_html, reply_markup=markup)
                 if res.get("sent"):
@@ -815,6 +820,32 @@ def send_session_radar_batch(
         tr_id = tracked_map.get(f"{market}:{sym}:{direction}")
         msg_html = format_session_radar_setup_html(row, tracked_id=tr_id)
         markup = _build_chart_reply_markup({"market": market, "symbol": sym, "timeframe": tf.lower()})
+        sent_ok = False
+        if _is_real_lifecycle_text_fn() and not os.getenv("PYTEST_CURRENT_TEST"):
+            snap_alert = {
+                "id": tr_id or "",
+                "symbol": sym,
+                "market": market,
+                "direction": direction,
+                "timeframe": tf.lower(),
+                "status": "APPROVED_PAPER",
+                "entry": row.get("entry"),
+                "original_sl": row.get("sl"),
+                "current_sl": row.get("sl"),
+                "tp1": row.get("tp1"),
+                "tp2": row.get("tp2") or row.get("tp1"),
+                "rr_tp1": row.get("rr") or row.get("rr_tp1"),
+                "event_risk_active": bool(row.get("event_risk_active")),
+            }
+            png_bytes = build_alert_snapshot_png(snap_alert, event_type="RADAR APPROVED")
+            if png_bytes:
+                res = send_paper_lifecycle_photo(sym, dedup_tag, png_bytes, msg_html, reply_markup=markup)
+                sent_ok = bool(res.get("sent"))
+                if not sent_ok:
+                    out["errors"].append(f"{sym}: {res.get('reason', 'send_failed')}")
+                else:
+                    out["sent"] += 1
+                continue
         try:
             res = send_paper_lifecycle_text(sym, dedup_tag, msg_html, parse_mode="HTML", reply_markup=markup)
         except TypeError:
@@ -824,3 +855,49 @@ def send_session_radar_batch(
         else:
             out["errors"].append(f"{sym}: {res.get('reason', 'send_failed')}")
     return out
+
+
+def send_session_radar_halt_notice(
+    blocked_rows: list[dict],
+    *,
+    consecutive_losses: int,
+    max_consecutive_losses: int,
+    date_ist_key: str,
+) -> dict:
+    """Send at most one honest daily Telegram notice when qualifying setups are paused by the 3-loss halt."""
+    if not _ENABLED or not is_configured() or not is_session_radar_alerts_enabled():
+        return {"sent": False, "reason": "disabled_or_unconfigured"}
+    if _is_blocked_in_pytest():
+        return {"sent": False, "reason": "blocked_in_pytest"}
+    if not blocked_rows:
+        return {"sent": False, "reason": "no_blocked_rows"}
+
+    dedup_tag = f"SR_DAILY_HALT_{str(date_ist_key).strip()}"
+    if _already_sent("GLOBAL", dedup_tag, within_minutes=1440):
+        return {"sent": False, "reason": "dedup"}
+
+    lines = [
+        "⏸ <b>SESSION RADAR · AUTO-TRACK PAUSED (PAPER)</b>",
+        f"Daily loss halt active: <b>{int(consecutive_losses)}/{int(max_consecutive_losses)}</b> consecutive losses today.",
+        "Qualifying setups held back to protect capital:",
+        "",
+    ]
+    for r in blocked_rows[:5]:
+        sym = html.escape(str(r.get("symbol") or "").upper())
+        d = html.escape(str(r.get("direction") or "").upper())
+        tf = html.escape(str(r.get("timeframe") or "").upper())
+        rr_v = r.get("rr")
+        rr_txt = f" · R:R 1:{float(rr_v):.2f}" if isinstance(rr_v, (int, float)) else ""
+        lines.append(f"• <b>{sym}</b> {d} <code>{tf}</code>{rr_txt}")
+    lines.extend([
+        "",
+        "🔄 Auto-resets at <b>00:00 IST</b> (no manual override applied).",
+        "<i>TradeAI PRO · Paper only (not financial advice)</i>",
+    ])
+    msg_html = "\n".join(lines)
+    markup = _build_chart_reply_markup({"market": "CRYPTO", "symbol": "BTCUSDT", "timeframe": "4h"})
+    try:
+        res = send_paper_lifecycle_text("GLOBAL", dedup_tag, msg_html, parse_mode="HTML", reply_markup=markup)
+    except TypeError:
+        res = send_paper_lifecycle_text("GLOBAL", dedup_tag, msg_html)
+    return res

@@ -478,6 +478,31 @@ def _persist_snapshot(snapshot: Dict[str, Any]) -> None:
         logger.warning("[SessionRadar] runtime_state write skipped: %s", exc)
 
 
+_VALID_MARKET_REGIMES = {
+    "TRENDING", "RANGING", "CHOPPY", "HIGH_VOLATILITY", "LOW_VOLATILITY", "BREAKOUT", "EVENT_DRIVEN",
+}
+
+
+def _build_risk_gate_summary(risk_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    rs = risk_state if isinstance(risk_state, dict) else {}
+    try:
+        max_losses = int(rs.get("max_consecutive_losses") or getattr(settings, "MAX_CONSECUTIVE_LOSSES", 3) or 3)
+    except (TypeError, ValueError):
+        max_losses = 3
+    try:
+        consec = int(rs.get("consecutive_losses_today") if rs.get("consecutive_losses_today") is not None else (rs.get("consecutive_losses") or 0))
+    except (TypeError, ValueError):
+        consec = 0
+    return {
+        "daily_halt_active": consec >= max_losses,
+        "consecutive_losses": consec,
+        "max_consecutive_losses": max_losses,
+        "circuit_breaker_active": bool(rs.get("circuit_breaker_active")),
+        "auto_track_enabled": _is_auto_track_enabled(),
+        "resets_at_ist": "00:00 IST",
+    }
+
+
 def build_session_radar_snapshot(
     dt_utc: Optional[datetime] = None,
     *,
@@ -491,7 +516,9 @@ def build_session_radar_snapshot(
         commodity_enabled=commodity_enabled,
     )
     cached = _load_persisted_snapshot() or {}
-    return _filter_snapshot_by_visibility(cached, matrix)
+    out = _filter_snapshot_by_visibility(cached, matrix)
+    out["risk_gate"] = _build_risk_gate_summary(_default_risk_state())
+    return out
 
 
 def _rank_score(market_status: str, base_score: float, rr: Optional[float], *, event_caution: bool = False) -> float:
@@ -1007,12 +1034,14 @@ def run_session_radar_scan(
             "blocked_setups": balanced_blocked,
             "market_summary": market_summary,
             "errors": errors,
+            "risk_gate": _build_risk_gate_summary(risk_state),
         }
         _LAST_SNAPSHOT = snapshot
         _LAST_SCAN_MONO = time.monotonic()
 
     _persist_snapshot(snapshot)
     out = _filter_snapshot_by_visibility(snapshot, matrix)
+    out["risk_gate"] = snapshot["risk_gate"]
     out["cooldown_remaining_sec"] = int(COOLDOWN_SEC) if not ignore_cooldown else 0
     return out
 
@@ -1051,8 +1080,35 @@ def dispatch_session_radar_side_effects(
         result["skipped_reason"] = "throttled_or_empty"
         return result
 
+    def _maybe_send_halt_notice() -> None:
+        rg = snapshot.get("risk_gate") or {}
+        if not (send_telegram and rg.get("daily_halt_active")):
+            return
+        halted_cands = [
+            b for b in (snapshot.get("blocked_setups") or [])
+            if isinstance(b, dict)
+            and any("daily halt active" in str(rc).lower() for rc in (b.get("reason_codes") or []))
+            and (_safe_float(b.get("rr")) or 0.0) >= MIN_RR_GATE
+        ]
+        if not halted_cands:
+            return
+        try:
+            from agents.notifications.telegram_alerts import send_session_radar_halt_notice
+
+            date_key = datetime.now(_IST).strftime("%Y-%m-%d")
+            hn = send_session_radar_halt_notice(
+                halted_cands,
+                consecutive_losses=int(rg.get("consecutive_losses") or 0),
+                max_consecutive_losses=int(rg.get("max_consecutive_losses") or 3),
+                date_ist_key=date_key,
+            )
+            result["halt_notice_sent"] = bool(hn.get("sent"))
+        except Exception as h_exc:
+            result["errors"].append(f"halt_notice: {str(h_exc)[:120]}")
+
     top_setups = [dict(r) for r in (snapshot.get("top_setups") or []) if isinstance(r, dict)]
     if not top_setups:
+        _maybe_send_halt_notice()
         return result
 
     import os
@@ -1074,6 +1130,7 @@ def dispatch_session_radar_side_effects(
         eligible.append(row)
 
     if not eligible:
+        _maybe_send_halt_notice()
         return result
 
     tracked_ids: Dict[str, str] = {}
@@ -1117,6 +1174,8 @@ def dispatch_session_radar_side_effects(
                 tf_raw = str(row.get("timeframe") or "1h").lower().split("/")[0]
                 if tf_raw not in ("15m", "30m", "1h", "4h", "1d"):
                     tf_raw = "1h"
+                raw_reg = str(row.get("regime") or "").strip().upper()
+                clean_reg = raw_reg if raw_reg in _VALID_MARKET_REGIMES else "UNKNOWN"
                 payload: Dict[str, Any] = {
                     "symbol": sym,
                     "market": mkey,
@@ -1126,7 +1185,8 @@ def dispatch_session_radar_side_effects(
                     "sl": sl_v,
                     "tp1": tp1_v,
                     "strategy_variant": "SESSION_RADAR",
-                    "regime_at_entry": str(row.get("session_status") or "UNKNOWN"),
+                    "regime_at_entry": clean_reg,
+                    "session_status": str(row.get("session_status") or "UNKNOWN"),
                 }
                 tp2_v = _safe_float(row.get("tp2"))
                 if tp2_v is not None and tp2_v > 0:

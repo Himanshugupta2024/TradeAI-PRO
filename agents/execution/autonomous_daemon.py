@@ -468,6 +468,32 @@ class AutonomousExecutionDaemon:
             if not symbol:
                 continue
 
+            # Respect Admin Market Focus (e.g. skip NSE equities in Global-only mode)
+            try:
+                from agents.execution.currency import resolve_instrument_identity as _res_id
+                from agents.execution.market_control import is_market_enabled as _mkt_on
+
+                _ac, _, _ = _res_id(symbol)
+                _ac_u = str(_ac or "").upper()
+                _mkt_bucket = (
+                    "CRYPTO" if _ac_u == "CRYPTO"
+                    else "FOREX" if _ac_u == "FOREX"
+                    else "COMMODITY" if _ac_u == "COMMODITY"
+                    else "NSE"
+                )
+                if not _mkt_on(_mkt_bucket):
+                    log.debug("[Autonomous] Skipping %s — market %s disabled", symbol, _mkt_bucket)
+                    self.record_decision(
+                        action="SKIP_MARKET_DISABLED",
+                        symbol=symbol,
+                        direction=str(sig.get("signal", sig.get("direction", ""))).upper(),
+                        price=0.0,
+                        reason=f"Market {_mkt_bucket} disabled in Admin Market Focus",
+                    )
+                    continue
+            except Exception as _mc_err:
+                log.debug("[Autonomous] Market focus check skipped for %s: %s", symbol, _mc_err)
+
             norm_sym = engine._normalize_symbol(symbol)
             if norm_sym in open_symbols:
                 continue
@@ -686,7 +712,7 @@ class AutonomousExecutionDaemon:
                         "🚀 [Autonomous] Auto-Entered %s %s #%d @ %.2f (QS: %.1f, AI: %.1f%%)",
                         cand["direction"], cand["symbol"], trade.id, cand["entry"], cand["qs_score"], cand["ai_confidence"]
                     )
-                    # Broadcast telegram alert if configured
+                    # Broadcast telegram alert if configured and market enabled
                     try:
                         from agents.alerts.telegram_bot import send_signal_alert
                         send_signal_alert(

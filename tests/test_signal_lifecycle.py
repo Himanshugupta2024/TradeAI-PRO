@@ -734,3 +734,213 @@ def test_net_after_cost_r_accounting_and_legacy_market_default():
     # Recorded cost_be_offset overrides profile default: 5 / 50 = 0.10R
     assert by_id["rec_off"]["cost_source"] == "RECORDED_OFFSET"
     assert by_id["rec_off"]["cost_r"] == pytest.approx(0.1, abs=0.001)
+
+
+def test_cost_be_offset_zero_never_bypasses_default_and_preview_cost_api():
+    """Explicit 0 or omitted cost_be_offset must auto-fill MARKET_PROFILES default (20 bps Crypto)."""
+    from agents.execution import signal_lifecycle as sl_mod
+
+    client = TestClient(app)
+    r_track = client.post("/api/paper-alerts/track", json={
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 50000.0,
+        "sl": 49500.0,  # 1.0% SL -> fee 20bps=0.20R, full 34bps=0.34R
+        "tp1": 51000.0,
+        "tp2": 51500.0,
+        "cost_be_offset": 0.0,
+    })
+    assert r_track.status_code == 200
+    body = r_track.json()
+    al = body["alert"]
+    assert al["cost_be_offset"] == pytest.approx(100.0, abs=0.01)  # 50000 * 0.0020
+    assert al["cost_be_source"] == "MARKET_DEFAULT"
+    assert body["cost_assessment"]["full_cost_bps_rt"] == pytest.approx(34.0, abs=0.1)
+    assert body["cost_assessment"]["fee_bps_rt"] == pytest.approx(20.0, abs=0.1)
+    assert body["cost_assessment"]["spread_bps_rt"] == pytest.approx(4.0, abs=0.1)
+    assert body["cost_assessment"]["slippage_bps_rt"] == pytest.approx(10.0, abs=0.1)
+    assert body["cost_assessment"]["full_cost_r"] == pytest.approx(0.34, abs=0.01)
+    assert body["cost_assessment"]["cost_status"] == "HIGH_COST"
+    assert any("COST_R_EXCEEDS_MAX" in w for w in body["warnings"])
+
+    # Read-only preview-cost matches track cost_assessment exactly and leaves DB empty
+    r_prev = client.post("/api/paper-alerts/preview-cost", json={
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "SHORT",
+        "timeframe": "1h",
+        "entry": 50000.0,
+        "sl": 51000.0,  # 2.0% SL -> full 34bps = 0.17R (<= 0.20R)
+        "tp1": 47000.0,  # 3.0R gross
+    })
+    assert r_prev.status_code == 200
+    ca = r_prev.json()["cost_assessment"]
+    assert ca["cost_status"] == "OK"
+    assert ca["full_cost_r"] == pytest.approx(0.17, abs=0.01)
+    assert ca["expected_net_rr"] > 1.5
+    assert "no-store" in r_prev.headers.get("cache-control", "").lower()
+
+    # Configurable strict cost gate rejects tight-SL trade with explicit non-silent reason
+    r_blk = client.post("/api/paper-alerts/track", json={
+        "symbol": "ETHUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 2000.0,
+        "sl": 1988.0,  # 0.6% SL -> high cost
+        "tp1": 2024.0,
+        "enforce_cost_gate": True,
+    })
+    assert r_blk.status_code == 400
+    assert "COST_R_EXCEEDS_MAX" in r_blk.json()["detail"]
+
+
+def test_partial_tp1_vs_zero_runner_realized_pnl_and_subcent_trailing():
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # 1. 0% runner TP1_HIT must NOT inflate realized net_points_booked
+    a_zero = track_paper_signal({
+        "symbol": "BTCUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 50000.0, "sl": 49000.0, "tp1": 52000.0, "tp2": 53000.0,
+        "scaled_out_pct": 0, "trigger_immediately": True,
+    })
+    a_zero, _ = evaluate_alert_candle(a_zero, high=52100.0, low=50100.0, close=52000.0)
+    assert a_zero["status"] == "TP1_HIT"
+    assert a_zero["unrealized_tp1_pts"] == 2000.0
+    sl_mod._save_alerts([a_zero])
+    res0 = sl_mod.list_paper_alerts(limit=10)
+    assert res0["alerts"][0]["realized_pts_booked"] == 0.0
+    assert res0["stats"]["net_points_booked"] == 0.0
+
+    # 2. 50% scale-out TP1_HIT books 50% immediately and blends on BE_TRAIL_EXIT
+    a_half = track_paper_signal({
+        "symbol": "ETHUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 2000.0, "sl": 1960.0, "tp1": 2080.0, "tp2": 2160.0,
+        "scaled_out_pct": 50, "trigger_immediately": True,
+    })
+    a_half, _ = evaluate_alert_candle(a_half, high=2090.0, low=2005.0, close=2085.0)
+    assert a_half["status"] == "TP1_HIT"
+    assert a_half["remaining_pct"] == 50
+    assert a_half["points_booked"] == pytest.approx(40.0, abs=0.01)  # 50% of +80
+    sl_mod._save_alerts([a_half])
+    assert sl_mod.list_paper_alerts(limit=10)["stats"]["net_points_booked"] == pytest.approx(40.0, abs=0.01)
+    # Runner hits fee-adjusted BE (2000 + 4 = 2004) -> blended = 0.5*80 + 0.5*4 = +42.0
+    a_half, _ = evaluate_alert_candle(a_half, high=2050.0, low=2000.0, close=2010.0)
+    assert a_half["status"] == "BE_TRAIL_EXIT"
+    assert a_half["remaining_pct"] == 0
+    assert a_half["points_booked"] == pytest.approx(42.0, abs=0.01)
+
+    # 3. Sub-cent meme coin trailing SL keeps 8-decimal precision (never rounded to 6dp)
+    a_meme = track_paper_signal({
+        "symbol": "PEPEUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 0.00001200, "sl": 0.00001100, "tp1": 0.00001400, "tp2": 0.00001600,
+        "atr": 0.00000030, "trigger_immediately": True,
+    })
+    a_meme, _ = evaluate_alert_candle(a_meme, high=0.00001450, low=0.00001210, close=0.00001420)
+    assert a_meme["status"] == "TP1_HIT"
+    a_meme, _ = evaluate_alert_candle(a_meme, high=0.00001500, low=0.00001380, close=0.00001490, atr=0.00000030)
+    assert a_meme["current_sl"] > 0.00001200
+    assert a_meme["current_sl"] != round(a_meme["current_sl"], 6)
+
+
+def test_analytics_gross_vs_net_wr_pf_edges_drawdown_streaks_and_cross_tf():
+    from decimal import Decimal
+    from agents.execution import signal_lifecycle as sl_mod
+
+    # Mirror the exact 5-trade live scenario: +0.80R, +1.40R, +0.20R (BE net-loss!), -1.0R, -1.0R
+    sl_mod._save_alerts([
+        {
+            "id": "t1", "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "15m",
+            "entry": 48321.96, "original_sl": 47940.0, "current_sl": 47940.0, "tp1": 48894.9, "tp2": 49085.88,
+            "status": "SL_HIT", "points_booked": -381.96, "cost_be_offset": 0.0, "strategy_variant": "MANUAL",
+            "events": [{"type": "SL_HIT", "price": 47940.0, "timestamp": "2026-12-28T07:12:44Z", "message": "sl"}],
+        },
+        {
+            "id": "t2", "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "15m",
+            "entry": 48321.96, "original_sl": 47940.0, "current_sl": 48399.93, "tp1": 48894.9, "tp2": 49085.88,
+            "status": "BE_TRAIL_EXIT", "points_booked": 77.97, "cost_be_offset": 0.0, "strategy_variant": "MANUAL",
+            "events": [
+                {"type": "TP1_HIT", "price": 48321.96, "timestamp": "2026-12-28T13:37:57Z", "message": "tp1"},
+                {"type": "SL_TRAILED", "price": 48399.93, "timestamp": "2026-12-28T13:53:06Z", "message": "tr"},
+                {"type": "BE_TRAIL_EXIT", "price": 48399.93, "timestamp": "2026-12-28T14:21:34Z", "message": "be"},
+            ],
+        },
+        {
+            "id": "t3", "symbol": "BTCUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "1h",
+            "entry": 48321.96, "original_sl": 47919.96, "current_sl": 48645.07, "tp1": 48965.15, "tp2": 49326.95,
+            "status": "BE_TRAIL_EXIT", "points_booked": 323.11, "cost_be_offset": 0.0, "strategy_variant": "MANUAL",
+            "events": [{"type": "BE_TRAIL_EXIT", "price": 48645.07, "timestamp": "2026-12-29T07:59:59Z", "message": "be"}],
+        },
+        {
+            "id": "t4", "symbol": "ETHUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h",
+            "entry": 2000.0, "original_sl": 2050.0, "current_sl": 2050.0, "tp1": 1900.0, "tp2": 1850.0,
+            "status": "SL_HIT", "points_booked": -50.0, "cost_be_offset": 4.0, "strategy_variant": "NO_CHOPPY_TL",
+            "events": [{"type": "SL_HIT", "price": 2050.0, "timestamp": "2026-12-29T09:00:00Z", "message": "sl"}],
+        },
+    ])
+    res = sl_mod.list_paper_alerts(limit=10)
+    st = res["stats"]
+    assert st["sample_tier"] == "INSUFFICIENT_SAMPLE"
+    assert st["sample_ok"] is False
+    assert st["gross_win_rate_pct"] == 50.0  # t2 + t3 gross positive
+    assert st["net_win_rate_pct"] == 25.0    # only t3 net positive (t2 is -0.05R net!)
+    assert st["be_wins_gross"] == 2
+    assert st["be_losses_net"] == 1
+    assert st["max_drawdown_r_net"] > st["max_drawdown_r_gross"]
+    assert st["max_consecutive_net_losses"] >= 2
+    assert set(st["by_symbol"].keys()) == {"BTCUSDT", "ETHUSDT"}
+    assert set(st["by_timeframe"].keys()) == {"15m", "1h", "4h"}
+    assert set(st["by_strategy"].keys()) == {"MANUAL", "NO_CHOPPY_TL"}
+    t2_row = next(a for a in res["alerts"] if a["id"] == "t2")
+    assert len(t2_row["be_history"]) == 1
+    assert len(t2_row["trail_history"]) == 1
+    assert t2_row["exit_reason"] == "BE_TRAIL_EXIT"
+    assert t2_row["exit_price"] == 48399.93
+
+    # PF edge cases: zero-loss -> None; zero-win -> 0.0
+    assert sl_mod._safe_pf(Decimal("3"), Decimal("0")) is None
+    assert sl_mod._safe_pf(Decimal("0"), Decimal("2")) == 0.0
+
+    # Cross-TF duplicate emits explicit warning without crashing
+    a1 = track_paper_signal({"symbol": "SOLUSDT", "direction": "LONG", "timeframe": "15m", "entry": 100.0, "sl": 98.0, "tp1": 104.0})
+    a2 = track_paper_signal({"symbol": "SOLUSDT", "direction": "LONG", "timeframe": "1h", "entry": 100.0, "sl": 98.0, "tp1": 104.0})
+    assert a1["id"] != a2["id"]
+    assert "CROSS_TF_DUPLICATE_WARN" in (a2.get("cross_tf_duplicate_warning") or "")
+
+
+def test_persistence_restart_recovery_and_duplicate_event_guard(monkeypatch):
+    import json
+    from agents.execution import signal_lifecycle as sl_mod
+
+    db_blob = {}
+    monkeypatch.setattr(sl_mod, "get_runtime_state", lambda k: json.loads(db_blob[k]) if k in db_blob else None)
+    monkeypatch.setattr(sl_mod, "set_runtime_state", lambda k, v: db_blob.__setitem__(k, json.dumps(v)))
+
+    al = track_paper_signal({
+        "symbol": "BTCUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 50000.0, "sl": 49000.0, "tp1": 52000.0, "tp2": 53000.0,
+        "scaled_out_pct": 50,
+    })
+    # Same-bar entry + SL collision sets entry_bar_same_bar_exit and stays SL-first
+    upd, evs1 = sl_mod.check_paper_alert(al["id"], bar_override=(52500.0, 48900.0, 51000.0, 200.0))
+    assert upd["status"] == "SL_HIT"
+    assert upd["entry_bar_same_bar_exit"] is True
+    assert [e["type"] for e in evs1] == ["ENTRY_TRIGGERED", "SL_HIT"]
+
+    # Re-evaluating identical event timestamp is strictly idempotent
+    upd2, evs2 = evaluate_alert_candle(dict(upd, events=list(upd["events"])), high=52500.0, low=48900.0, close=51000.0, ts_iso=evs1[-1]["timestamp"])
+    assert evs2 == []
+    assert len(upd2["events"]) == len(upd["events"])
+
+    # Simulate process restart: wipe in-memory cache and reload from JSON-serialized runtime_state
+    sl_mod.reset_lifecycle_memory()
+    reloaded = sl_mod.list_paper_alerts(limit=10)
+    assert reloaded["total"] == 1
+    assert reloaded["alerts"][0]["id"] == al["id"]
+    assert reloaded["alerts"][0]["status"] == "SL_HIT"
+    assert reloaded["alerts"][0]["exit_reason"] == "SL_HIT"
+    assert reloaded["alerts"][0]["exit_price"] == 49000.0
+    assert reloaded["stats"]["sl_hit"] == 1
+    assert reloaded["stats"]["net_r_booked"] == -1.0

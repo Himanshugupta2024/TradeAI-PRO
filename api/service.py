@@ -1811,6 +1811,12 @@ def _fire_telegram_signal(display_name: str, df: pd.DataFrame) -> None:
     Called from a thread pool — must not use async primitives.
     """
     try:
+        try:
+            from agents.alerts.telegram_bot import _is_symbol_market_allowed
+            if not _is_symbol_market_allowed(display_name):
+                return
+        except Exception:
+            pass
         last = df.iloc[-1]
         latest_signal = str(last.get("signal", "HOLD"))
         prev = _prev_signal_cache.get(display_name)

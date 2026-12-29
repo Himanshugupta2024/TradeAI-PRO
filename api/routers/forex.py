@@ -639,6 +639,32 @@ async def execute_forex_paper_trade(req: ForexPaperTradeRequest):
             status_code=400,
             content={"executed": False, "error": rej_reason or "Risk rules rejected trade", "slot_buckets": buckets},
         )
+    try:
+        from agents.notifications.telegram_alerts import send_trade_opened_alert
+
+        en_f = float(trade.entry_price)
+        sl_f = float(req.stop_loss)
+        tp_f = float(req.target)
+        rk = abs(en_f - sl_f)
+        snap_alert = {
+            "id": str(trade.id),
+            "symbol": str(trade.symbol),
+            "market": "FOREX",
+            "direction": str(trade.direction).upper(),
+            "timeframe": "1h",
+            "status": "ACTIVE",
+            "entry": en_f,
+            "original_sl": sl_f,
+            "current_sl": sl_f,
+            "tp1": tp_f,
+            "tp2": tp_f,
+            "rr_tp1": round(abs(tp_f - en_f) / rk, 2) if rk > 0 else None,
+            "strategy_variant": str(req.strategy or "FOREX_PAPER"),
+            "regime_at_entry": "TREND",
+        }
+        asyncio.create_task(asyncio.to_thread(send_trade_opened_alert, snap_alert))
+    except Exception:
+        pass
     return {
         "executed": True,
         "paper_only": True,

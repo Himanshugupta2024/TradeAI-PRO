@@ -7075,9 +7075,9 @@
                         <button type="button" class="toggle-btn" id="fxChartResetBtn" style="font-size:0.7rem;padding:0.2rem 0.5rem;" title="Reset zoom &amp; pan">↻ Reset</button>
                     </div>
                 </div>
-                <div id="fxChartWrap" style="position:relative;width:100%;height:340px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
+                <div id="fxChartWrap" class="ce-chart-wrap" style="position:relative;width:100%;height:460px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
                     <canvas id="fxChartCanvas" style="width:100%;height:100%;display:block;cursor:grab;" role="img" aria-label="Forex candlestick chart"></canvas>
-                    <div id="fxChartHud" style="display:none;position:absolute;left:10px;top:8px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:0.68rem;padding:4px 8px;border-radius:4px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid var(--border-subtle);"></div>
+                    <div id="fxChartHud" style="display:none;position:absolute;left:10px;top:30px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:0.68rem;padding:4px 8px;border-radius:4px;background:var(--surface-1);color:var(--text-1);border:1px solid var(--border-subtle);font-variant-numeric:tabular-nums;"></div>
                 </div>
                 <div id="fxChartMeta" style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;font-size:0.68rem;color:var(--text-2);margin-top:0.45rem;" class="ob-num">
                     <span>Click any quote tile above to switch pair · Drag pan · Scroll zoom · Double-click reset</span>
@@ -8654,9 +8654,9 @@
                             <button type="button" class="toggle-btn" id="commChartResetBtn" style="font-size:.7rem;padding:.2rem .5rem;" title="Reset zoom &amp; pan">↻ Reset</button>
                         </div>
                     </div>
-                    <div id="commChartWrap" style="position:relative;width:100%;height:340px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
+                    <div id="commChartWrap" class="ce-chart-wrap" style="position:relative;width:100%;height:460px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface-2);overflow:hidden;cursor:grab;user-select:none;">
                         <canvas id="commChartCanvas" style="width:100%;height:100%;display:block;cursor:grab;" role="img" aria-label="Commodity proxy candlestick chart"></canvas>
-                        <div id="commChartHud" style="display:none;position:absolute;left:10px;top:8px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:.68rem;padding:4px 8px;border-radius:4px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid var(--border-subtle);"></div>
+                        <div id="commChartHud" style="display:none;position:absolute;left:10px;top:30px;z-index:5;pointer-events:none;font-family:var(--font-num,monospace);font-size:.68rem;padding:4px 8px;border-radius:4px;background:var(--surface-1);color:var(--text-1);border:1px solid var(--border-subtle);font-variant-numeric:tabular-nums;"></div>
                     </div>
                     <div id="commChartMeta" style="display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;font-size:.68rem;color:var(--text-2);margin-top:.45rem;" class="ob-num">
                         <span>Click any commodity card below to switch chart · Drag pan · Scroll zoom · Double-click reset</span>
@@ -9834,10 +9834,11 @@
     <script src="/static/orderblock.js?v=6"></script>
 
     <script src="/static/breakout_overlay.js?v=21"></script>
-<script src="/static/chart_engine.js?v=5"></script>
-<script src="/static/terminals.js?v=17"></script>
+<script src="/static/crypto_pro_tools.js?v=4"></script>
+<script src="/static/chart_engine.js?v=8"></script>
+<script src="/static/terminals.js?v=18"></script>
 <script src="/static/paper_desk.js?v=4"></script>
-<script src="/static/session_radar.js?v=6"></script>
+<script src="/static/session_radar.js?v=8"></script>
 <script src="/static/global_markets_news.js?v=2"></script>
 <script src="/static/vibe_lab.js?v=4"></script>
 

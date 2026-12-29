@@ -21,7 +21,11 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
-from agents.execution.contract_specs import resolve_contract_spec, simulate_realistic_fill
+from agents.execution.contract_specs import (
+    compute_roundtrip_cost_breakdown,
+    resolve_contract_spec,
+    simulate_realistic_fill,
+)
 from agents.execution.currency import to_decimal
 from agents.execution.direction_guard import (
     make_signal_id,
@@ -133,22 +137,35 @@ def _fmt_px(val: float) -> str:
 
 
 def format_signal_card_text(alert: Dict[str, Any]) -> str:
-    """Format a compact Screenshot 3/4 style text card for copy or optional Telegram push."""
+    """Format a compact aligned text card for copy or plain-text fallback."""
     d = str(alert.get("direction") or "LONG").upper()
     emoji = "🟢" if d == "LONG" else "🔴"
     sym = str(alert.get("symbol") or "UNKNOWN").upper()
+    tf = str(alert.get("timeframe") or "1h").upper()
     status = str(alert.get("status") or "PENDING")
+    entry_f = float(alert["entry"])
+    orig_sl_f = float(alert.get("original_sl") or alert["current_sl"])
+    risk_f = abs(entry_f - orig_sl_f)
+    sl_pct = (risk_f / entry_f * 100.0) if entry_f > 0 and risk_f > 0 else None
+    sl_suffix = " (BE)" if alert.get("breakeven_active") else (f" (-{sl_pct:.2f}%)" if sl_pct is not None else "")
     lines = [
-        f"{emoji} {sym} {d} (PAPER · {status})",
-        f"Entry: {_fmt_px(float(alert['entry']))}",
+        f"{emoji} {sym} {d} (PAPER · {status} · {tf})",
+        f"Entry: {_fmt_px(entry_f)}",
         f"TP1:   {_fmt_px(float(alert['tp1']))} (1:{alert.get('rr_tp1', '—')})",
         f"TP2:   {_fmt_px(float(alert['tp2']))} (1:{alert.get('rr_tp2', '—')})",
-        f"SL:    {_fmt_px(float(alert['current_sl']))}",
+        f"SL:    {_fmt_px(float(alert['current_sl']))}{sl_suffix}",
     ]
     if alert.get("points_booked") is not None:
         pts = float(alert["points_booked"])
         sign = "+" if pts >= 0 else ""
-        lines.append(f"Result: {sign}{_fmt_px(pts)} pts (paper)")
+        extra = ""
+        if risk_f > 0:
+            gr = pts / risk_f
+            c_dec, _, _ = _resolve_alert_cost_r(alert)
+            extra = f" | {gr:+.2f}R gross"
+            if c_dec is not None:
+                extra += f" · {gr - float(c_dec):+.2f}R net*"
+        lines.append(f"Result: {sign}{_fmt_px(pts)} pts{extra} (paper)")
     lines.append("TradeAI PRO · Paper evaluation only (not financial advice)")
     return "\n".join(lines)
 
@@ -245,6 +262,172 @@ def compute_isolated_liq_metrics(
     }
 
 
+def _safe_pf(win_sum: Decimal, loss_sum: Decimal) -> Optional[float]:
+    """Return Profit Factor rounded to 2dp; None when loss_sum == 0 (never Inf)."""
+    if loss_sum <= 0:
+        return None
+    if win_sum <= 0:
+        return 0.0
+    return float((win_sum / loss_sum).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _sample_tier(n: int) -> str:
+    if n < 30:
+        return "INSUFFICIENT_SAMPLE"
+    if n < 100:
+        return "LOW_CONFIDENCE"
+    if n < 250:
+        return "PROVISIONAL"
+    return "BETTER_VALIDATION_SAMPLE"
+
+
+def _spec_hint_for_market(market_bucket: str) -> str:
+    if market_bucket == "FNO":
+        return "FUTURES"
+    if market_bucket in ("ORDERBLOCK", "INDEX_MOVERS"):
+        return "NSE_EQUITY"
+    return market_bucket
+
+
+def compute_cost_assessment(
+    symbol: str,
+    market: str,
+    direction: str,
+    entry: float,
+    sl: float,
+    tp1: float,
+    tp2: Optional[float] = None,
+    *,
+    cost_be_offset: Optional[float] = None,
+    max_cost_r: Optional[float] = None,
+    min_net_rr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Single-source-of-truth cost-aware risk assessment before accepting a paper signal.
+
+    Separates fees, spread, and slippage using `contract_specs.compute_roundtrip_cost_breakdown`
+    and preserves backward-compatible `fee_only_bps` from `MARKET_PROFILES` (`cost_be_offset` if >0).
+    """
+    from agents.execution.dynamic_sl_tp import MARKET_PROFILES, get_rule_switches, normalize_market
+
+    e_d = to_decimal(entry)
+    s_d = to_decimal(sl)
+    t1_d = to_decimal(tp1)
+    if e_d <= 0 or s_d <= 0 or t1_d <= 0:
+        raise ValueError("Entry, SL, and TP1 must be positive numbers.")
+    risk_d = abs(e_d - s_d)
+    if risk_d <= 0:
+        raise ValueError("SL cannot equal Entry.")
+    rew_d = abs(t1_d - e_d)
+    d_up = str(direction or "LONG").strip().upper()
+    if (d_up == "LONG" and not (s_d < e_d < t1_d)) or (d_up == "SHORT" and not (t1_d < e_d < s_d)):
+        raise ValueError(f"Invalid {d_up} geometry for cost assessment.")
+
+    bucket = normalize_market_bucket(market, symbol=symbol)
+    spec_hint = _spec_hint_for_market(bucket)
+    bd = compute_roundtrip_cost_breakdown(symbol, market_hint=spec_hint)
+
+    norm_mkt = "NSE_EQUITY" if bucket in ("ORDERBLOCK", "INDEX_MOVERS") else normalize_market(bucket)
+    prof = MARKET_PROFILES.get(norm_mkt)
+    profile_fee_bps = float(prof.roundtrip_cost_bps or 0.0) if prof else float(bd.get("fee_bps_rt") or 0.0)
+    fee_bps_rt = float(bd.get("fee_bps_rt") or profile_fee_bps)
+    spread_bps_rt = float(bd.get("spread_bps_rt") or 0.0)
+    slippage_bps_rt = float(bd.get("slippage_bps_rt") or 0.0)
+
+    has_recorded = cost_be_offset is not None and float(cost_be_offset) > 0.0
+    if has_recorded:
+        rec_off_d = to_decimal(cost_be_offset)
+        fee_pts_d = rec_off_d
+        fee_bps_used = float((rec_off_d * Decimal("10000") / e_d).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        cost_source = "RECORDED_OFFSET"
+    else:
+        fee_bps_used = profile_fee_bps
+        fee_pts_d = e_d * to_decimal(fee_bps_used) / Decimal("10000")
+        cost_source = "ESTIMATED_REFERENCE_PROFILE"
+
+    # Full realistic cost includes fee + spread + slippage; fee-only kept separate for parity
+    spread_pts_d = e_d * to_decimal(spread_bps_rt) / Decimal("10000")
+    slippage_pts_d = e_d * to_decimal(slippage_bps_rt) / Decimal("10000")
+    full_cost_pts_d = fee_pts_d + spread_pts_d + slippage_pts_d
+    full_cost_bps_used = round(fee_bps_used + spread_bps_rt + slippage_bps_rt, 2)
+
+    expected_net_reward_d = rew_d - full_cost_pts_d
+    expected_net_reward_fee_only_d = rew_d - fee_pts_d
+    gross_rr_d = rew_d / risk_d
+    # Include full RT cost in effective denominator loss as conservative net R:R
+    net_risk_d = risk_d + full_cost_pts_d
+    net_rr_d = expected_net_reward_d / net_risk_d if net_risk_d > 0 else Decimal("0")
+    net_rr_fee_only_d = expected_net_reward_fee_only_d / (risk_d + fee_pts_d)
+    cost_r_full_d = full_cost_pts_d / risk_d
+    cost_r_fee_only_d = fee_pts_d / risk_d
+    cost_to_reward_d = (full_cost_pts_d / rew_d) if rew_d > 0 else Decimal("999")
+    sl_dist_pct = float((risk_d / e_d * Decimal("100")).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+
+    rules = get_rule_switches()
+    eff_max_cost_r = float(max_cost_r if max_cost_r is not None else rules.get("max_cost_r", 0.20))
+    eff_min_net_rr = float(min_net_rr if min_net_rr is not None else rules.get("min_net_rr", 1.50))
+
+    warnings: List[str] = []
+    if float(cost_r_full_d) > eff_max_cost_r + 1e-12:
+        warnings.append(
+            f"COST_R_EXCEEDS_MAX: est. full RT cost {float(cost_r_full_d):.3f}R ({full_cost_bps_used:.1f} bps: "
+            f"fee {fee_bps_used:.1f} + spread {spread_bps_rt:.1f} + slip {slippage_bps_rt:.1f}) > {eff_max_cost_r:.2f}R max "
+            f"(SL dist {sl_dist_pct:.2f}%)."
+        )
+    elif float(cost_r_fee_only_d) > eff_max_cost_r + 1e-12:
+        warnings.append(
+            f"FEE_COST_R_HIGH: fee-only cost {float(cost_r_fee_only_d):.3f}R > {eff_max_cost_r:.2f}R max."
+        )
+    if float(expected_net_reward_d) <= 0:
+        warnings.append("NET_UNPROFITABLE: expected TP1 gross reward does not cover estimated fee+spread+slippage.")
+    elif float(net_rr_d) < eff_min_net_rr:
+        warnings.append(
+            f"NET_RR_BELOW_MIN: net R:R {float(net_rr_d):.2f}x (gross {float(gross_rr_d):.2f}x) < {eff_min_net_rr:.2f}x min after fee+spread+slippage."
+        )
+    if float(cost_to_reward_d) > 0.20:
+        warnings.append(
+            f"HIGH_COST_TO_REWARD: costs consume {float(cost_to_reward_d * Decimal('100')):.1f}% of expected TP1 reward."
+        )
+
+    if float(expected_net_reward_d) <= 0:
+        cost_status = "NET_UNPROFITABLE"
+    elif float(cost_r_full_d) > eff_max_cost_r + 1e-12:
+        cost_status = "HIGH_COST"
+    elif float(net_rr_d) < eff_min_net_rr:
+        cost_status = "LOW_NET_RR"
+    else:
+        cost_status = "OK"
+
+    return {
+        "market": bucket,
+        "cost_source": cost_source,
+        "fee_bps_rt": round(fee_bps_used, 2),
+        "spread_bps_rt": round(spread_bps_rt, 2),
+        "slippage_bps_rt": round(slippage_bps_rt, 2),
+        "full_cost_bps_rt": full_cost_bps_used,
+        "sl_distance_pct": sl_dist_pct,
+        "expected_gross_reward_pts": float(rew_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_gross_rr": float(gross_rr_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "expected_fee_pts": float(fee_pts_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_spread_pts": float(spread_pts_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_slippage_pts": float(slippage_pts_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_total_cost_pts": float(full_cost_pts_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_net_reward_pts": float(expected_net_reward_d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)),
+        "expected_net_rr": float(net_rr_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "expected_net_rr_fee_only": float(net_rr_fee_only_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "fee_only_cost_r": round(float(cost_r_fee_only_d), 3),
+        "full_cost_r": round(float(cost_r_full_d), 3),
+        "cost_to_reward_ratio": round(float(cost_to_reward_d), 4),
+        "cost_to_reward_pct": round(float(cost_to_reward_d * Decimal("100")), 1),
+        "max_cost_r_limit": eff_max_cost_r,
+        "min_net_rr_limit": eff_min_net_rr,
+        "min_sl_pct_for_max_cost_r": round((full_cost_bps_used / 100.0) / max(eff_max_cost_r, 0.01), 2),
+        "cost_status": cost_status,
+        "cost_warnings": warnings,
+        "eligible_under_strict_cost_gate": len(warnings) == 0 or (float(cost_r_full_d) <= eff_max_cost_r + 1e-12 and float(net_rr_d) >= eff_min_net_rr and float(expected_net_reward_d) > 0),
+        "paper_only": True,
+    }
+
+
 def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Register a validated paper setup into the TP1/TP2 + trailing-SL lifecycle tracker."""
     symbol = str(payload.get("symbol") or "").strip().upper()
@@ -281,17 +464,36 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         sl_mode = "ATR"
     sl_basis = str(payload.get("sl_basis") or "").strip()[:120]
     raw_be_off = payload.get("cost_be_offset")
-    if raw_be_off is not None and raw_be_off != "":
-        cost_be_offset = max(0.0, float(raw_be_off))
+    try:
+        parsed_be_off = float(raw_be_off) if raw_be_off not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        parsed_be_off = 0.0
+    if parsed_be_off > 0.0:
+        cost_be_offset = parsed_be_off
+        cost_be_source = "RECORDED_OFFSET"
     else:
         try:
             from agents.execution.dynamic_sl_tp import MARKET_PROFILES, normalize_market
             prof = MARKET_PROFILES[normalize_market(market)]
             cost_be_offset = round(entry * float(prof.roundtrip_cost_bps or 0.0) / 10000.0, 8) if entry > 0 else 0.0
+            cost_be_source = "MARKET_DEFAULT"
         except Exception:
             cost_be_offset = 0.0
+            cost_be_source = "UNAVAILABLE"
 
     t2_d, rr1, rr2, _ = _validate_geometry(direction, entry, sl, tp1, float(tp2_raw) if tp2_raw else None)
+    cost_assess = compute_cost_assessment(
+        symbol=symbol,
+        market=market,
+        direction=direction,
+        entry=entry,
+        sl=sl,
+        tp1=tp1,
+        tp2=float(t2_d),
+        cost_be_offset=cost_be_offset if cost_be_source == "RECORDED_OFFSET" else None,
+        max_cost_r=payload.get("max_cost_r"),
+        min_net_rr=payload.get("min_net_rr"),
+    )
     lev_raw = payload.get("leverage")
     lev_val = float(lev_raw) if lev_raw not in (None, "") else 1.0
     if lev_val > 1.0 and market != "CRYPTO":
@@ -324,6 +526,13 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(
             f"FILL_RR_BELOW_MIN: R:R at simulated fill {_fmt_px(fill_px)} is {rr_at_fill:.2f}x (< {min_fill_rr:.2f}x minimum after slippage/spread)."
         )
+    enforce_cost_gate = payload.get("enforce_cost_gate")
+    if enforce_cost_gate is None:
+        enforce_cost_gate = bool(rules.get("enforce_cost_r_gate", False))
+    else:
+        enforce_cost_gate = bool(enforce_cost_gate)
+    if enforce_cost_gate and cost_assess["cost_status"] != "OK":
+        raise ValueError(cost_assess["cost_warnings"][0] if cost_assess["cost_warnings"] else f"COST_GATE_BLOCKED: {cost_assess['cost_status']}")
     tp3_val: Optional[float] = None
     if tp3_raw is not None and float(tp3_raw) > 0:
         cand_tp3 = float(tp3_raw)
@@ -358,16 +567,20 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "strategy_variant": strategy_variant,
         "regime_at_entry": regime_at_entry,
         "quality_score": quality_score,
-        "net_rr_at_entry": net_rr_at_entry,
+        "net_rr_at_entry": net_rr_at_entry if net_rr_at_entry is not None else cost_assess["expected_net_rr"],
+        "cost_assessment": cost_assess,
+        "cost_warnings": list(cost_assess["cost_warnings"]),
         "auto_log_feedback": auto_log_feedback,
         "feedback_logged_id": None,
         "feedback_status": "PENDING_CLOSE",
         "scaled_out_pct": scaled_out_pct,
         "remaining_pct": 100,
         "realized_tp1_pts": None,
+        "unrealized_tp1_pts": None,
         "sl_mode": sl_mode,
         "sl_basis": sl_basis,
         "cost_be_offset": cost_be_offset,
+        "cost_be_source": cost_be_source,
         "leverage": liq_info["leverage"],
         "margin_mode": liq_info["margin_mode"],
         "mmr": liq_info["mmr"],
@@ -404,14 +617,13 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         alerts = _load_alerts()
         open_statuses = {"PENDING", "ACTIVE", "TP1_HIT"}
         new_lev = round(float(liq_info["leverage"]), 2)
+        cross_tf_dups: List[str] = []
         for existing in alerts:
             if str(existing.get("status") or "") not in open_statuses:
                 continue
             if str(existing.get("symbol") or "").strip().upper() != symbol:
                 continue
             if str(existing.get("direction") or "").strip().upper() != direction:
-                continue
-            if str(existing.get("timeframe") or "").strip().lower() != timeframe:
                 continue
             ex_lev = round(float(existing.get("leverage") or 1.0), 2)
             if ex_lev != new_lev:
@@ -426,10 +638,20 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
             entry_diff_pct = abs(entry - ex_entry) / max(entry, ex_entry)
             sl_diff_pct = abs(sl - ex_sl) / max(sl, ex_sl)
             if entry_diff_pct <= 0.001 and sl_diff_pct <= 0.001:
-                raise ValueError(
-                    f"DUPLICATE_OPEN_ALERT: {symbol} {direction} ({timeframe}) already open "
-                    f"@ {_fmt_px(ex_entry)} / SL {_fmt_px(ex_sl)} (id {existing.get('id')}, status {existing.get('status')})."
-                )
+                ex_tf = str(existing.get("timeframe") or "").strip().lower()
+                if ex_tf == timeframe:
+                    raise ValueError(
+                        f"DUPLICATE_OPEN_ALERT: {symbol} {direction} ({timeframe}) already open "
+                        f"@ {_fmt_px(ex_entry)} / SL {_fmt_px(ex_sl)} (id {existing.get('id')}, status {existing.get('status')})."
+                    )
+                cross_tf_dups.append(f"{existing.get('id')} ({ex_tf.upper()})")
+        if cross_tf_dups:
+            warn_msg = (
+                f"CROSS_TF_DUPLICATE_WARN: matching open {symbol} {direction} setup already exists on "
+                f"{', '.join(cross_tf_dups)} (correlated exposure)."
+            )
+            alert.setdefault("cost_warnings", []).append(warn_msg)
+            alert["cross_tf_duplicate_warning"] = warn_msg
         alerts.insert(0, alert)
         _save_alerts(alerts)
     return alert
@@ -498,10 +720,12 @@ def evaluate_alert_candle(
         total = w1 * to_decimal(alert["realized_tp1_pts"]) + w2 * to_decimal(_pts(runner_exit_px))
         return float(total.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
 
+    entered_this_bar = False
     if st == "PENDING":
         if eff_low <= entry <= eff_high:
             alert["status"] = "ACTIVE"
             st = "ACTIVE"
+            entered_this_bar = True
             _emit("ENTRY_TRIGGERED", entry, f"{sym} {d} Entry triggered @ {_fmt_px(entry)} (paper)")
         elif is_expired:
             alert["status"] = "EXPIRED"
@@ -535,34 +759,45 @@ def evaluate_alert_candle(
             alert["status"] = "LIQUIDATED"
             alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(est_liq)
+            if entered_this_bar:
+                alert["entry_bar_same_bar_exit"] = True
             _emit("LIQUIDATED", est_liq, f"{sym} LIQUIDATED @ approx {_fmt_px(est_liq)} ({alert.get('leverage', 1):g}x ISO, {alert['points_booked']:+} pts, paper)")
         elif sl_hit:
             alert["status"] = "SL_HIT"
             alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(cur_sl)
+            if entered_this_bar:
+                alert["entry_bar_same_bar_exit"] = True
             _emit("SL_HIT", cur_sl, f"{sym} SL hit @ {_fmt_px(cur_sl)} ({alert['points_booked']:+} pts, paper)")
         elif tp2_hit:
             alert["status"] = "TP2_HIT"
             alert["remaining_pct"] = 0
             alert["points_booked"] = _pts(tp2)
+            if entered_this_bar:
+                alert["entry_bar_same_bar_exit"] = True
             _emit("TP2_HIT", tp2, f"{sym} TP2 hit @ {_fmt_px(tp2)} (+{_fmt_px(abs(alert['points_booked']))} pts booked, paper)")
         elif tp1_hit:
             alert["status"] = "TP1_HIT"
+            if entered_this_bar:
+                alert["entry_bar_same_bar_exit"] = True
             # Move SL to true breakeven (+ optional cost offset), never loosens
             target_be = (entry + be_offset) if d == "LONG" else max(0.000001, entry - be_offset)
             new_sl = max(cur_sl, target_be) if d == "LONG" else min(cur_sl, target_be)
-            alert["current_sl"] = new_sl
+            alert["current_sl"] = round(float(new_sl), 8)
             alert["breakeven_active"] = True
             tp1_pts = _pts(tp1)
             if scale_pct > 0:
                 alert["realized_tp1_pts"] = tp1_pts
+                alert["unrealized_tp1_pts"] = 0.0
                 alert["remaining_pct"] = 100 - scale_pct
                 booked = float((to_decimal(tp1_pts) * to_decimal(scale_pct) / Decimal("100")).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
                 alert["points_booked"] = booked
-                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! Scaled {scale_pct}% (+{_fmt_px(booked)} pts), SL → BE {_fmt_px(new_sl)}.")
+                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! Scaled {scale_pct}% (+{_fmt_px(booked)} pts), SL → BE {_fmt_px(alert['current_sl'])}.")
             else:
+                # Preserve legacy `points_booked` field while marking unrealized so realized totals never double-count
+                alert["unrealized_tp1_pts"] = tp1_pts
                 alert["points_booked"] = tp1_pts
-                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! SL moved to breakeven {_fmt_px(new_sl)} — keep trailing.")
+                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! 0% scaled (runner open), SL → BE {_fmt_px(alert['current_sl'])}.")
         elif is_expired:
             alert["status"] = "EXPIRED"
             alert["remaining_pct"] = 0
@@ -600,7 +835,7 @@ def evaluate_alert_candle(
             if trailed is not None:
                 tightened = max(cur_sl, trailed) if d == "LONG" else min(cur_sl, trailed)
                 if (d == "LONG" and tightened > cur_sl) or (d == "SHORT" and tightened < cur_sl):
-                    alert["current_sl"] = round(float(tightened), 6)
+                    alert["current_sl"] = round(float(tightened), 8)
                     _emit("SL_TRAILED", alert["current_sl"], f"{sym} SL ({sl_mode}) trailed to {_fmt_px(alert['current_sl'])} (paper)")
 
     if new_events:
@@ -640,6 +875,119 @@ def _resolve_alert_cost_r(alert: Dict[str, Any]) -> Tuple[Optional[Decimal], str
     return None, "UNAVAILABLE", None
 
 
+def _compute_drawdown_and_streaks(series: List[float]) -> Dict[str, Any]:
+    """Compute max drawdown in R and max consecutive wins/losses over chronologically ordered trades."""
+    if not series:
+        return {"max_dd_r": 0.0, "max_consec_wins": 0, "max_consec_losses": 0}
+    cum = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    cw = 0
+    cl = 0
+    max_w = 0
+    max_l = 0
+    for val in series:
+        cum += val
+        if cum > peak:
+            peak = cum
+        dd = peak - cum
+        if dd > max_dd:
+            max_dd = dd
+        if val > 0:
+            cw += 1
+            cl = 0
+            if cw > max_w:
+                max_w = cw
+        elif val < 0:
+            cl += 1
+            cw = 0
+            if cl > max_l:
+                max_l = cl
+        else:
+            cw = 0
+            cl = 0
+    return {
+        "max_dd_r": round(max_dd, 2),
+        "max_consec_wins": max_w,
+        "max_consec_losses": max_l,
+    }
+
+
+def _resolve_alert_full_cost_breakdown(alert: Dict[str, Any]) -> Dict[str, Any]:
+    """Return full RT cost breakdown (fee + spread + slippage) matching contract_specs.py."""
+    entry_d = to_decimal(alert.get("entry") or 0)
+    orig_sl_d = to_decimal(alert.get("original_sl") or alert.get("current_sl") or 0)
+    risk_d = abs(entry_d - orig_sl_d)
+    if entry_d <= 0 or risk_d <= 0:
+        return {
+            "fee_bps": None, "spread_bps": None, "slippage_bps": None, "full_bps": None,
+            "full_cost_r": None, "source": "UNAVAILABLE",
+        }
+    fee_cost_r_d, fee_src, fee_bps = _resolve_alert_cost_r(alert)
+    if fee_cost_r_d is None:
+        return {
+            "fee_bps": None, "spread_bps": None, "slippage_bps": None, "full_bps": None,
+            "full_cost_r": None, "source": "UNAVAILABLE",
+        }
+    try:
+        sym = str(alert.get("symbol") or "").upper()
+        bucket = normalize_market_bucket(alert.get("market"), symbol=sym)
+        bd = compute_roundtrip_cost_breakdown(sym, market_hint=_spec_hint_for_market(bucket))
+        sp_bps = float(bd.get("spread_bps_rt") or 0.0)
+        sl_bps = float(bd.get("slippage_bps_rt") or 0.0)
+        sp_sl_d = entry_d * to_decimal(sp_bps + sl_bps) / Decimal("10000")
+        full_cost_r_d = fee_cost_r_d + (sp_sl_d / risk_d)
+        return {
+            "fee_bps": fee_bps,
+            "spread_bps": round(sp_bps, 2),
+            "slippage_bps": round(sl_bps, 2),
+            "full_bps": round(float(fee_bps or 0.0) + sp_bps + sl_bps, 2),
+            "full_cost_r": full_cost_r_d,
+            "source": f"{fee_src}+EST_SPREAD_SLIP",
+        }
+    except Exception:
+        return {
+            "fee_bps": fee_bps, "spread_bps": 0.0, "slippage_bps": 0.0, "full_bps": fee_bps,
+            "full_cost_r": fee_cost_r_d, "source": fee_src,
+        }
+
+
+def _new_group_bucket() -> Dict[str, Any]:
+    return {
+        "trades": 0, "gross_wins": 0, "net_wins": 0, "losses": 0, "net_losses": 0,
+        "sum_r": 0.0, "sum_net_r": 0.0, "sum_cost_r": 0.0,
+        "gross_win_r": Decimal("0"), "gross_loss_r": Decimal("0"),
+        "net_win_r": Decimal("0"), "net_loss_r": Decimal("0"),
+    }
+
+
+def _finalize_group_buckets(raw: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, b in raw.items():
+        n_tr = b["trades"]
+        out[key] = {
+            "trades": n_tr,
+            "wins": b["gross_wins"],
+            "gross_wins": b["gross_wins"],
+            "net_wins": b["net_wins"],
+            "losses": b["losses"],
+            "net_losses": b["net_losses"],
+            "win_rate_pct": round((b["gross_wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
+            "gross_win_rate_pct": round((b["gross_wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
+            "net_win_rate_pct": round((b["net_wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
+            "gross_r": round(b["sum_r"], 2),
+            "net_r": round(b["sum_net_r"], 2),
+            "cost_r": round(b["sum_cost_r"], 2),
+            "avg_r": round(b["sum_r"] / n_tr, 3) if n_tr else 0.0,
+            "avg_net_r": round(b["sum_net_r"] / n_tr, 3) if n_tr else 0.0,
+            "profit_factor": _safe_pf(b["gross_win_r"], b["gross_loss_r"]),
+            "net_profit_factor": _safe_pf(b["net_win_r"], b["net_loss_r"]),
+            "sample_ok": n_tr >= 30,
+            "sample_tier": _sample_tier(n_tr),
+        }
+    return out
+
+
 def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     with _LOCK:
         alerts = _load_alerts()
@@ -656,54 +1004,130 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     cancel_cnt = sum(1 for a in alerts if a.get("status") == "CANCELLED")
     exp_cnt = sum(1 for a in alerts if a.get("status") == "EXPIRED")
     closed_cnt = tp2_cnt + sl_cnt + liq_cnt + be_cnt + manual_cnt + cancel_cnt + exp_cnt
+
     net_pts = Decimal("0")
     net_r = Decimal("0")
     net_r_after_cost = Decimal("0")
+    full_net_r_after_cost = Decimal("0")
     total_cost_r_dec = Decimal("0")
+    total_full_cost_r_dec = Decimal("0")
     net_cost_samples = 0
+    full_cost_samples = 0
     high_cost_trades = 0
+    full_high_cost_trades = 0
     cost_sources_seen: set[str] = set()
     r_samples = 0
     wins_all = 0
     losses_all = 0
+    net_wins_all = 0
+    net_losses_all = 0
+    full_net_wins_all = 0
+    be_wins_gross = 0
+    be_losses_net = 0
     gross_win_r_all = Decimal("0")
     gross_loss_r_all = Decimal("0")
     net_win_r_all = Decimal("0")
     net_loss_r_all = Decimal("0")
+    full_net_win_r_all = Decimal("0")
+    full_net_loss_r_all = Decimal("0")
     total_fee_drag_r = 0.0
     fee_drag_samples = 0
+
     by_strategy: Dict[str, Dict[str, Any]] = {}
+    by_symbol: Dict[str, Dict[str, Any]] = {}
+    by_timeframe: Dict[str, Dict[str, Any]] = {}
+    chrono_rows: List[Tuple[str, float, Optional[float]]] = []
     enriched: List[Dict[str, Any]] = []
+
     for raw_a in alerts:
         a = dict(raw_a)
-        risk_a = abs(float(a.get("entry") or 0) - float(a.get("original_sl") or 0))
+        entry_f = float(a.get("entry") or 0)
+        orig_sl_f = float(a.get("original_sl") or a.get("current_sl") or 0)
+        tp1_f = float(a.get("tp1") or 0)
+        risk_a = abs(entry_f - orig_sl_f)
+        rew_a = abs(tp1_f - entry_f) if (entry_f > 0 and tp1_f > 0) else 0.0
         be_off_a = float(a.get("cost_be_offset") or 0.0)
         if risk_a > 0 and be_off_a > 0:
             total_fee_drag_r += be_off_a / risk_a
             fee_drag_samples += 1
+
         cost_r_d, cost_src, rt_bps = _resolve_alert_cost_r(a)
+        full_bd = _resolve_alert_full_cost_breakdown(a)
+        full_cost_r_d: Optional[Decimal] = full_bd["full_cost_r"]
+
         a["cost_r"] = round(float(cost_r_d), 3) if cost_r_d is not None else None
         a["cost_source"] = cost_src
         a["cost_bps_used"] = rt_bps
+        a["fee_bps_used"] = full_bd["fee_bps"]
+        a["spread_bps_used"] = full_bd["spread_bps"]
+        a["slippage_bps_used"] = full_bd["slippage_bps"]
+        a["full_cost_bps_used"] = full_bd["full_bps"]
+        a["full_cost_r"] = round(float(full_cost_r_d), 3) if full_cost_r_d is not None else None
+        a["full_cost_model_source"] = full_bd["source"]
         a["high_cost_flag"] = bool(cost_r_d is not None and cost_r_d > Decimal("0.2"))
+        a["full_high_cost_flag"] = bool(full_cost_r_d is not None and full_cost_r_d > Decimal("0.2"))
+        if rew_a > 0 and entry_f > 0 and full_bd["full_bps"] is not None:
+            full_pts_est = entry_f * (float(full_bd["full_bps"]) / 10000.0)
+            a["cost_to_reward_pct"] = round((full_pts_est / rew_a) * 100.0, 1)
+        else:
+            a["cost_to_reward_pct"] = None
+
+        # Extract BE, trailing SL, exit metadata from event log for transparent UI rendering
+        evs = list(a.get("events") or [])
+        a["be_history"] = [
+            {"price": e.get("price"), "timestamp": e.get("timestamp"), "type": e.get("type")}
+            for e in evs if str(e.get("type") or "") in ("TP1_HIT", "SL_MOVED_BE")
+        ]
+        a["trail_history"] = [
+            {"price": e.get("price"), "timestamp": e.get("timestamp"), "message": e.get("message")}
+            for e in evs if str(e.get("type") or "") == "SL_TRAILED"
+        ]
+        last_ev = evs[-1] if evs else None
+        st_row = str(a.get("status") or "")
+        if st_row in closed_final and last_ev:
+            a["exit_reason"] = str(last_ev.get("type") or st_row)
+            a["exit_price"] = last_ev.get("price")
+        else:
+            a["exit_reason"] = None
+            a["exit_price"] = None
+
+        scale_pct_row = max(0, min(90, int(a.get("scaled_out_pct") or 0)))
+        # Realized pts: finalized trades OR TP1_HIT with actual partial scale-out (>0%)
+        realized_pts_row: Optional[float] = None
+        if st_row in closed_final and a.get("points_booked") is not None:
+            realized_pts_row = float(a["points_booked"])
+        elif st_row == "TP1_HIT":
+            if scale_pct_row > 0 and a.get("points_booked") is not None:
+                realized_pts_row = float(a["points_booked"])
+            else:
+                realized_pts_row = 0.0
+        a["realized_pts_booked"] = realized_pts_row
+        if realized_pts_row is not None:
+            net_pts += to_decimal(realized_pts_row)
+
         r_mult_val: Optional[float] = None
         net_r_row: Optional[float] = None
-        if a.get("points_booked") is not None and a.get("status") in ({"TP1_HIT"} | closed_final):
-            net_pts += to_decimal(a["points_booked"])
-            if risk_a > 0:
-                r_exact = to_decimal(a["points_booked"]) / to_decimal(risk_a)
-                r_dec = r_exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                r_mult_val = float(r_dec)
-                if cost_r_d is not None:
-                    net_r_row = float((r_exact - cost_r_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        net_r_full_row: Optional[float] = None
+        if a.get("points_booked") is not None and st_row in ({"TP1_HIT"} | closed_final) and risk_a > 0:
+            r_exact = to_decimal(a["points_booked"]) / to_decimal(risk_a)
+            r_dec = r_exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            r_mult_val = float(r_dec)
+            if cost_r_d is not None:
+                net_r_row = float((r_exact - cost_r_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+            if full_cost_r_d is not None:
+                net_r_full_row = float((r_exact - full_cost_r_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         a["r_multiple"] = r_mult_val
         a["gross_r"] = r_mult_val
         a["net_r_after_cost"] = net_r_row
+        a["net_r_full_cost"] = net_r_full_row
         enriched.append(a)
-        if a.get("status") in closed_final and a.get("points_booked") is not None and risk_a > 0:
+
+        if st_row in closed_final and a.get("points_booked") is not None and risk_a > 0:
             r_d = to_decimal(a["points_booked"]) / to_decimal(risk_a)
+            r_f = float(r_d)
             net_r += r_d
             r_samples += 1
+            nr_d: Optional[Decimal] = None
             if cost_r_d is not None:
                 nr_d = r_d - cost_r_d
                 net_r_after_cost += nr_d
@@ -713,49 +1137,86 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
                 if cost_r_d > Decimal("0.2"):
                     high_cost_trades += 1
                 if nr_d > 0:
+                    net_wins_all += 1
                     net_win_r_all += nr_d
                 elif nr_d < 0:
+                    net_losses_all += 1
                     net_loss_r_all += abs(nr_d)
+            if full_cost_r_d is not None:
+                fnr_d = r_d - full_cost_r_d
+                full_net_r_after_cost += fnr_d
+                total_full_cost_r_dec += full_cost_r_d
+                full_cost_samples += 1
+                if full_cost_r_d > Decimal("0.2"):
+                    full_high_cost_trades += 1
+                if fnr_d > 0:
+                    full_net_wins_all += 1
+                    full_net_win_r_all += fnr_d
+                elif fnr_d < 0:
+                    full_net_loss_r_all += abs(fnr_d)
+
             pts = float(a.get("points_booked") or 0)
             if pts > 0:
                 wins_all += 1
                 gross_win_r_all += r_d
+                if st_row == "BE_TRAIL_EXIT":
+                    be_wins_gross += 1
             elif pts < 0:
                 losses_all += 1
                 gross_loss_r_all += abs(r_d)
-            key = str(a.get("strategy_variant") or "MANUAL").upper()
-            bucket = by_strategy.setdefault(key, {"trades": 0, "wins": 0, "losses": 0, "sum_r": 0.0, "gross_win_r": 0.0, "gross_loss_r": 0.0})
-            r_f = float(r_d)
-            bucket["trades"] += 1
-            bucket["sum_r"] += r_f
-            if pts > 0:
-                bucket["wins"] += 1
-                bucket["gross_win_r"] += r_f
-            elif pts < 0:
-                bucket["losses"] += 1
-                bucket["gross_loss_r"] += abs(r_f)
+            if st_row == "BE_TRAIL_EXIT" and nr_d is not None and nr_d < 0:
+                be_losses_net += 1
+
+            close_ts = str((last_ev or {}).get("timestamp") or a.get("updated_at") or a.get("created_at") or "")
+            chrono_rows.append((close_ts, r_f, float(nr_d) if nr_d is not None else None))
+
+            strat_k = str(a.get("strategy_variant") or "MANUAL").upper()
+            sym_k = str(a.get("symbol") or "UNKNOWN").upper()
+            tf_k = str(a.get("timeframe") or "1h").lower()
+            for mp, k in ((by_strategy, strat_k), (by_symbol, sym_k), (by_timeframe, tf_k)):
+                b = mp.setdefault(k, _new_group_bucket())
+                b["trades"] += 1
+                b["sum_r"] += r_f
+                if pts > 0:
+                    b["gross_wins"] += 1
+                    b["gross_win_r"] += r_d
+                elif pts < 0:
+                    b["losses"] += 1
+                    b["gross_loss_r"] += abs(r_d)
+                if nr_d is not None:
+                    b["sum_net_r"] += float(nr_d)
+                    b["sum_cost_r"] += float(cost_r_d)
+                    if nr_d > 0:
+                        b["net_wins"] += 1
+                        b["net_win_r"] += nr_d
+                    elif nr_d < 0:
+                        b["net_losses"] += 1
+                        b["net_loss_r"] += abs(nr_d)
+
+    chrono_rows.sort(key=lambda x: x[0])
+    gross_dd_stk = _compute_drawdown_and_streaks([r[1] for r in chrono_rows])
+    net_dd_stk = _compute_drawdown_and_streaks([r[2] for r in chrono_rows if r[2] is not None])
 
     sliced = enriched[: max(1, min(50, int(limit or 25)))]
-    scorecard: Dict[str, Dict[str, Any]] = {}
-    for key, b in by_strategy.items():
-        n_tr = b["trades"]
-        pf = (b["gross_win_r"] / b["gross_loss_r"]) if b["gross_loss_r"] > 0 else None
-        scorecard[key] = {
-            "trades": n_tr,
-            "wins": b["wins"],
-            "losses": b["losses"],
-            "win_rate_pct": round((b["wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
-            "avg_r": round(b["sum_r"] / n_tr, 3) if n_tr else 0.0,
-            "profit_factor": round(pf, 2) if pf is not None else None,
-            "sample_ok": n_tr >= 30,
-        }
-    pf_all = float((gross_win_r_all / gross_loss_r_all).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if gross_loss_r_all > 0 else None
-    net_pf_all = float((net_win_r_all / net_loss_r_all).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_loss_r_all > 0 else None
+    scorecard = _finalize_group_buckets(by_strategy)
+    sym_board = _finalize_group_buckets(by_symbol)
+    tf_board = _finalize_group_buckets(by_timeframe)
+
+    pf_all = _safe_pf(gross_win_r_all, gross_loss_r_all)
+    net_pf_all = _safe_pf(net_win_r_all, net_loss_r_all)
+    full_net_pf_all = _safe_pf(full_net_win_r_all, full_net_loss_r_all)
     gross_r_out = float(net_r.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None
+    avg_gross_r_out = float((net_r / to_decimal(r_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None
+    avg_net_r_out = float((net_r_after_cost / to_decimal(net_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None
+    avg_full_net_r_out = float((full_net_r_after_cost / to_decimal(full_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if full_cost_samples else None
+    gross_wr = round((wins_all / r_samples) * 100.0, 1) if r_samples else None
+    net_wr = round((net_wins_all / net_cost_samples) * 100.0, 1) if net_cost_samples else None
+    full_net_wr = round((full_net_wins_all / full_cost_samples) * 100.0, 1) if full_cost_samples else None
     cost_model_label = (
         "RECORDED_OFFSET" if cost_sources_seen == {"RECORDED_OFFSET"}
         else ("MARKET_DEFAULT" if cost_sources_seen == {"MARKET_DEFAULT"} else ("MIXED" if cost_sources_seen else "UNAVAILABLE"))
     )
+    tier = _sample_tier(r_samples)
     return {
         "status": "ok",
         "total": len(alerts),
@@ -769,26 +1230,49 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "sl_hit": sl_cnt,
             "liquidated": liq_cnt,
             "be_exit": be_cnt,
+            "be_wins_gross": be_wins_gross,
+            "be_losses_net": be_losses_net,
             "manual_exit": manual_cnt,
             "cancelled": cancel_cnt,
             "expired": exp_cnt,
             "closed": closed_cnt,
             "closed_r_trades": r_samples,
+            "sample_tier": tier,
+            "sample_ok": r_samples >= 30,
             "net_r_booked": gross_r_out,
             "gross_r_booked": gross_r_out,
             "total_cost_r": float(total_cost_r_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
             "avg_cost_r": float((total_cost_r_dec / to_decimal(net_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
             "net_r_after_cost_booked": float(net_r_after_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
-            "avg_net_r_after_cost": float((net_r_after_cost / to_decimal(net_cost_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if net_cost_samples else None,
+            "avg_net_r_after_cost": avg_net_r_out,
+            "full_total_cost_r": float(total_full_cost_r_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if full_cost_samples else None,
+            "full_net_r_after_cost_booked": float(full_net_r_after_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if full_cost_samples else None,
+            "avg_full_net_r": avg_full_net_r_out,
             "high_cost_trades": high_cost_trades,
+            "full_high_cost_trades": full_high_cost_trades,
             "cost_model_source": cost_model_label,
-            "avg_r": float((net_r / to_decimal(r_samples)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if r_samples else None,
-            "win_rate_pct": round((wins_all / r_samples) * 100.0, 1) if r_samples else None,
+            "avg_r": avg_gross_r_out,
+            "expectancy_r_gross": avg_gross_r_out,
+            "expectancy_r_net": avg_net_r_out,
+            "expectancy_r_full_net": avg_full_net_r_out,
+            "win_rate_pct": gross_wr,
+            "gross_win_rate_pct": gross_wr,
+            "net_win_rate_pct": net_wr,
+            "full_net_win_rate_pct": full_net_wr,
             "profit_factor": pf_all,
             "net_profit_factor": net_pf_all,
+            "full_net_profit_factor": full_net_pf_all,
+            "max_drawdown_r_gross": gross_dd_stk["max_dd_r"],
+            "max_drawdown_r_net": net_dd_stk["max_dd_r"],
+            "max_consecutive_wins": gross_dd_stk["max_consec_wins"],
+            "max_consecutive_losses": gross_dd_stk["max_consec_losses"],
+            "max_consecutive_net_wins": net_dd_stk["max_consec_wins"],
+            "max_consecutive_net_losses": net_dd_stk["max_consec_losses"],
             "net_points_booked": float(net_pts.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
             "avg_fee_drag_r": round(total_fee_drag_r / fee_drag_samples, 3) if fee_drag_samples else None,
             "by_strategy": scorecard,
+            "by_symbol": sym_board,
+            "by_timeframe": tf_board,
         },
         "alerts": sliced,
         "paper_only": True,

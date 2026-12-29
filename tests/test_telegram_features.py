@@ -14,6 +14,7 @@ def test_lifecycle_auto_push_sends_once_and_respects_opt_out(monkeypatch):
     monkeypatch.setattr(tg, "_BOT_TOKEN", "fake-token")
     monkeypatch.setattr(tg, "_CHAT_ID", "-100123")
     monkeypatch.setattr(tg, "_ENABLED", True)
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
     tg._MEM_SENT_TS.clear()
 
     def _fake_send(sym, tag, msg):
@@ -110,6 +111,7 @@ def test_whale_and_meme_season_dispatch_caps_and_dedups(monkeypatch):
     monkeypatch.setattr(tg, "_BOT_TOKEN", "fake-token")
     monkeypatch.setattr(tg, "_CHAT_ID", "-100123")
     monkeypatch.setattr(tg, "_ENABLED", True)
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
     tg._MEM_SENT_TS.clear()
 
     whale_calls: list[tuple[str, float, float]] = []
@@ -141,6 +143,7 @@ def test_whale_and_meme_season_dispatch_caps_and_dedups(monkeypatch):
     monkeypatch.setattr(tg, "_BOT_TOKEN", "fake-token")
     monkeypatch.setattr(tg, "_CHAT_ID", "-100123")
     monkeypatch.setattr(tg, "_ENABLED", True)
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
     tg._MEM_SENT_TS.clear()
 
     posts: list[str] = []
@@ -235,7 +238,7 @@ def test_format_lifecycle_event_html_and_pytest_leak_guard(monkeypatch):
 
 def test_chart_snapshot_png_and_auto_send_opened_trade(monkeypatch):
     import struct
-    from agents.notifications.chart_snapshot import render_trade_snapshot_png
+    from agents.notifications.chart_snapshot import detect_order_block_zones, render_trade_snapshot_png
 
     alert = {
         "id": "pa-snap01",
@@ -253,19 +256,36 @@ def test_chart_snapshot_png_and_auto_send_opened_trade(monkeypatch):
         "rr_tp2": 2.61,
         "strategy_variant": "MANUAL",
         "trail_mode": "ATR",
+        "event_risk_active": True,
     }
     bars = [
         {"t": 1798550000 + i * 900, "o": 3595 - i * 0.4, "h": 3597 - i * 0.35, "l": 3592 - i * 0.42, "c": 3593.5 - i * 0.4}
         for i in range(60)
     ]
-    png = render_trade_snapshot_png(alert, bars, event_type="NEW PAPER TRADE", source_label="TEST_BARS")
+    # Inject a clean bearish OB displacement at bar 42..44 (strictly completed)
+    bars[42] = {"t": 1798550000 + 42 * 900, "o": 3582.0, "h": 3586.0, "l": 3581.5, "c": 3585.0}
+    bars[43] = {"t": 1798550000 + 43 * 900, "o": 3585.0, "h": 3585.2, "l": 3576.0, "c": 3577.0}
+    bars[44] = {"t": 1798550000 + 44 * 900, "o": 3577.0, "h": 3578.0, "l": 3570.0, "c": 3571.0}
+    zones_a = detect_order_block_zones(bars)
+    # Zero lookahead: mutating forming bar n-1 must never change detected zones
+    bars_mut = [dict(b) for b in bars]
+    bars_mut[-1] = {**bars_mut[-1], "h": 9999.0, "l": 1.0, "c": 5000.0}
+    assert detect_order_block_zones(bars_mut) == zones_a
+
+    # Primary Pillow v2 renderer (1280x720)
+    png = render_trade_snapshot_png(alert, bars, event_type="NEW PAPER TRADE", source_label="TEST_BARS", focus_price=3574.93)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     w, h = struct.unpack(">II", png[16:24])
-    assert (w, h) == (1000, 560) and len(png) > 4000
+    assert (w, h) == (1280, 720) and len(png) > 6000
+
+    # Pure-NumPy fallback path (use_pillow=False) still produces valid 1280x720 PNG
+    png_np = render_trade_snapshot_png(alert, bars, event_type="NEW PAPER TRADE", use_pillow=False)
+    assert png_np[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", png_np[16:24]) == (1280, 720)
 
     # Honest fallback when candles are empty (no fake candlesticks)
     png_empty = render_trade_snapshot_png(alert, [], event_type="NEW PAPER TRADE")
-    assert png_empty[:8] == b"\x89PNG\r\n\x1a\n" and len(png_empty) > 2000
+    assert png_empty[:8] == b"\x89PNG\r\n\x1a\n" and len(png_empty) > 3000
 
     # Live sendPhoto is hard-blocked under unmocked pytest
     monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking-token")
@@ -276,6 +296,7 @@ def test_chart_snapshot_png_and_auto_send_opened_trade(monkeypatch):
     }
 
     # Auto-send on trade open sends photo once and dedups repeat call
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
     tg._MEM_SENT_TS.clear()
     sent_photos: list[tuple[str, str, int]] = []
     monkeypatch.setattr(tg, "_already_sent", lambda sym, sig, within_minutes: (sym.upper(), sig.upper()) in tg._MEM_SENT_TS)
@@ -288,15 +309,76 @@ def test_chart_snapshot_png_and_auto_send_opened_trade(monkeypatch):
     monkeypatch.setattr(tg, "send_paper_lifecycle_photo", _fake_photo)
     res1 = tg.send_trade_opened_alert(alert, candles=bars)
     assert res1["sent"] is True
-    assert len(sent_photos) == 1 and sent_photos[0][1] == "LC_pa-snap01_REGISTERED" and sent_photos[0][2] > 4000
+    assert len(sent_photos) == 1 and sent_photos[0][1] == "LC_pa-snap01_REGISTERED" and sent_photos[0][2] > 6000
     res2 = tg.send_trade_opened_alert(alert, candles=bars)
     assert res2 == {"sent": False, "reason": "dedup"}
+
+
+def test_legacy_telegram_bot_blocked_in_pytest_and_respects_market_focus(monkeypatch, tmp_path):
+    import io
+    import json as _json
+    from agents.alerts import telegram_bot as tb
+    from agents.execution.autonomous_daemon import AutonomousExecutionDaemon
+    from agents.execution.paper_trading import PaperTradingEngine
+
+    # Layer 1+2: unmocked urlopen hard-blocked under pytest even with live-looking env
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "true")
+    monkeypatch.setattr(tb, "TELEGRAM_BOT_TOKEN", "live-looking-token")
+    monkeypatch.setattr(tb, "TELEGRAM_CHAT_ID", "-100999")
+    assert tb._send_message("must never send") is False
+
+    # Disabled flag blocks even mocked urlopen
+    sent_payloads: list[str] = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return io.BytesIO(_json.dumps({"ok": True}).encode("utf-8"))
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout=10: sent_payloads.append(req.data.decode("utf-8")) or _FakeResp())
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "false")
+    assert tb.send_signal_alert("BTC/USDT", "LONG", 50000.0, 49000.0, 52000.0, 70.0) is False
+    assert sent_payloads == []
+
+    # Layer 3: Global-only mode (NSE=False, CRYPTO=True, FOREX=True) blocks NSE & formats global in $
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "true")
+    enabled_map = {"NSE": False, "CRYPTO": True, "FOREX": True, "COMMODITY": True}
+    monkeypatch.setattr("agents.execution.market_control.is_market_enabled", lambda m, *a, **kw: enabled_map.get(str(m).upper(), False))
+
+    assert tb.send_signal_alert("INFY", "LONG", 1600.0, 1580.0, 1640.0, 60.0) is False
+    assert tb.send_trade_closed_alert("RELIANCE", "LONG", 2500.0, 2560.0, 600.0, 2.4, "CLOSED_TP") is False
+    assert tb.send_swing_shortlist_alert([{"symbol": "INFY", "direction": "LONG", "entry": 1600, "sl": 1580, "t1": 1640, "rr": 2.0}]) is False
+    assert sent_payloads == []
+
+    assert tb.send_signal_alert("BTC/USDT", "LONG", 50000.0, 49000.0, 52000.0, 70.0) is True
+    assert len(sent_payloads) == 1
+    import urllib.parse as _up
+    decoded = _up.parse_qs(sent_payloads[0])["text"][0]
+    assert "$50,000.00" in decoded and "₹" not in decoded
+
+    # AutonomousExecutionDaemon skips NSE execution & alert when NSE disabled
+    eng = PaperTradingEngine(initial_capital=100_000.0, log_file=str(tmp_path / "p.json"), state_key="test_global_only_daemon")
+    eng.trades = []
+    eng.open_trades = []
+    daemon = AutonomousExecutionDaemon(max_positions=5, min_qs_score=50.0, min_ai_confidence=40.0)
+    daemon.enabled = True
+    executed = daemon.evaluate_signals(
+        signals=[{"symbol": "INFY", "signal": "LONG", "entry": 1500.0, "stop_loss": 1400.0, "target": 1700.0, "quant_score": 80.0, "confidence": 85.0, "regime": "TRENDING"}],
+        current_prices={"INFY": {"close": 1500.0}},
+        engine=eng,
+    )
+    assert executed == []
+    assert any(d.get("action") == "SKIP_MARKET_DISABLED" and d.get("symbol") == "INFY" for d in daemon.decision_log)
+    assert len(sent_payloads) == 1  # zero extra Telegram posts
 
 
 def test_session_radar_telegram_formatter_batch_dedup_and_cmd(monkeypatch):
     monkeypatch.setattr(tg, "_BOT_TOKEN", "real-looking-token")
     monkeypatch.setattr(tg, "_CHAT_ID", "-100999")
     monkeypatch.setattr(tg, "_ENABLED", True)
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
     tg._MEM_SENT_TS.clear()
 
     row = {

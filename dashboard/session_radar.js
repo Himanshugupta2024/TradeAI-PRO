@@ -48,11 +48,33 @@
     return s || 'UNKNOWN';
   }
 
-  function _safeNavigate(tab, url) {
+  const _VALID_CRYPTO_TFS = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']);
+
+  function _cleanSymbol(sym) {
+    const s = String(sym || '').trim().toUpperCase().replace(/[^A-Z0-9._/-]/g, '');
+    return s.length >= 2 && s.length <= 24 ? s : '';
+  }
+
+  function _cleanTf(tf) {
+    const raw = String(tf || '').trim().toLowerCase().split('/')[0];
+    return _VALID_CRYPTO_TFS.has(raw) ? raw : '';
+  }
+
+  function _buildCryptoTargetUrl(baseUrl, symbol, tf) {
+    const base = (baseUrl && String(baseUrl).startsWith('/crypto')) ? String(baseUrl).split('?')[0] : '/crypto';
+    const params = [];
+    const cs = _cleanSymbol(symbol);
+    const ct = _cleanTf(tf);
+    if (cs) params.push(`symbol=${encodeURIComponent(cs)}`);
+    if (ct) params.push(`tf=${encodeURIComponent(ct)}`);
+    return params.length ? `${base}?${params.join('&')}` : base;
+  }
+
+  function _safeNavigate(tab, url, symbol, tf) {
     const safeUrl = String(url || '').trim();
     const safeTab = String(tab || '').trim().toLowerCase();
     if (safeTab === 'crypto' || safeUrl.startsWith('/crypto')) {
-      window.location.href = '/crypto';
+      window.location.href = _buildCryptoTargetUrl(safeUrl, symbol, tf);
       return;
     }
     if (['forex', 'commodity', 'overview', 'screener'].includes(safeTab)) {
@@ -223,7 +245,7 @@
         `</div>` +
         `<div class="sr-setup-foot">` +
           `<span class="sr-src">${_esc(r.data_source || '')} · ${_esc(r.freshness || '')}${_esc(ageTxt)}</span>` +
-          `<button type="button" class="sr-open-btn" data-sr-tab="${_esc(r.target_tab)}" data-sr-url="${_esc(r.target_url)}">Open in Terminal →</button>` +
+          `<button type="button" class="sr-open-btn" data-sr-tab="${_esc(r.target_tab)}" data-sr-url="${_esc(r.target_url)}" data-sr-symbol="${_esc(r.symbol || '')}" data-sr-tf="${_esc(_cleanTf(r.timeframe))}">Open in Terminal →</button>` +
         `</div>` +
       `</div>`
     );
@@ -268,7 +290,7 @@
         `<div class="sr-watch-why">${_esc(whyTxt)}</div>` +
         `<div class="sr-setup-foot">` +
           `<span class="sr-src">Not approved · ${_esc(r.data_source || '')}${_esc(ageTxt)}</span>` +
-          `<button type="button" class="sr-open-btn" data-sr-tab="${_esc(r.target_tab)}" data-sr-url="${_esc(r.target_url)}">Inspect Chart →</button>` +
+          `<button type="button" class="sr-open-btn" data-sr-tab="${_esc(r.target_tab)}" data-sr-url="${_esc(r.target_url)}" data-sr-symbol="${_esc(r.symbol || '')}" data-sr-tf="${_esc(_cleanTf(r.timeframe))}">Inspect Chart →</button>` +
         `</div>` +
       `</div>`
     );
@@ -336,12 +358,18 @@
 
     const metaEl = document.getElementById('srScanMeta');
     if (metaEl) {
+      const rg = data.risk_gate && typeof data.risk_gate === 'object' ? data.risk_gate : null;
+      const autoTag = rg
+        ? (rg.daily_halt_active
+          ? ` · Auto-track paused (${Number(rg.consecutive_losses || 0)}/${Number(rg.max_consecutive_losses || 3)} losses, resets ${_esc(rg.resets_at_ist || '00:00 IST')})`
+          : (rg.auto_track_enabled ? ' · Auto-track ON' : ' · Auto-track OFF'))
+        : '';
       if (data.throttled && data.scanned_at_ist) {
-        metaEl.textContent = `Cached (${data.scanned_at_ist}) · cooldown active`;
+        metaEl.textContent = `Cached (${data.scanned_at_ist}) · cooldown active${autoTag}`;
       } else if (data.scanned_at_ist) {
-        metaEl.textContent = `Last scan: ${data.scanned_at_ist}`;
+        metaEl.textContent = `Last scan: ${data.scanned_at_ist}${autoTag}`;
       } else {
-        metaEl.textContent = '0-cost session clock · click Scan for setups';
+        metaEl.textContent = `0-cost session clock · click Scan for setups${autoTag}`;
       }
     }
 
@@ -384,7 +412,12 @@
       }
       const target = ev.target && ev.target.closest ? ev.target.closest('[data-sr-tab], [data-sr-url]') : null;
       if (target && card.contains(target)) {
-        _safeNavigate(target.getAttribute('data-sr-tab'), target.getAttribute('data-sr-url'));
+        _safeNavigate(
+          target.getAttribute('data-sr-tab'),
+          target.getAttribute('data-sr-url'),
+          target.getAttribute('data-sr-symbol'),
+          target.getAttribute('data-sr-tf')
+        );
         return;
       }
       if (ev.target && ev.target.id === 'srScanBtn') {
@@ -480,6 +513,7 @@
     _getAdminKey,
     _fmtNum,
     _esc,
+    _buildCryptoTargetUrl,
     _getLastData: () => _srLastData,
   };
 

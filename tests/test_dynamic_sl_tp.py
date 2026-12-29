@@ -281,11 +281,12 @@ def test_signal_lifecycle_50pct_scale_out_blended_points(monkeypatch):
     assert al["status"] == "TP1_HIT"
     assert al["remaining_pct"] == 50
     assert al["points_booked"] == 4.0  # 50% of +8
-    # Exit remaining 50% at breakeven -> total blended +4.0 pts (NOT 0!)
+    # cost_be_offset=0.0 auto-fills Crypto default 20 bps BE offset (+0.20) -> blended 0.5*8 + 0.5*0.2 = 4.1
     al, _ = evaluate_alert_candle(al, high=104.0, low=99.5, close=100.0)
     assert al["status"] == "BE_TRAIL_EXIT"
     assert al["remaining_pct"] == 0
-    assert al["points_booked"] == 4.0
+    assert al["cost_be_offset"] == pytest.approx(0.2, abs=0.001)
+    assert al["points_booked"] == pytest.approx(4.1, abs=0.001)
 
 
 def test_dynamic_sl_tp_api_endpoint_no_store():

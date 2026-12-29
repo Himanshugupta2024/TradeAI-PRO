@@ -254,7 +254,7 @@ class TrackPaperAlertRequest(BaseModel):
     scaled_out_pct: Optional[int] = 0
     sl_mode: Optional[str] = "ATR"
     sl_basis: Optional[str] = ""
-    cost_be_offset: Optional[float] = 0.0
+    cost_be_offset: Optional[float] = None
     strategy_variant: Optional[str] = "MANUAL"
     regime_at_entry: Optional[str] = "UNKNOWN"
     quality_score: Optional[float] = None
@@ -262,6 +262,9 @@ class TrackPaperAlertRequest(BaseModel):
     trigger_immediately: bool = False
     leverage: Optional[float] = 1.0
     margin_mode: Optional[str] = "ISOLATED"
+    enforce_cost_gate: Optional[bool] = None
+    max_cost_r: Optional[float] = None
+    min_net_rr: Optional[float] = None
 
 
 class DynamicSlTpRequest(BaseModel):
@@ -535,6 +538,32 @@ def _enrich_alert_metadata_from_bars(payload: dict) -> dict:
     return out
 
 
+@router.post("/api/paper-alerts/preview-cost")
+async def preview_paper_alert_cost_route(req: TrackPaperAlertRequest, response: Response):
+    """Read-only cost-aware risk preview (fees, spread, slippage, net R:R, cost/reward, warnings)."""
+    from agents.execution.signal_lifecycle import compute_cost_assessment
+
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    try:
+        be_off = req.cost_be_offset if (req.cost_be_offset is not None and req.cost_be_offset > 0) else None
+        assessment = await asyncio.to_thread(
+            compute_cost_assessment,
+            req.symbol,
+            req.market,
+            req.direction,
+            req.entry,
+            req.sl,
+            req.tp1,
+            req.tp2,
+            cost_be_offset=be_off,
+            max_cost_r=req.max_cost_r,
+            min_net_rr=req.min_net_rr,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "cost_assessment": assessment, "paper_only": True}
+
+
 @router.post("/api/paper-alerts/track")
 async def track_paper_alert_route(req: TrackPaperAlertRequest, response: Response):
     """Register a validated paper setup (min R:R >= 1.5x, strict geometry)."""
@@ -546,7 +575,20 @@ async def track_paper_alert_route(req: TrackPaperAlertRequest, response: Respons
         alert = await asyncio.to_thread(track_paper_signal, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"status": "tracked", "alert": alert, "card_text": format_signal_card_text(alert), "paper_only": True}
+    try:
+        from agents.notifications.telegram_alerts import send_trade_opened_alert
+
+        asyncio.create_task(asyncio.to_thread(send_trade_opened_alert, alert))
+    except Exception:
+        pass
+    return {
+        "status": "tracked",
+        "alert": alert,
+        "cost_assessment": alert.get("cost_assessment"),
+        "warnings": alert.get("cost_warnings") or [],
+        "card_text": format_signal_card_text(alert),
+        "paper_only": True,
+    }
 
 
 @router.get("/api/intelligence/ta-analysis")
@@ -800,14 +842,41 @@ async def breakeven_paper_alert_route(alert_id: str, response: Response):
 async def send_paper_alert_telegram_route(alert_id: str, response: Response):
     """Optionally push a tracked paper signal card via the free Telegram Bot API."""
     from agents.execution.signal_lifecycle import format_signal_card_text, get_paper_alert
-    from agents.notifications.telegram_alerts import send_paper_lifecycle_text
+    from agents.notifications.telegram_alerts import (
+        _build_chart_reply_markup,
+        build_alert_snapshot_png,
+        format_lifecycle_event_html,
+        send_paper_lifecycle_photo,
+        send_paper_lifecycle_text,
+    )
 
     response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
     alert = await asyncio.to_thread(get_paper_alert, alert_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="Paper alert not found.")
     card_text = format_signal_card_text(alert)
-    res = await asyncio.to_thread(send_paper_lifecycle_text, alert["symbol"], alert["status"], card_text)
+    last_ev = (alert.get("events") or [{}])[-1]
+    card_html = format_lifecycle_event_html(alert, last_ev)
+    markup = _build_chart_reply_markup(alert)
+    png_bytes = await asyncio.to_thread(build_alert_snapshot_png, alert, event_type=str(alert.get("status") or "PENDING"))
+    if png_bytes:
+        res = await asyncio.to_thread(
+            send_paper_lifecycle_photo,
+            alert["symbol"],
+            alert["status"],
+            png_bytes,
+            card_html,
+            reply_markup=markup,
+        )
+    else:
+        res = await asyncio.to_thread(
+            send_paper_lifecycle_text,
+            alert["symbol"],
+            alert["status"],
+            card_html,
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
     return {**res, "alert_id": alert_id, "card_text": card_text, "paper_only": True}
 
 

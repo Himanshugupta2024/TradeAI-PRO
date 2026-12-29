@@ -85,6 +85,11 @@ assert.ok(sdWatch.includes('WATCH ONLY'), 'Missing WATCH ONLY badge');
 assert.strictEqual((sdWatch.match(/sr-watch-card/g) || []).length, 3, 'Expected max 3 watch cards');
 assert.ok(!sdWatch.includes('<img src=x'), 'Unescaped tag inside watch reason');
 assert.ok(sdWatch.indexOf('BTCUSDT') < sdWatch.indexOf('USD/JPY'), 'Directional R:R>=1.5 card should rank ahead of R:R<1.5');
+assert.ok(sdWatch.includes('data-sr-symbol="BTCUSDT"'), 'Watch card missing data-sr-symbol');
+assert.ok(sdWatch.includes('data-sr-tf="15m"'), 'Watch card should normalize 15m/MTF to data-sr-tf=15m');
+assert.strictEqual(ui._buildCryptoTargetUrl('/crypto', 'XRPUSDT', '4h'), '/crypto?symbol=XRPUSDT&tf=4h');
+assert.strictEqual(ui._buildCryptoTargetUrl('/crypto', 'AVAXUSDT', '1h/MTF'), '/crypto?symbol=AVAXUSDT&tf=1h');
+assert.strictEqual(ui._buildCryptoTargetUrl('/crypto', 'SOL<script>', '99z'), '/crypto?symbol=SOLSCRIPT');
 
 // 5. ACTIONABLE state omits WATCH ONLY block and renders escaped per-market summary strip
 assert.ok(!xss.includes('Closest to Watch'), 'WATCH ONLY should not show when ACTIONABLE');
@@ -175,6 +180,6 @@ assert.ok(src.includes('Backend temporarily unreachable'), 'Missing prod-friendl
 assert.ok(!src.includes('restart local backend'), 'Stale local-only error text still present');
 
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'index.html'), 'utf8');
-assert.match(indexHtml, /\/static\/session_radar\.js\?v=6\b/, 'index.html must reference session_radar.js?v=6');
+assert.match(indexHtml, /\/static\/session_radar\.js\?v=8\b/, 'index.html must reference session_radar.js?v=8');
 
 console.log('ALL session_radar.js security & rendering tests PASSED!');
