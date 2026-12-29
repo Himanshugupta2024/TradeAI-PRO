@@ -632,6 +632,12 @@ def main():
     parser.add_argument("--trials", type=int, default=15, help="Optuna trials if enabled (default: 15)")
     parser.add_argument("--publish", action="store_true", help="Publish bundle to Supabase runtime_state")
     parser.add_argument("--source", type=str, default="pipeline", help="Source tag for bundle metadata")
+    parser.add_argument(
+        "--target-mode",
+        choices=["direction_up", "barrier_tp_before_sl"],
+        default="direction_up",
+        help="Training target mode (default: direction_up)",
+    )
 
     args = parser.parse_args()
 

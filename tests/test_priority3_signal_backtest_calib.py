@@ -343,7 +343,11 @@ def test_train_stacking_and_calibrator_pipeline_runs_cleanly(monkeypatch, tmp_pa
     assert out["logistic_fitted"] is True
     assert out["meta_learner_fitted"] is True
     assert out["calibrator_fitted"] is True
-    assert (tmp_path / "calibrator.pkl").exists()
+    # Fail-closed degeneracy contract (calibrator.py): collapsed/inverted curves (a_ >= -1e-6) must NOT be saved.
+    if out.get("calibrator_degenerate"):
+        assert not (tmp_path / "calibrator.pkl").exists()
+    else:
+        assert (tmp_path / "calibrator.pkl").exists()
     assert 0.0 <= out["brier_score"] <= 1.0
     assert out["oos_sample_count"] > 0
 
