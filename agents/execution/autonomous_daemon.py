@@ -589,9 +589,16 @@ class AutonomousExecutionDaemon:
             if 0.0 < tp_scale_f < 1.0:
                 risk_dist = abs(entry - sl)
                 pre_rr = (abs(tp - entry) / risk_dist) if risk_dist > 0 else 0.0
+                _strat_u = str(strategy_name or "").upper()
+                if "SWING" in _strat_u:
+                    _min_rr_floor = float(getattr(settings, "SWING_MIN_RISK_REWARD", 1.5))
+                elif any(k in _strat_u for k in ("INTRADAY", "ORB", "VWAP", "GAP", "CPR", "SUPERTREND")):
+                    _min_rr_floor = float(getattr(settings, "INTRADAY_MIN_RISK_REWARD", 1.5))
+                else:
+                    _min_rr_floor = float(getattr(settings, "MIN_RISK_REWARD", 2.0))
                 scaled_tp = entry + (tp - entry) * tp_scale_f
-                if risk_dist > 0 and pre_rr >= 1.5 and (abs(scaled_tp - entry) / risk_dist) < 1.5:
-                    scaled_tp = (entry + 1.5 * risk_dist) if norm_dir == "LONG" else (entry - 1.5 * risk_dist)
+                if risk_dist > 0 and pre_rr >= _min_rr_floor and (abs(scaled_tp - entry) / risk_dist) < _min_rr_floor:
+                    scaled_tp = (entry + _min_rr_floor * risk_dist) if norm_dir == "LONG" else (entry - _min_rr_floor * risk_dist)
                 if (norm_dir == "LONG" and scaled_tp > entry) or (norm_dir == "SHORT" and scaled_tp < entry):
                     tp = scaled_tp
 

@@ -108,6 +108,12 @@ jobs:
       - name: Run institutional flow helper regression tests
         run: node tests/test_tradeflow_helper.js
 
+      - name: Run dashboard terminal, radar & drawing tool tests
+        run: |
+          node tests/test_terminals_security.js
+          node tests/test_session_radar_ui.js
+          node tests/test_crypto_pro_tools.js
+
   tradvix:
     runs-on: ubuntu-latest
     timeout-minutes: 10
