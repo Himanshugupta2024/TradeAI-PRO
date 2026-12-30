@@ -199,9 +199,12 @@
         : '—';
       const delayNote = m.data_delay_note ? _esc(m.data_delay_note) : '';
       const ev = m.event_risk || null;
-      const evHtml = (ev && ev.status === 'EVENT_CAUTION')
-        ? `<span class="sr-pill is-offpeak" title="${_esc(`${ev.impact || 'HIGH'}: ${ev.title || 'Macro event'}${ev.starts_in_min != null ? ` (${ev.starts_in_min}m)` : ''}`)}">⚠ EVENT</span>`
-        : '';
+      const evTitle = ev ? _esc(`${ev.impact || 'HIGH'}: ${ev.title || 'Macro event'}${ev.starts_in_min != null ? ` (${ev.starts_in_min}m)` : ''}`) : '';
+      const evHtml = (ev && ev.status === 'EVENT_BLACKOUT')
+        ? `<span class="sr-pill is-closed" title="${evTitle}">⛔ BLACKOUT</span>`
+        : ((ev && ev.status === 'EVENT_CAUTION')
+          ? `<span class="sr-pill is-offpeak" title="${evTitle}">⚠ EVENT</span>`
+          : '');
       return (
         `<button type="button" class="sr-mkt-card ${cls}" data-sr-tab="${_esc(m.target_tab)}" data-sr-url="${_esc(m.target_url)}" title="${delayNote}">` +
           `<div class="sr-mkt-top">` +
@@ -221,10 +224,27 @@
     const rrTxt = r.rr != null ? `1:${Number(r.rr).toFixed(2)}` : '—';
     const scoreTxt = r.score != null ? Number(r.score).toFixed(0) : '—';
     const badges = Array.isArray(r.badges) ? r.badges : [];
-    const badgeHtml = badges.length
-      ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;">${badges.map((b) => `<span class="sr-pill is-offpeak">${_esc(b)}</span>`).join('')}</div>`
+    const intelPills = [];
+    if (r.strategy_version) intelPills.push(`<span class="sr-pill is-mkt">${_esc(r.strategy_version)}</span>`);
+    if (r.regime && String(r.regime).toUpperCase() !== 'UNKNOWN') intelPills.push(`<span class="sr-pill is-live">${_esc(r.regime)}</span>`);
+    if (r.vwap_context) intelPills.push(`<span class="sr-pill is-offpeak">${_esc(r.vwap_context)}</span>`);
+    if (r.rel_volume != null) intelPills.push(`<span class="sr-pill is-mkt sr-num">Vol ${_esc(Number(r.rel_volume).toFixed(2))}x</span>`);
+    badges.forEach((b) => intelPills.push(`<span class="sr-pill is-offpeak">${_esc(b)}</span>`));
+    const badgeHtml = intelPills.length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;">${intelPills.join('')}</div>`
       : '';
-    const ageTxt = r.cache_age_min != null ? ` (${r.cache_age_min}m)` : '';
+    const netCostTxt = (r.net_rr != null || r.cost_r != null)
+      ? `<div class="sr-setup-nums sr-num">` +
+          (r.net_rr != null ? `<span>Net R:R <b>1:${_esc(Number(r.net_rr).toFixed(2))}</b></span>` : '') +
+          (r.cost_r != null ? `<span>Cost <b>${_esc(Number(r.cost_r).toFixed(2))}R</b></span>` : '') +
+        `</div>`
+      : '';
+    const dqAgeSec = r.data_quality_summary && r.data_quality_summary.quote_age_seconds != null
+      ? Number(r.data_quality_summary.quote_age_seconds)
+      : null;
+    const ageTxt = r.cache_age_min != null
+      ? ` (${r.cache_age_min}m)`
+      : (dqAgeSec != null ? ` (${Math.round(dqAgeSec)}s)` : '');
     return (
       `<div class="sr-setup-card">` +
         `<div class="sr-setup-head">` +
@@ -234,7 +254,7 @@
             `<span class="sr-dir ${dirCls}">${_esc(r.direction)}</span>` +
             `<span class="sr-tf sr-num">${_esc(String(r.timeframe || '').toUpperCase())}</span>` +
           `</div>` +
-          `<span class="sr-score sr-num" title="Session-weighted score">${_esc(scoreTxt)}</span>` +
+          `<span class="sr-score sr-num" title="Ranking score only — not a calibrated win probability">${_esc(scoreTxt)}</span>` +
         `</div>` +
         badgeHtml +
         `<div class="sr-setup-nums sr-num">` +
@@ -243,6 +263,7 @@
           `<span>TP1 <b>${_esc(_fmtNum(r.tp1, r.market, r.symbol))}</b></span>` +
           `<span>R:R <b>${_esc(rrTxt)}</b></span>` +
         `</div>` +
+        netCostTxt +
         `<div class="sr-setup-foot">` +
           `<span class="sr-src">${_esc(r.data_source || '')} · ${_esc(r.freshness || '')}${_esc(ageTxt)}</span>` +
           `<button type="button" class="sr-open-btn" data-sr-tab="${_esc(r.target_tab)}" data-sr-url="${_esc(r.target_url)}" data-sr-symbol="${_esc(r.symbol || '')}" data-sr-tf="${_esc(_cleanTf(r.timeframe))}">Open in Terminal →</button>` +
@@ -310,13 +331,59 @@
     return `<div class="sr-mkt-summary" aria-label="Per-market scan summary">${chips}</div>`;
   }
 
+  function _renderHealthStrip(data) {
+    const sh = data && data.scanner_health && typeof data.scanner_health === 'object' ? data.scanner_health : null;
+    const op = data && data.open_paper_trades && typeof data.open_paper_trades === 'object' ? data.open_paper_trades : null;
+    if (!sh && !op) return '';
+    const chips = [];
+    if (op) {
+      chips.push(`<span class="sr-ms-chip is-zero sr-num"><b>Open:</b> ${Number(op.total_open || 0)} (P:${Number(op.pending || 0)} A:${Number(op.active || 0)} TP1:${Number(op.tp1_open || 0)})</span>`);
+    }
+    if (sh) {
+      const lockLbl = sh.lock_status === 'busy' ? 'busy' : 'idle';
+      chips.push(`<span class="sr-ms-chip ${lockLbl === 'busy' ? 'is-offpeak' : 'is-zero'} sr-num"><b>Lock:</b> ${_esc(lockLbl)}</span>`);
+      const qDepth = Number(sh.tg_retry_queue_depth || 0);
+      if (qDepth > 0) chips.push(`<span class="sr-ms-chip is-err sr-num"><b>TG retry:</b> ${qDepth}</span>`);
+      if (sh.last_success_age_sec != null) {
+        const mins = Math.max(0, Math.round(Number(sh.last_success_age_sec) / 60));
+        chips.push(`<span class="sr-ms-chip is-zero sr-num"><b>Last OK:</b> ${mins}m ago</span>`);
+      }
+    }
+    return chips.length ? `<div class="sr-mkt-summary" aria-label="Scanner health and open paper trades">${chips.join('')}</div>` : '';
+  }
+
+  function _renderAnalyticsHtml(rep) {
+    if (!rep || typeof rep !== 'object') return '<div class="sr-empty-line">No analytics available.</div>';
+    const ov = rep.overall || {};
+    const wrTxt = ov.win_rate_pct != null ? `${Number(ov.win_rate_pct).toFixed(1)}%` : '—';
+    const pfTxt = ov.profit_factor != null ? Number(ov.profit_factor).toFixed(2) : '—';
+    const expTxt = ov.expectancy_r_full_net != null ? `${Number(ov.expectancy_r_full_net).toFixed(2)}R` : (ov.avg_r != null ? `${Number(ov.avg_r).toFixed(2)}R` : '—');
+    const blockers = Array.isArray(rep.top_blockers) ? rep.top_blockers.slice(0, 5) : [];
+    const blkHtml = blockers.length
+      ? blockers.map((b) => `<span class="sr-ms-chip is-zero sr-num">${_esc(b.reason)}: ${Number(b.count || 0)}</span>`).join('')
+      : '<span class="sr-src">No blockers logged yet.</span>';
+    return (
+      `<div class="sr-mkt-summary">` +
+        `<span class="sr-ms-chip is-zero sr-num"><b>Sample:</b> ${_esc(ov.sample_tier || 'INSUFFICIENT_SAMPLE')} (${Number(ov.trades || 0)})</span>` +
+        `<span class="sr-ms-chip is-zero sr-num"><b>WR:</b> ${_esc(wrTxt)}</span>` +
+        `<span class="sr-ms-chip is-zero sr-num"><b>PF:</b> ${_esc(pfTxt)}</span>` +
+        `<span class="sr-ms-chip is-zero sr-num"><b>Exp:</b> ${_esc(expTxt)}</span>` +
+        (Number(rep.excluded_unreliable_legacy_count || 0) > 0
+          ? `<span class="sr-ms-chip is-offpeak sr-num"><b>Legacy excl:</b> ${Number(rep.excluded_unreliable_legacy_count)}</span>`
+          : '') +
+      `</div>` +
+      `<div class="sr-mkt-summary">${blkHtml}</div>` +
+      `<div class="sr-src">Paper-only · Ranking score is NOT a calibrated win probability.</div>`
+    );
+  }
+
   function _renderResults(data) {
     const posture = String(data.posture || 'IDLE').toUpperCase();
     const top = Array.isArray(data.top_setups) ? data.top_setups : [];
     const blocked = Array.isArray(data.blocked_setups) ? data.blocked_setups : [];
     const errs = data.errors && typeof data.errors === 'object' ? Object.entries(data.errors) : [];
 
-    let html = '';
+    let html = _renderHealthStrip(data);
     if (posture !== 'IDLE') {
       html += _renderMarketSummary(data.market_summary);
     }
@@ -344,6 +411,7 @@
       }).join('');
       html += `<details class="sr-blocked"><summary>Watching / Blocked (${blocked.length})</summary><div class="sr-blocked-list">${items}</div></details>`;
     }
+    html += `<details class="sr-blocked" data-sr-analytics-details="1"><summary>Performance Lab Summary (Paper-Only)</summary><div class="sr-blocked-list" data-sr-analytics-body="1"><button type="button" class="sr-open-btn" data-sr-action="load-analytics">Load Analytics</button></div></details>`;
     return html;
   }
 
@@ -407,6 +475,18 @@
           _clearAdminKey();
           _syncScanButton();
           if (_srLastData) renderSessionRadar(_srLastData);
+        } else if (act === 'load-analytics') {
+          const bodyEl = card.querySelector ? card.querySelector('[data-sr-analytics-body]') : null;
+          if (bodyEl) {
+            bodyEl.innerHTML = '<div class="sr-src">Loading Session Radar analytics…</div>';
+            fetch(`${_API}/api/session-radar/analytics`, { cache: 'no-store' })
+              .then((r) => {
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+              })
+              .then((rep) => { bodyEl.innerHTML = _renderAnalyticsHtml(rep); })
+              .catch((err) => { bodyEl.innerHTML = `<div class="sr-err-strip">Analytics unavailable (${_esc(err && err.message ? err.message : 'error')}).</div>`; });
+          }
         }
         return;
       }
@@ -508,6 +588,8 @@
     renderSessionRadar,
     _renderMarketCards,
     _renderResults,
+    _renderHealthStrip,
+    _renderAnalyticsHtml,
     _pickWatchCandidates,
     _buildAuthBannerHtml,
     _getAdminKey,

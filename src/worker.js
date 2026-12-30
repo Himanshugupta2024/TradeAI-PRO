@@ -1623,18 +1623,32 @@ export async function handleScheduled(event, env, ctx, fetchFn = fetch, now = ne
       }
 
       const radarTickUrl = `${BACKEND_ORIGIN}/api/cron/session-radar-tick`;
-      try {
-        const rtRes = await fetchFn(radarTickUrl, {
-          method: "POST",
-          headers: {
-            "User-Agent": "TradeAI-Cloudflare-Cron-RadarTick/1.0",
-            "Accept": "application/json",
-            "X-Cron-Secret": env.CRON_SECRET,
-          },
-        });
-        radarTick = { ok: rtRes.ok, status: rtRes.status };
-      } catch (rtErr) {
-        console.warn(`[cron] Session Radar tick to ${radarTickUrl} non-fatal error:`, rtErr);
+      const rtHeaders = {
+        "User-Agent": "TradeAI-Cloudflare-Cron-RadarTick/1.0",
+        "Accept": "application/json",
+        "X-Cron-Secret": env.CRON_SECRET,
+      };
+      const maxRadarAttempts = 2;
+      for (let attempt = 1; attempt <= maxRadarAttempts; attempt++) {
+        try {
+          const reqOpts = { method: "POST", headers: rtHeaders };
+          if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+            reqOpts.signal = AbortSignal.timeout(25000);
+          }
+          const rtRes = await fetchFn(radarTickUrl, reqOpts);
+          radarTick = { ok: rtRes.ok, status: rtRes.status, attempts: attempt };
+          if (rtRes.ok || ![502, 503, 504].includes(rtRes.status) || attempt === maxRadarAttempts) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+        } catch (rtErr) {
+          radarTick = { ok: false, status: 0, attempts: attempt, error: String(rtErr?.message || rtErr).slice(0, 120) };
+          if (attempt === maxRadarAttempts) {
+            console.warn(`[cron] Session Radar tick to ${radarTickUrl} non-fatal error:`, rtErr);
+          } else {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
       }
     } else {
       console.error(

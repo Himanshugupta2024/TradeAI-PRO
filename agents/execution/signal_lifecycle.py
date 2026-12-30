@@ -40,6 +40,25 @@ logger = logging.getLogger(__name__)
 STATE_KEY = "paper_signal_lifecycle:v1"
 _IST = timezone(timedelta(hours=5, minutes=30))
 MAX_ALERTS = 50
+_TERMINAL_STATUSES = frozenset({
+    "TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED",
+})
+_ALLOWED_TRANSITIONS: Dict[str, frozenset[str]] = {
+    "PENDING": frozenset({"ACTIVE", "EXPIRED", "CANCELLED"}),
+    "ACTIVE": frozenset({"TP1_HIT", "TP2_HIT", "SL_HIT", "LIQUIDATED", "MANUAL_EXIT"}),
+    "TP1_HIT": frozenset({"TP2_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT"}),
+}
+
+
+def is_valid_status_transition(src: str, dst: str) -> bool:
+    """Strict paper lifecycle state machine validator (blocks backward transitions from terminal states)."""
+    s = str(src or "").strip().upper()
+    d = str(dst or "").strip().upper()
+    if s == d:
+        return True
+    if s in _TERMINAL_STATUSES:
+        return False
+    return d in _ALLOWED_TRANSITIONS.get(s, frozenset())
 MIN_RR_TP1 = Decimal("1.5")
 CANONICAL_MARKETS = (
     "ORDERBLOCK",
@@ -570,8 +589,23 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "rr_tp1": float(rr1),
         "rr_tp2": float(rr2),
         "strategy_variant": strategy_variant,
+        "strategy_version": str(payload.get("strategy_version") or "").strip() or None,
+        "session_status": str(payload.get("session_status") or "").strip().upper() or None,
         "regime_at_entry": regime_at_entry,
         "quality_score": quality_score,
+        "risk_pct": float(payload["risk_pct"]) if payload.get("risk_pct") is not None else None,
+        "suggested_qty": float(payload["suggested_qty"]) if payload.get("suggested_qty") is not None else None,
+        "risk_inr": float(payload["risk_inr"]) if payload.get("risk_inr") is not None else None,
+        "spread_bps": cost_assess.get("spread_bps_rt"),
+        "slippage_bps": cost_assess.get("slippage_bps_rt"),
+        "realistic_fills_enabled": bool(
+            payload.get("realistic_fills")
+            if payload.get("realistic_fills") is not None
+            else (
+                strategy_variant == "SESSION_RADAR"
+                and str(getattr(__import__("config.settings", fromlist=["settings"]), "SESSION_RADAR_REALISTIC_FILLS", False)).lower() == "true"
+            )
+        ),
         "net_rr_at_entry": net_rr_at_entry if net_rr_at_entry is not None else cost_assess["expected_net_rr"],
         "cost_assessment": cost_assess,
         "cost_warnings": list(cost_assess["cost_warnings"]),

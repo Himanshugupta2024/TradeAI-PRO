@@ -180,6 +180,73 @@ assert.ok(src.includes('Backend temporarily unreachable'), 'Missing prod-friendl
 assert.ok(!src.includes('restart local backend'), 'Stale local-only error text still present');
 
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'index.html'), 'utf8');
-assert.match(indexHtml, /\/static\/session_radar\.js\?v=8\b/, 'index.html must reference session_radar.js?v=8');
+assert.match(indexHtml, /\/static\/session_radar\.js\?v=9\b/, 'index.html must reference session_radar.js?v=9');
+
+// 9. Phase 8 additive UI checks (EVENT_BLACKOUT, intel pills, Net R:R/cost_R, health strip, analytics summary, XSS)
+const boCards = ui._renderMarketCards([
+  {
+    market: 'CRYPTO',
+    label: 'Crypto',
+    status: 'PEAK',
+    session_label: '24/7 Live',
+    best_symbols: ['BTCUSDT'],
+    event_risk: { status: 'EVENT_BLACKOUT', impact: 'CRITICAL', title: 'FOMC <script>z</script>', starts_in_min: 5 },
+    target_tab: 'crypto',
+    target_url: '/crypto',
+  },
+]);
+assert.ok(boCards.includes('BLACKOUT'), 'Missing EVENT_BLACKOUT badge');
+assert.ok(!boCards.includes('<script>z'), 'Unescaped blackout title leaked');
+
+const p8Html = ui._renderResults({
+  posture: 'ACTIONABLE',
+  scanner_health: { lock_status: 'idle', tg_retry_queue_depth: 2, last_success_age_sec: 120 },
+  open_paper_trades: { total_open: 3, pending: 1, active: 1, tp1_open: 1 },
+  top_setups: [
+    {
+      market: 'CRYPTO',
+      symbol: 'ETHUSDT',
+      direction: 'LONG',
+      timeframe: '1h',
+      strategy_version: 'sr-v2.0',
+      regime: 'TRENDING',
+      vwap_context: 'ABOVE_VWAP',
+      rel_volume: 1.65,
+      entry: 2000,
+      sl: 1940,
+      tp1: 2120,
+      rr: 2.0,
+      net_rr: 1.62,
+      cost_r: 0.14,
+      score: 79,
+      data_quality_summary: { quote_age_seconds: 18 },
+      data_source: 'Binance Spot',
+      freshness: 'LIVE',
+      target_tab: 'crypto',
+      target_url: '/crypto',
+    },
+  ],
+  blocked_setups: [],
+  errors: {},
+});
+assert.ok(p8Html.includes('sr-v2.0'), 'Missing strategy_version pill');
+assert.ok(p8Html.includes('TRENDING'), 'Missing regime pill');
+assert.ok(p8Html.includes('ABOVE_VWAP'), 'Missing vwap_context pill');
+assert.ok(p8Html.includes('Vol 1.65x'), 'Missing rel_volume pill');
+assert.ok(p8Html.includes('Net R:R'), 'Missing net_rr line');
+assert.ok(p8Html.includes('0.14R'), 'Missing cost_r line');
+assert.ok(p8Html.includes('Ranking score only'), 'Missing honest score tooltip');
+assert.ok(p8Html.includes('(18s)'), 'Missing quote_age_seconds fallback');
+assert.ok(p8Html.includes('TG retry:'), 'Missing retry queue chip');
+assert.ok(p8Html.includes('data-sr-action="load-analytics"'), 'Missing lazy analytics load button');
+
+const anHtml = ui._renderAnalyticsHtml({
+  overall: { sample_tier: 'INSUFFICIENT_SAMPLE', trades: 4, win_rate_pct: 50.0, profit_factor: 1.4, expectancy_r_full_net: 0.25 },
+  excluded_unreliable_legacy_count: 2,
+  top_blockers: [{ reason: 'COST_R_EXCEEDS_MAX', count: 5 }],
+});
+assert.ok(anHtml.includes('INSUFFICIENT_SAMPLE'), 'Missing sample_tier in analytics summary');
+assert.ok(anHtml.includes('COST_R_EXCEEDS_MAX'), 'Missing top blocker');
+assert.ok(anHtml.includes('NOT a calibrated win probability'), 'Missing honesty disclaimer');
 
 console.log('ALL session_radar.js security & rendering tests PASSED!');

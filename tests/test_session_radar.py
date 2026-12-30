@@ -656,7 +656,7 @@ def test_tp2_propagated_across_all_normalizers():
                 "status": "ok",
                 "decision": "APPROVED_PAPER",
                 "ltp": 50000.0,
-                "ltf_15m": {"active_setup": {"direction": "BULLISH", "entry": 50000.0, "sl": 49500.0, "tp1": 51000.0, "tp2": 51500.0}},
+                "ltf_15m": {"active_setup": {"direction": "BULLISH", "entry": 50000.0, "sl": 49000.0, "tp1": 52000.0, "tp2": 53000.0}},
                 "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
                 "data_quality": {"freshness": "LIVE"},
             }
@@ -672,7 +672,7 @@ def test_tp2_propagated_across_all_normalizers():
         mkt_open,
     )
     assert fx_top[0]["tp2"] == 1.095
-    assert mtf_top[0]["tp2"] == 51500.0
+    assert mtf_top[0]["tp2"] == 53000.0
     assert nse_top[0]["tp2"] == 1560.0
 
 
@@ -685,7 +685,7 @@ def test_dispatch_side_effects_respects_gates_caps_and_dedup(monkeypatch):
         {"id": "o1", "market": "CRYPTO", "symbol": "BTCUSDT", "direction": "LONG", "status": "ACTIVE"},
         {"id": "o2", "market": "FOREX", "symbol": "GBP/USD", "direction": "SHORT", "status": "PENDING"},
         {"id": "o3", "market": "COMMODITY", "symbol": "GOLD", "direction": "LONG", "status": "TP1_HIT"},
-        {"id": "o4", "market": "CRYPTO", "symbol": "ADAUSDT", "direction": "LONG", "status": "ACTIVE"},
+        {"id": "o4", "market": "CRYPTO", "symbol": "ADAUSDT", "direction": "SHORT", "status": "ACTIVE"},
     ]
     tracked_calls = []
     tg_calls = []

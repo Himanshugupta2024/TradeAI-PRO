@@ -1,0 +1,20 @@
+{
+  "description": "Major full-day global FX and COMEX/LBMA market closures for Session Radar (paper-only; Crypto stays 24/7).",
+  "years": {
+    "2025": {
+      "2025-01-01": "New Year's Day",
+      "2025-04-18": "Good Friday",
+      "2025-12-25": "Christmas Day"
+    },
+    "2026": {
+      "2026-01-01": "New Year's Day",
+      "2026-04-03": "Good Friday",
+      "2026-12-25": "Christmas Day"
+    },
+    "2027": {
+      "2027-01-01": "New Year's Day",
+      "2027-03-26": "Good Friday",
+      "2027-12-25": "Christmas Day"
+    }
+  }
+}
