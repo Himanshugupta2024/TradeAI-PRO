@@ -176,6 +176,8 @@ def test_crypto_prediction_endpoint_applies_crypto_regime_weights(monkeypatch):
 
     monkeypatch.setattr(crypto_mod, "urlopen", _fake_urlopen)
     monkeypatch.setattr(crypto_mod, "is_crypto_research_allowed", lambda: True)
+    # Route handlers import is_crypto_research_allowed locally; patch source so test is clock-independent.
+    monkeypatch.setattr("agents.execution.market_control.is_crypto_research_allowed", lambda: True)
     monkeypatch.setattr(crypto_mod, "get_market_mood_api", _fake_mood)
     monkeypatch.setattr(crypto_mod, "get_crypto_news", _fake_news)
     monkeypatch.setattr(crypto_mod, "_load_crypto_prediction_history_sync", lambda: [])

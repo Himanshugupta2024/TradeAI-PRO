@@ -206,6 +206,8 @@ def test_full_market_day_simulation_cycle():
         daemon = AutonomousExecutionDaemon()
         daemon.enabled = True
         daemon.max_positions = 5
+        # Isolate market-day lifecycle from the 0.20R cost gate (fixture stops are 1.20-1.25% tight).
+        daemon.cost_filter_enabled = False
 
         # 09:15 IST: Open cycle with 2 candidate signals
         signals_0915 = [

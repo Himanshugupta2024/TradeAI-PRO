@@ -95,7 +95,8 @@ def test_mfe_mae_tracking_on_short_trade(clean_engine):
     })
     assert len(closed) == 1
     closed_trade = closed[0]
-    assert closed_trade.status == "CLOSED_SL"
+    # Bar 1 reached 480 (1R favorable), triggering partial TP and moving SL from 520 to BE (500).
+    assert closed_trade.status == "CLOSED_TRAIL"
     # For SHORT:
     # Favorable delta = 500 - 480 = 20 -> mfe_r = 20 / 20 = 1.0
     # Adverse delta = 520 - 500 = 20 (or fill at 520) -> mae_r >= 1.0

@@ -249,7 +249,9 @@ class TestEdgeScoreEngine:
                     cache_hit=False,
                 )
 
-            with patch.object(engine, "get_edge_score", side_effect=mock_get_edge_score):
+            # Keep universe resolution deterministic outside off-hours / NSE Focus Mode.
+            with patch("agents.execution.market_control.is_crypto_forex_enabled", return_value=True), \
+                 patch.object(engine, "get_edge_score", side_effect=mock_get_edge_score):
                 # Get top setups with min_score=50
                 top_setups = engine.get_top_setups("forex", min_edge_score=50.0, limit=10)
 
