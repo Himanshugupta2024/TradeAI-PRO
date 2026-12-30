@@ -2,6 +2,7 @@
 Unit tests verifying api.service._refresh_market_data vectorized batch integration.
 """
 import pytest
+from datetime import datetime
 from unittest.mock import patch, AsyncMock, MagicMock
 import pandas as pd
 import numpy as np
@@ -10,7 +11,7 @@ from api import service as svc
 
 
 @pytest.mark.asyncio
-async def test_service_batch_refresh_uses_router_data():
+async def test_service_batch_refresh_uses_router_data(monkeypatch):
     """Verify that when router returns batch OHLCV data, service ingests it without per-symbol fetch."""
     # Construct synthetic 5m OHLCV dataframe with enough bars for indicators (>30 bars)
     n_bars = 40
@@ -45,6 +46,10 @@ async def test_service_batch_refresh_uses_router_data():
     mock_router.get_batch_ohlcv = AsyncMock(side_effect=lambda symbols, period="5d", interval="5m": (
         mock_batch_5m if interval == "5m" else mock_batch_1d
     ))
+
+    # Reset single-flight state so earlier tests cannot trip the 60s min-interval guard.
+    monkeypatch.setattr(svc, "_last_refresh", datetime.min)
+    monkeypatch.setattr(svc, "_refresh_task", None)
 
     # Clear test symbol cache
     for sym in test_symbols:

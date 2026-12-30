@@ -206,7 +206,8 @@ def test_refresh_market_data_inner_skips_disabled_nse_and_crypto(monkeypatch):
     monkeypatch.setattr("agents.execution.autonomous_daemon.get_autonomous_daemon", lambda: fake_daemon)
     monkeypatch.setattr(svc, "_get_engine", lambda: fake_engine)
 
-    # Prevent overwriting runtime DB state if any leftover signal exists
+    # Prevent leaking global _last_refresh and overwriting runtime DB state across tests
+    monkeypatch.setattr(svc, "_last_refresh", svc._last_refresh)
     monkeypatch.setattr(svc, "_signal_cache", {})
     monkeypatch.setattr(svc, "_persisted_signals_snapshot", [])
 

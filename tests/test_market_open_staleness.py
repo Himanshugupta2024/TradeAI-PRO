@@ -137,8 +137,9 @@ def test_timezone_age_accuracy():
 
 
 @pytest.mark.asyncio
-async def test_hydration_honesty_expires_previous_session():
+async def test_hydration_honesty_expires_previous_session(monkeypatch):
     """Startup DB hydration of yesterday's snapshot marks signals historical, never live."""
+    monkeypatch.setattr(svc, "_last_refresh", svc._last_refresh)
     yesterday_iso = (datetime.now(_IST) - timedelta(days=1)).isoformat()
     mock_snapshot = {
         "timestamp": yesterday_iso,
@@ -195,17 +196,17 @@ def test_post_holiday_boot_picks_pre_holiday_close():
 
 
 @pytest.mark.asyncio
-async def test_warmup_endpoint():
+async def test_warmup_endpoint(monkeypatch):
     """Verify /api/warmup returns WARMING_UP when empty and READY when populated."""
     from api.routers.health import warmup_check
     
     # 1. When empty
-    svc._market_data = {}
+    monkeypatch.setattr(svc, "_market_data", {})
     res_warming = await warmup_check()
     assert res_warming["status"] in ("WARMING_UP", "READY")
     
     # 2. When populated
-    svc._market_data = {f"SYM_{i}": pd.DataFrame() for i in range(10)}
+    monkeypatch.setattr(svc, "_market_data", {f"SYM_{i}": pd.DataFrame() for i in range(10)})
     res_ready = await warmup_check()
     assert res_ready["status"] == "READY"
     assert res_ready["symbols_loaded"] == 10
