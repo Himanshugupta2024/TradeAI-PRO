@@ -38,6 +38,7 @@ jobs:
       # and two Render deploys failed their health check. This catches that class
       # of breakage in ~20 seconds instead of after a failed production deploy.
       - name: Import smoke — the API must boot
+        if: ${{ !cancelled() }}
         env:
           LOG_DIR: ${{ runner.temp }}/logs
           LIGHTWEIGHT_API_MODE: "true"
