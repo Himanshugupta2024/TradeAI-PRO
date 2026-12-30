@@ -46,6 +46,7 @@ MAX_BLOCKED_SETUPS = 16
 MAX_BLOCKED_PER_MARKET = 5
 MAX_4H_FALLBACK_PER_MARKET = 4
 MAX_ENTRY_DIST_PCT = 5.0
+NSE_STALE_MAX_MIN = float(getattr(settings, "SESSION_RADAR_NSE_STALE_MINUTES", 30.0))
 FX_STALE_MAX_MIN = max(60.0, 2.0 * float(getattr(settings, "FOREX_CACHE_MINUTES", 30)))
 
 _STATUS_RANK = {"PEAK": 0, "LIVE": 1, "OFF_PEAK": 2, "CLOSED": 3, "UNKNOWN": 4}
@@ -483,19 +484,34 @@ _VALID_MARKET_REGIMES = {
 }
 
 
-def _build_risk_gate_summary(risk_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _build_risk_gate_summary(risk_state: Optional[Dict[str, Any]] = None, *, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
     rs = risk_state if isinstance(risk_state, dict) else {}
     try:
         max_losses = int(rs.get("max_consecutive_losses") or getattr(settings, "MAX_CONSECUTIVE_LOSSES", 3) or 3)
     except (TypeError, ValueError):
         max_losses = 3
     try:
-        consec = int(rs.get("consecutive_losses_today") if rs.get("consecutive_losses_today") is not None else (rs.get("consecutive_losses") or 0))
+        engine_consec = int(rs.get("consecutive_losses_today") if rs.get("consecutive_losses_today") is not None else (rs.get("consecutive_losses") or 0))
     except (TypeError, ValueError):
-        consec = 0
+        engine_consec = 0
+    if "radar_consecutive_losses" in rs and rs.get("radar_consecutive_losses") is not None:
+        try:
+            radar_consec = int(rs.get("radar_consecutive_losses") or 0)
+        except (TypeError, ValueError):
+            radar_consec = 0
+    else:
+        try:
+            from agents.execution.signal_lifecycle import count_today_radar_consecutive_losses
+
+            radar_consec = int(count_today_radar_consecutive_losses(now_utc=now_utc) or 0)
+        except Exception:
+            radar_consec = 0
+    consec = max(engine_consec, radar_consec)
     return {
         "daily_halt_active": consec >= max_losses,
         "consecutive_losses": consec,
+        "engine_consecutive_losses": engine_consec,
+        "radar_consecutive_losses": radar_consec,
         "max_consecutive_losses": max_losses,
         "circuit_breaker_active": bool(rs.get("circuit_breaker_active")),
         "auto_track_enabled": _is_auto_track_enabled(),
@@ -684,18 +700,50 @@ def _normalize_mtf_rows(
     return top, blocked
 
 
-def _normalize_nse_rows(intel: Dict[str, Any], market_info: Dict[str, Any]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _normalize_nse_rows(
+    intel: Dict[str, Any],
+    market_info: Dict[str, Any],
+    *,
+    now_utc: Optional[datetime] = None,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     top: List[Dict[str, Any]] = []
     blocked: List[Dict[str, Any]] = []
+    is_open = bool(market_info["is_open"])
+    max_stale = float(getattr(settings, "SESSION_RADAR_NSE_STALE_MINUTES", NSE_STALE_MAX_MIN) or NSE_STALE_MAX_MIN)
+    ref_now = _ensure_utc(now_utc)
+    raw_ts = intel.get("updated_at") or intel.get("generated_at") or intel.get("timestamp") or intel.get("as_of_utc")
+    age_min: Optional[float] = None
+    if raw_ts:
+        try:
+            snap_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+            if snap_dt.tzinfo is None:
+                snap_dt = snap_dt.replace(tzinfo=timezone.utc)
+            age_min = (ref_now - snap_dt.astimezone(timezone.utc)).total_seconds() / 60.0
+        except (TypeError, ValueError):
+            age_min = None
+    is_stale = is_open and (age_min is None or age_min > max_stale)
+    age_out = int(round(age_min)) if age_min is not None else None
+    stale_reason = (
+        f"NSE_SNAPSHOT_STALE ({age_out}m > {int(max_stale)}m)"
+        if (is_stale and age_out is not None)
+        else "NSE_SNAPSHOT_STALE (missing updated_at)"
+    )
+
     for s in (intel.get("top_setups") or [])[:5]:
         sym = str(s.get("symbol") or "").upper()
         if not sym:
             continue
         rr = _safe_float(s.get("rr_ratio") or s.get("risk_reward") or s.get("rr"))
         score = float(s.get("composite_score") or s.get("confluence_score") or s.get("rank_score") or 60.0)
-        is_open = bool(market_info["is_open"])
-        is_approved = is_open and rr is not None and rr >= MIN_RR_GATE
-        reasons = [] if is_approved else (["NSE_CLOSED_EOD_ONLY"] if not is_open else [f"R:R {rr if rr is not None else '—'} < {MIN_RR_GATE}x"])
+        is_approved = is_open and (not is_stale) and rr is not None and rr >= MIN_RR_GATE
+        if is_approved:
+            reasons: List[str] = []
+        elif not is_open:
+            reasons = ["NSE_CLOSED_EOD_ONLY"]
+        elif is_stale:
+            reasons = [stale_reason]
+        else:
+            reasons = [f"R:R {rr if rr is not None else '—'} < {MIN_RR_GATE}x"]
         row = {
             "market": "NSE",
             "symbol": sym,
@@ -709,8 +757,10 @@ def _normalize_nse_rows(intel: Dict[str, Any], market_info: Dict[str, Any]) -> t
             "verdict": "APPROVED_PAPER" if is_approved else "NO_TRADE",
             "score": _rank_score(market_info["status"], score, rr),
             "reason_codes": reasons,
+            "cache_age_min": age_out,
+            "badges": ["STALE"] if is_stale else [],
             "data_source": "NSE Cached Intelligence",
-            "freshness": "LIVE" if is_open else "EOD_CLOSED",
+            "freshness": ("STALE" if is_stale else "LIVE") if is_open else "EOD_CLOSED",
             "session_status": market_info["status"],
             "target_tab": "overview",
             "target_url": "/#screener",
@@ -1001,7 +1051,7 @@ def run_session_radar_scan(
                 elif mkey == "NSE":
                     # Only runs when NSE is enabled (already omitted from matrix when disabled)
                     nse_res = nse_provider() if nse_provider is not None else _default_nse_provider(is_open=bool(m["is_open"]))
-                    t, b = _normalize_nse_rows(dict(nse_res or {}), m)
+                    t, b = _normalize_nse_rows(dict(nse_res or {}), m, now_utc=now_utc)
                     top.extend(t)
                     blocked.extend(b)
                     market_summary.append(_summarize_market(m, t, b))
@@ -1034,7 +1084,7 @@ def run_session_radar_scan(
             "blocked_setups": balanced_blocked,
             "market_summary": market_summary,
             "errors": errors,
-            "risk_gate": _build_risk_gate_summary(risk_state),
+            "risk_gate": _build_risk_gate_summary(risk_state, now_utc=now_utc),
         }
         _LAST_SNAPSHOT = snapshot
         _LAST_SCAN_MONO = time.monotonic()
@@ -1061,6 +1111,7 @@ def dispatch_session_radar_side_effects(
     send_telegram: bool = True,
     dedup_minutes: Optional[int] = None,
     max_open_global: Optional[int] = None,
+    max_open_per_market_dir: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Dispatch APPROVED_PAPER Session Radar setups to Telegram and optional paper lifecycle tracking.
@@ -1119,6 +1170,8 @@ def dispatch_session_radar_side_effects(
     for row in top_setups:
         if str(row.get("verdict") or "").upper() != "APPROVED_PAPER":
             continue
+        if str(row.get("freshness") or "").upper() == "STALE":
+            continue
         mkey = str(row.get("market") or "").upper()
         try:
             if not is_market_enabled(mkey):
@@ -1134,11 +1187,55 @@ def dispatch_session_radar_side_effects(
         return result
 
     tracked_ids: Dict[str, str] = {}
-    if _is_auto_track_enabled(auto_track):
+    rg_live = snapshot.get("risk_gate") if isinstance(snapshot.get("risk_gate"), dict) else {}
+    halt_active = bool(rg_live.get("daily_halt_active")) or bool(rg_live.get("circuit_breaker_active"))
+    if not halt_active:
         try:
-            from agents.execution.signal_lifecycle import list_paper_alerts, track_paper_signal
+            from agents.execution.signal_lifecycle import count_today_radar_consecutive_losses
+
+            max_l = int(rg_live.get("max_consecutive_losses") or getattr(settings, "MAX_CONSECUTIVE_LOSSES", 3) or 3)
+            rc = int(count_today_radar_consecutive_losses() or 0)
+            if rc >= max_l:
+                halt_active = True
+                rg_live = dict(rg_live)
+                rg_live["daily_halt_active"] = True
+                rg_live["consecutive_losses"] = max(int(rg_live.get("consecutive_losses") or 0), rc)
+                rg_live["max_consecutive_losses"] = max_l
+        except Exception:
+            pass
+    if halt_active:
+        result["skipped_track"].append("daily_halt_or_circuit_breaker")
+        if send_telegram and rg_live.get("daily_halt_active"):
+            try:
+                from agents.notifications.telegram_alerts import send_session_radar_halt_notice
+
+                date_key = datetime.now(_IST).strftime("%Y-%m-%d")
+                hn = send_session_radar_halt_notice(
+                    eligible,
+                    consecutive_losses=int(rg_live.get("consecutive_losses") or 0),
+                    max_consecutive_losses=int(rg_live.get("max_consecutive_losses") or 3),
+                    date_ist_key=date_key,
+                )
+                result["halt_notice_sent"] = bool(hn.get("sent"))
+            except Exception as h_exc:
+                result["errors"].append(f"halt_notice: {str(h_exc)[:120]}")
+    elif _is_auto_track_enabled(auto_track):
+        try:
+            from agents.execution.signal_lifecycle import (
+                compute_pending_expiry_iso,
+                list_paper_alerts,
+                track_paper_signal,
+            )
 
             cap = max(1, int(max_open_global if max_open_global is not None else os.getenv("PAPER_MAX_OPEN_GLOBAL", "5")))
+            dir_cap = max(
+                1,
+                int(
+                    max_open_per_market_dir
+                    if max_open_per_market_dir is not None
+                    else getattr(settings, "SESSION_RADAR_MAX_OPEN_PER_MARKET_DIR", 2)
+                ),
+            )
             open_rows = [
                 a for a in (list_paper_alerts(limit=50).get("alerts") or [])
                 if a.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
@@ -1152,6 +1249,12 @@ def dispatch_session_radar_side_effects(
                 )
                 for a in open_rows
             }
+            radar_dir_counts: Dict[tuple[str, str], int] = {}
+            for a in open_rows:
+                if str(a.get("strategy_variant") or "").strip().upper() != "SESSION_RADAR":
+                    continue
+                dk = (str(a.get("market") or "").upper(), str(a.get("direction") or "").upper())
+                radar_dir_counts[dk] = radar_dir_counts.get(dk, 0) + 1
             for row in eligible:
                 mkey = str(row.get("market") or "").upper()
                 sym = str(row.get("symbol") or "").upper()
@@ -1164,6 +1267,10 @@ def dispatch_session_radar_side_effects(
                     continue
                 if open_count >= cap:
                     result["skipped_track"].append(f"{sym}:max_open_cap({cap})")
+                    continue
+                dk = (mkey, direction)
+                if radar_dir_counts.get(dk, 0) >= dir_cap:
+                    result["skipped_track"].append(f"{sym}:max_radar_dir_cap({mkey}:{direction}:{dir_cap})")
                     continue
                 entry_v = _safe_float(row.get("entry"))
                 sl_v = _safe_float(row.get("sl"))
@@ -1187,6 +1294,7 @@ def dispatch_session_radar_side_effects(
                     "strategy_variant": "SESSION_RADAR",
                     "regime_at_entry": clean_reg,
                     "session_status": str(row.get("session_status") or "UNKNOWN"),
+                    "expires_at": compute_pending_expiry_iso(scanned_at_utc, tf_raw),
                 }
                 tp2_v = _safe_float(row.get("tp2"))
                 if tp2_v is not None and tp2_v > 0:
@@ -1200,6 +1308,7 @@ def dispatch_session_radar_side_effects(
                     if aid:
                         tracked_ids[f"{mkey}:{sym}:{direction}"] = aid
                     open_keys.add(key)
+                    radar_dir_counts[dk] = radar_dir_counts.get(dk, 0) + 1
                     open_count += 1
                     result["auto_tracked"] += 1
                 except ValueError as val_exc:
@@ -1209,7 +1318,7 @@ def dispatch_session_radar_side_effects(
             logger.warning("[SessionRadar] Auto-track batch error: %s", tr_exc)
 
     result["tracked_ids"] = tracked_ids
-    if send_telegram:
+    if send_telegram and not halt_active:
         try:
             from agents.notifications.telegram_alerts import send_session_radar_batch
 

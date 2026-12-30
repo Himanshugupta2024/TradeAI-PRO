@@ -48,6 +48,7 @@ _LIFECYCLE_EVENTS = {
     "SL_HIT",
     "LIQUIDATED",
     "BE_TRAIL_EXIT",
+    "MANUAL_EXIT",
 }
 _MEM_SENT_TS: dict[tuple[str, str], float] = {}
 
@@ -241,27 +242,67 @@ def format_lifecycle_event_html(alert: dict, ev: Optional[dict] = None) -> str:
     if ev_type == "TP1_HIT":
         scaled = max(0, min(90, int(alert.get("scaled_out_pct") or 0)))
         if scaled > 0:
-            lines.append(f"📌 <b>{scaled}% booked</b> · Runner <b>{100 - scaled}% open</b> · SL → BE")
+            tp1_pts_raw = alert.get("realized_tp1_pts")
+            booked_txt = ""
+            if isinstance(tp1_pts_raw, (int, float)):
+                tp1_pts_f = float(tp1_pts_raw)
+                ps = "+" if tp1_pts_f >= 0 else ""
+                booked_txt = f" ({ps}{_fmt_tg_price(tp1_pts_f, sym)} pts)"
+                if risk_f > 0:
+                    booked_txt = f" ({ps}{_fmt_tg_price(tp1_pts_f, sym)} pts · {tp1_pts_f / risk_f:+.2f}R)"
+            lines.append(f"📌 <b>{scaled}% booked{html.escape(booked_txt)}</b> · Runner <b>{100 - scaled}% open</b> · SL → BE")
         else:
             lines.append("📌 Runner <b>100% open</b> (0% booked) · SL → fee-adj. BE")
     elif ev_type in _CLOSED_STATUSES or (status in _CLOSED_STATUSES and alert.get("points_booked") is not None):
         exit_px = ev.get("price")
         pts_raw = alert.get("points_booked")
+        ca_pnl = alert.get("cost_assessment") if isinstance(alert.get("cost_assessment"), dict) else {}
+        full_cr_pnl = alert.get("full_cost_r")
+        if full_cr_pnl is None:
+            full_cr_pnl = ca_pnl.get("full_cost_r")
+        gross_r_val = (float(pts_raw) / risk_f) if (pts_raw is not None and risk_f > 0) else None
+        net_fee_r = (gross_r_val - cost_r_val) if (gross_r_val is not None and cost_r_val is not None) else None
+        net_full_r = (
+            (gross_r_val - float(full_cr_pnl))
+            if (gross_r_val is not None and isinstance(full_cr_pnl, (int, float)))
+            else None
+        )
+        verdict_metric = net_full_r if net_full_r is not None else (net_fee_r if net_fee_r is not None else gross_r_val)
+        if verdict_metric is not None:
+            if verdict_metric > 1e-4:
+                lines.append("🟢 <b>RESULT: PROFIT (paper)</b>")
+            elif verdict_metric < -1e-4:
+                lines.append(
+                    "🔴 <b>RESULT: LOSS after est. costs (paper)</b>"
+                    if (gross_r_val is not None and gross_r_val >= -1e-4)
+                    else "🔴 <b>RESULT: LOSS (paper)</b>"
+                )
+            else:
+                lines.append("⚪ <b>RESULT: BREAKEVEN (paper)</b>")
+        elif pts_raw is not None:
+            if float(pts_raw) > 1e-9:
+                lines.append("🟢 <b>RESULT: PROFIT (paper)</b>")
+            elif float(pts_raw) < -1e-9:
+                lines.append("🔴 <b>RESULT: LOSS (paper)</b>")
+            else:
+                lines.append("⚪ <b>RESULT: BREAKEVEN (paper)</b>")
+
         result_parts = []
         if exit_px is not None:
             result_parts.append(f"Exit <code>{html.escape(_fmt_tg_price(exit_px, sym))}</code>")
         if pts_raw is not None:
             pts_f = float(pts_raw)
             ps = "+" if pts_f >= 0 else ""
-            result_parts.append(f"{ps}{_fmt_tg_price(pts_f, sym)} pts")
+            pct_txt = f" ({(pts_f / entry_f * 100.0):+.2f}%)" if entry_f > 0 else ""
+            result_parts.append(f"{ps}{_fmt_tg_price(pts_f, sym)} pts{pct_txt}")
         if result_parts:
             lines.append("📌 " + " · ".join(result_parts))
-        if pts_raw is not None and risk_f > 0:
-            gr = float(pts_raw) / risk_f
-            r_parts = [f"Gross <b>{gr:+.2f}R</b>"]
-            if cost_r_val is not None:
-                nr = gr - cost_r_val
-                r_parts.append(f"Net* <b>{nr:+.2f}R</b>")
+        if gross_r_val is not None:
+            r_parts = [f"Gross <b>{gross_r_val:+.2f}R</b>"]
+            if net_fee_r is not None:
+                r_parts.append(f"Net* <b>{net_fee_r:+.2f}R</b>")
+            if net_full_r is not None:
+                r_parts.append(f"Est. Net <b>{net_full_r:+.2f}R</b>")
             r_parts.append("Rem 0%")
             lines.append("📊 " + " · ".join(r_parts))
     elif ev_type == "ENTRY_TRIGGERED":
@@ -908,3 +949,104 @@ def send_session_radar_halt_notice(
     except TypeError:
         res = send_paper_lifecycle_text("GLOBAL", dedup_tag, msg_html)
     return res
+
+
+def _fmt_inr(val: float) -> str:
+    sign = "+" if val > 1e-9 else ("-" if val < -1e-9 else "")
+    return f"{sign}₹{abs(val):,.2f}"
+
+
+def format_paper_trade_closed_html(trade: dict) -> str:
+    """Format a closed PaperTradingEngine trade with exact INR profit/loss, fees, and R-multiple."""
+    sym = str(trade.get("symbol") or "UNKNOWN").upper()
+    direction = str(trade.get("direction") or "LONG").upper()
+    dir_badge = "🟢 <b>LONG</b>" if direction in ("LONG", "BUY") else "🔴 <b>SHORT</b>"
+    status = str(trade.get("status") or "CLOSED").upper()
+    gross_pnl = float(trade.get("total_pnl") or 0.0)
+    est_costs = float(trade.get("estimated_costs") or 0.0)
+    net_pnl = float(trade.get("net_pnl") if trade.get("net_pnl") is not None else (gross_pnl - est_costs))
+    pnl_pct = float(trade.get("pnl_pct") or 0.0)
+
+    if net_pnl > 0.01:
+        emoji, title = "🟢", f"PAPER PROFIT · {_fmt_inr(net_pnl)}"
+    elif net_pnl < -0.01:
+        emoji, title = "🔴", f"PAPER LOSS · {_fmt_inr(net_pnl)}"
+    else:
+        emoji, title = "⚪", "PAPER BREAKEVEN · ₹0.00"
+
+    entry_v = float(trade.get("entry_price") or 0.0)
+    exit_v = float(trade.get("exit_price") or 0.0)
+    sl_v = float(trade.get("stop_raw") or trade.get("stop_loss") or 0.0)
+    tp_v = float(trade.get("target") or 0.0)
+    qty_v = float(trade.get("initial_quantity") or trade.get("quantity") or 0.0)
+
+    entry_s = _fmt_tg_price(entry_v, sym)
+    exit_s = _fmt_tg_price(exit_v, sym)
+    sl_s = _fmt_tg_price(sl_v, sym)
+    tp_s = _fmt_tg_price(tp_v, sym)
+    px_w = max(len(entry_s), len(exit_s), len(sl_s), len(tp_s))
+    pre_block = html.escape(
+        "\n".join([
+            f"Entry : {entry_s.rjust(px_w)}",
+            f"Exit  : {exit_s.rjust(px_w)}",
+            f"SL    : {sl_s.rjust(px_w)}",
+            f"TP    : {tp_s.rjust(px_w)}",
+        ])
+    )
+
+    lines = [
+        f"{emoji} <b>{html.escape(title)}</b>",
+        f"<b>{html.escape(sym)}</b> · {dir_badge} · <code>{html.escape(status)}</code>",
+        "",
+        f"<pre>{pre_block}</pre>",
+        f"💰 Net P&amp;L: <b>{html.escape(_fmt_inr(net_pnl))}</b> ({pnl_pct:+.2f}%) · Qty <code>{qty_v:g}</code>",
+    ]
+    if est_costs > 0:
+        lines.append(f"💸 Gross {html.escape(_fmt_inr(gross_pnl))} · Est. Fees -₹{est_costs:,.2f}")
+    risk_unit = abs(entry_v - sl_v) if (entry_v > 0 and sl_v > 0) else 0.0
+    if risk_unit > 1e-6 and qty_v > 0:
+        fx_exit = float(trade.get("fx_rate_exit") or trade.get("fx_rate_entry") or 1.0)
+        risk_inr = risk_unit * qty_v * max(fx_exit, 1e-6)
+        if risk_inr > 1e-6:
+            lines.append(f"📊 Gross <b>{gross_pnl / risk_inr:+.2f}R</b> · Net <b>{net_pnl / risk_inr:+.2f}R</b>")
+
+    tid = trade.get("id")
+    acct = str(trade.get("account_id") or "").strip().upper()
+    ts_str = _fmt_event_ist(trade.get("exit_time"))
+    meta_tail = [ts_str]
+    if acct and acct != "DEFAULT":
+        meta_tail.append(acct)
+    if tid is not None:
+        meta_tail.append(f"#{tid}")
+    lines.append("🕐 " + html.escape(" · ".join(meta_tail)))
+    lines.append("<i>TradeAI PRO · Paper Desk only (not financial advice)</i>")
+    return "\n".join(lines)
+
+
+def send_paper_trade_closed_alert(trade: dict) -> dict:
+    """Push a deduped INR profit/loss alert when a PaperTradingEngine trade closes."""
+    if not _ENABLED or not is_configured() or not is_lifecycle_auto_push_enabled():
+        return {"sent": False, "reason": "disabled_or_unconfigured"}
+    if _is_blocked_in_pytest():
+        return {"sent": False, "reason": "blocked_in_pytest"}
+    if not isinstance(trade, dict):
+        return {"sent": False, "reason": "invalid_trade"}
+
+    sym = str(trade.get("symbol") or "").upper()
+    if not sym or sym.startswith(("TEST", "MOCK", "DEMO", "SIM_")):
+        return {"sent": False, "reason": "test_symbol_skipped"}
+
+    status = str(trade.get("status") or "CLOSED").upper()
+    acct = str(trade.get("account_id") or "default").strip().lower()
+    tid = str(trade.get("id") or "0")
+    dedup_tag = f"PD_{acct}_{tid}_{status}"
+    if _already_sent(sym, dedup_tag, within_minutes=1440):
+        return {"sent": False, "reason": "dedup"}
+
+    msg_html = format_paper_trade_closed_html(trade)
+    market = "CRYPTO" if ("/" in sym and "USDT" in sym) else ("FOREX" if "/" in sym else "NSE")
+    markup = _build_chart_reply_markup({"market": market, "symbol": sym.replace("/", ""), "timeframe": "1h"})
+    try:
+        return send_paper_lifecycle_text(sym, dedup_tag, msg_html, parse_mode="HTML", reply_markup=markup)
+    except TypeError:
+        return send_paper_lifecycle_text(sym, dedup_tag, msg_html)

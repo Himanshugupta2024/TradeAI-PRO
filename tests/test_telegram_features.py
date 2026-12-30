@@ -471,3 +471,136 @@ def test_session_radar_telegram_formatter_batch_dedup_and_cmd(monkeypatch):
     assert "Session Radar (19:30 IST)" in reply
     assert "ETHUSDT LONG 1H" in reply
     assert "Paper tracking only" in reply
+
+
+def test_lifecycle_closed_profit_loss_and_tp1_partial_formatting():
+    base = {
+        "id": "pa-pnl123456",
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "LONG",
+        "timeframe": "1h",
+        "entry": 50000.0,
+        "original_sl": 49000.0,
+        "current_sl": 50000.0,
+        "tp1": 51500.0,
+        "tp2": 52500.0,
+        "rr_tp1": 1.5,
+        "rr_tp2": 2.5,
+    }
+    # Profit close (TP2_HIT)
+    win_al = dict(base, status="TP2_HIT", points_booked=2000.0, cost_r=0.10, full_cost_r=0.17)
+    win_html = tg.format_lifecycle_event_html(win_al, {"type": "TP2_HIT", "price": 52500.0})
+    assert "RESULT: PROFIT (paper)" in win_html
+    assert "+2,000.00 pts (+4.00%)" in win_html
+    assert "Gross <b>+2.00R</b>" in win_html
+    assert "Net* <b>+1.90R</b>" in win_html
+    assert "Est. Net <b>+1.83R</b>" in win_html
+
+    # Gross-positive but net-negative after est. costs (honest label)
+    drag_al = dict(base, status="BE_TRAIL_EXIT", points_booked=200.0, cost_r=0.25, full_cost_r=0.43)
+    drag_html = tg.format_lifecycle_event_html(drag_al, {"type": "BE_TRAIL_EXIT", "price": 50200.0})
+    assert "RESULT: LOSS after est. costs (paper)" in drag_html
+    assert "Gross <b>+0.20R</b>" in drag_html
+    assert "Est. Net <b>-0.23R</b>" in drag_html
+
+    # Hard SL loss
+    sl_al = dict(base, status="SL_HIT", points_booked=-1000.0, cost_r=0.10, full_cost_r=0.17)
+    sl_html = tg.format_lifecycle_event_html(sl_al, {"type": "SL_HIT", "price": 49000.0})
+    assert "RESULT: LOSS (paper)" in sl_html
+    assert "-1,000.00 pts (-2.00%)" in sl_html
+
+    # Partial TP1 booked points + R
+    tp1_al = dict(base, status="TP1_HIT", scaled_out_pct=50, realized_tp1_pts=1500.0, breakeven_active=True)
+    tp1_html = tg.format_lifecycle_event_html(tp1_al, {"type": "TP1_HIT", "price": 51500.0})
+    assert "50% booked (+1,500.00 pts · +1.50R)" in tp1_html
+    assert "Runner <b>50% open</b>" in tp1_html
+
+
+def test_manual_close_paper_alert_pushes_telegram(monkeypatch):
+    sl_mod.reset_lifecycle_memory()
+    monkeypatch.setattr(sl_mod, "get_runtime_state", lambda *a, **kw: None)
+    monkeypatch.setattr(sl_mod, "set_runtime_state", lambda *a, **kw: None)
+    captured: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        tg,
+        "send_lifecycle_event_batch",
+        lambda alert, evs: captured.append((str(alert.get("status")), [e["type"] for e in evs])) or len(evs),
+    )
+
+    al = sl_mod.track_paper_signal({
+        "symbol": "ETHUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "1h",
+        "entry": 2000.0, "sl": 1950.0, "tp1": 2100.0, "tp2": 2150.0,
+    })
+    sl_mod.check_paper_alert(al["id"], bar_override=(2010.0, 1990.0, 2005.0, 20.0))
+    captured.clear()
+    closed, reason = sl_mod.manual_close_paper_alert(al["id"], exit_price=2080.0, reason="MANUAL_EXIT")
+    assert reason == "OK" and closed is not None and closed["status"] == "MANUAL_EXIT"
+    assert captured == [("MANUAL_EXIT", ["MANUAL_EXIT"])]
+
+    # Cancelling a PENDING alert must not crash or emit MANUAL_EXIT
+    al_pend = sl_mod.track_paper_signal({
+        "symbol": "SOLUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "1h",
+        "entry": 100.0, "sl": 95.0, "tp1": 110.0, "tp2": 115.0,
+    })
+    captured.clear()
+    canc, reason2 = sl_mod.manual_close_paper_alert(al_pend["id"])
+    assert reason2 == "OK" and canc is not None and canc["status"] == "CANCELLED"
+    assert captured == []
+
+
+def test_paper_desk_closed_profit_loss_alert_and_dedup(monkeypatch):
+    win_trade = {
+        "id": 42,
+        "account_id": "crypto",
+        "symbol": "BTC/USDT",
+        "direction": "LONG",
+        "status": "CLOSED_TP",
+        "entry_price": 50000.0,
+        "exit_price": 52000.0,
+        "stop_raw": 49000.0,
+        "stop_loss": 50000.0,
+        "target": 52000.0,
+        "initial_quantity": 0.01,
+        "total_pnl": 1700.0,
+        "estimated_costs": 150.0,
+        "net_pnl": 1550.0,
+        "pnl_pct": 4.0,
+        "fx_rate_exit": 85.0,
+        "exit_time": "2026-12-30T12:00:00Z",
+    }
+    win_html = tg.format_paper_trade_closed_html(win_trade)
+    assert "PAPER PROFIT · +₹1,550.00" in win_html
+    assert "Gross +₹1,700.00 · Est. Fees -₹150.00" in win_html
+    assert "Gross <b>+2.00R</b> · Net <b>+1.82R</b>" in win_html
+    assert "CRYPTO · #42" in win_html
+
+    loss_html = tg.format_paper_trade_closed_html(dict(win_trade, status="CLOSED_SL", total_pnl=-850.0, net_pnl=-1000.0, pnl_pct=-2.0))
+    assert "PAPER LOSS · -₹1,000.00" in loss_html
+
+    be_html = tg.format_paper_trade_closed_html(dict(win_trade, status="CLOSED_TRAIL", total_pnl=0.0, estimated_costs=0.0, net_pnl=0.0, pnl_pct=0.0))
+    assert "PAPER BREAKEVEN · ₹0.00" in be_html
+
+    monkeypatch.setattr(tg, "_BOT_TOKEN", "fake-token")
+    monkeypatch.setattr(tg, "_CHAT_ID", "-100123")
+    monkeypatch.setattr(tg, "_ENABLED", True)
+    monkeypatch.setenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true")
+    tg._MEM_SENT_TS.clear()
+
+    # Unmocked pytest blocked
+    assert tg.send_paper_trade_closed_alert(win_trade) == {"sent": False, "reason": "blocked_in_pytest"}
+
+    sent_calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(tg, "_is_blocked_in_pytest", lambda: False)
+    monkeypatch.setattr(tg, "_already_sent", lambda sym, sig, within_minutes: (sym.upper(), sig.upper()) in tg._MEM_SENT_TS)
+
+    def _fake_send(sym, tag, msg, **kw):
+        sent_calls.append((sym, tag, msg))
+        tg._log_sent(sym, tag, msg, True)
+        return {"sent": True, "reason": "sent"}
+
+    monkeypatch.setattr(tg, "send_paper_lifecycle_text", _fake_send)
+    assert tg.send_paper_trade_closed_alert(dict(win_trade, symbol="TESTUSDT"))["reason"] == "test_symbol_skipped"
+    assert tg.send_paper_trade_closed_alert(win_trade)["sent"] is True
+    assert sent_calls[0][1] == "PD_crypto_42_CLOSED_TP"
+    assert tg.send_paper_trade_closed_alert(win_trade)["reason"] == "dedup"

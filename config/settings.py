@@ -1448,6 +1448,11 @@ PAPER_MAX_OPEN_GLOBAL = int(os.getenv("PAPER_MAX_OPEN_GLOBAL", "5"))
 PAPER_MAX_OPEN_FOREX = int(os.getenv("PAPER_MAX_OPEN_FOREX", "2"))
 FOREX_AUTO_EXECUTE = os.getenv("FOREX_AUTO_EXECUTE", "true").lower() in ("1", "true", "yes", "on")
 
+# ── Session Radar Risk & Expiry Guardrails (Paper-Only) ───────────────────────
+SESSION_RADAR_NSE_STALE_MINUTES = float(os.getenv("SESSION_RADAR_NSE_STALE_MINUTES", "30"))
+SESSION_RADAR_PENDING_EXPIRY_BARS = int(os.getenv("SESSION_RADAR_PENDING_EXPIRY_BARS", "6"))
+SESSION_RADAR_MAX_OPEN_PER_MARKET_DIR = int(os.getenv("SESSION_RADAR_MAX_OPEN_PER_MARKET_DIR", "2"))
+
 # ── Autonomous Self-Learning Execution Daemon ─────────────────────────────────
 AUTONOMOUS_TRADING_ENABLED = os.getenv("AUTONOMOUS_TRADING_ENABLED", "true").lower() in ("1", "true", "yes")
 AUTONOMOUS_MAX_POSITIONS = int(os.getenv("AUTONOMOUS_MAX_POSITIONS", "5"))

@@ -2399,6 +2399,34 @@ class PaperTradingEngine:
             except Exception:
                 pass
 
+        self._maybe_push_closed_trade_telegram(trade, status)
+
+    def _maybe_push_closed_trade_telegram(self, trade: PaperTrade, status: str) -> None:
+        """Best-effort daemon-thread Telegram profit/loss alert (never blocks state lock)."""
+        sym_u = str(getattr(trade, "symbol", "") or "").upper()
+        if not sym_u or sym_u.startswith(("TEST", "MOCK", "DEMO", "SIM_")):
+            return
+        try:
+            import threading
+
+            payload = asdict(trade)
+            payload["status"] = status
+            payload["account_id"] = self.account_id
+
+            def _send() -> None:
+                try:
+                    from agents.notifications.telegram_alerts import send_paper_trade_closed_alert
+
+                    send_paper_trade_closed_alert(payload)
+                except Exception as exc:
+                    log.debug("Telegram close alert skipped for #%s: %s", payload.get("id"), exc)
+
+            if os.getenv("PYTEST_CURRENT_TEST"):
+                return
+            threading.Thread(target=_send, name=f"tg-close-{trade.id}", daemon=True).start()
+        except Exception as exc:
+            log.debug("Telegram close alert dispatch skipped: %s", exc)
+
     @_with_state_lock
     def _save(self):
         """Persist paper trading state to DB runtime state atomically with local backup."""
