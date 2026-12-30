@@ -4300,7 +4300,7 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 <script src="/static/config.js"></script>
 <script src="/static/command-palette.js?v=1" defer></script>
 <script src="/static/breakout_overlay.js?v=21"></script>
-<script src="/static/chart_engine.js?v=5"></script>
+<script src="/static/chart_engine.js?v=9"></script>
 <script src="/static/crypto_pro_tools.js?v=4"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
@@ -4758,6 +4758,9 @@ function fmtAxisTime(ts, tf) {
 
 let detailChartLastKd = null;
 let detailChartHoverIx = null;
+let detailChartHoverX = null;
+let detailChartHoverPrice = null;
+let detailChartHoverSlot = null;
 let _detailChartLayout = null;
 let _chartVisibleBars = 90;
 let _chartPanOffset = 0;
@@ -4769,7 +4772,7 @@ let _drawHoverPt = null;
 const DRAWINGS_KEY = 'tradeai_chart_drawings_v1';
 const IND_TPL_KEY = 'tradeai_chart_ind_templates_v1';
 const _chartPrefs = {
-  rightMargin: 6,
+  rightMargin: 14,
   rrProjBars: 18,
   rrOpacity: 0.08,
   emaFastPeriod: 50,
@@ -5745,7 +5748,7 @@ function drawDetailChart(canvas, kd) {
   const priceBot = showVol ? volTop - 6 : volBot;
   const plotW = W - L - R;
   const rightMargin = _chartPanOffset <= 0
-    ? clamp(Number(_chartPrefs.rightMargin != null ? _chartPrefs.rightMargin : 6) - _chartPanOffset, 0, 18)
+    ? clamp(Number(_chartPrefs.rightMargin != null ? _chartPrefs.rightMargin : 14) - _chartPanOffset, 0, 60)
     : 0;
 
   // Compute breakout trendline & Position Tool R:R levels BEFORE y-scale so nothing clips
@@ -6037,25 +6040,51 @@ function drawDetailChart(canvas, kd) {
   });
 
   const hi = detailChartHoverIx;
-  if (hi != null && hi >= 0 && hi < n) {
-    const cx = L + (hi + 0.5) * slotW;
-    ctx.strokeStyle = 'rgba(99,102,241,0.55)';
+  if (detailChartHoverX != null || (hi != null && hi >= 0 && hi < n)) {
+    const slotIx = detailChartHoverSlot != null ? detailChartHoverSlot : hi;
+    const cx = clamp(detailChartHoverX != null ? detailChartHoverX : (L + (slotIx + 0.5) * slotW), L, L + plotW);
+    const chBot = hasOsc ? oscBot : volBot;
+    ctx.save();
+    ctx.strokeStyle = isLightTheme ? 'rgba(15,23,42,0.45)' : 'rgba(226,232,240,0.55)';
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(cx, T);
-    ctx.lineTo(cx, volBot);
+    ctx.lineTo(cx, chBot);
     ctx.stroke();
-    ctx.setLineDash([]);
-    const yHov = priceY(c[hi]);
-    if (yHov >= T && yHov <= priceBot) {
-      ctx.strokeStyle = 'rgba(99,102,241,0.35)';
-      ctx.beginPath();
-      ctx.moveTo(L, yHov);
-      ctx.lineTo(L + plotW, yHov);
-      ctx.stroke();
+    const hovPx = detailChartHoverPrice != null ? detailChartHoverPrice : (hi != null && hi >= 0 && hi < n ? c[hi] : null);
+    if (hovPx != null) {
+      const yHov = priceY(hovPx);
+      if (yHov >= T && yHov <= priceBot) {
+        ctx.beginPath();
+        ctx.moveTo(L, yHov);
+        ctx.lineTo(L + plotW, yHov);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = isLightTheme ? '#0F172A' : '#2a2e39';
+        ctx.fillRect(L + plotW + 2, yHov - 9, R - 4, 18);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(fmtAxisPrice(hovPx), L + plotW + 6, yHov + 3.5);
+      }
     }
-    updateDetailChartHud(slice, hi, tf);
+    ctx.setLineDash([]);
+    const barStepMs = n >= 2 ? Math.max(60000, Number(t[n - 1]) - Number(t[n - 2])) : 3600000;
+    const pillTs = (slotIx != null && slotIx >= 0 && slotIx < n)
+      ? t[slotIx]
+      : (t[n - 1] + Math.max(0, (slotIx != null ? slotIx : n - 1) - (n - 1)) * barStepMs);
+    const tLbl = fmtAxisTime(pillTs, tf);
+    ctx.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const tw = ctx.measureText(tLbl).width + 10;
+    const tx = clamp(cx - tw / 2, L, L + plotW - tw);
+    ctx.fillStyle = isLightTheme ? '#0F172A' : '#2a2e39';
+    ctx.fillRect(tx, chBot + 2, tw, 15);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.fillText(tLbl, tx + tw / 2, chBot + 12.5);
+    ctx.restore();
+    updateDetailChartHud(slice, (hi != null && hi >= 0 && hi < n) ? hi : -1, tf);
   } else {
     updateDetailChartHud(slice, -1, tf);
   }
@@ -7893,7 +7922,7 @@ function attachDetailChartHover() {
       const norm = normalizeKlineKd(detailChartLastKd);
       const maxBars = norm ? Math.max(20, norm.closes.length) : 220;
       _chartVisibleBars = clamp(Math.round(dragStartBars * Math.exp(-dx / 180)), 20, maxBars);
-      _chartPanOffset = clamp(_chartPanOffset, -12, Math.max(0, maxBars - _chartVisibleBars));
+      _chartPanOffset = clamp(_chartPanOffset, -48, Math.max(0, maxBars - _chartVisibleBars));
       _redraw();
       _syncChartMetaZoomText();
       return;
@@ -7906,13 +7935,16 @@ function attachDetailChartHover() {
       const shift = Math.round(dx / barPx);
       const norm = normalizeKlineKd(detailChartLastKd);
       const maxPan = norm ? Math.max(0, norm.closes.length - Math.min(_chartVisibleBars, norm.closes.length)) : 0;
-      const nextPan = clamp(dragStartPan + shift, -12, maxPan);
+      const nextPan = clamp(dragStartPan + shift, -48, maxPan);
       const priceH = Math.max(60, (last.priceBot - last.T) * (rect.height / Math.max(last.H, 1)));
       const nextYOff = clamp(dragStartYOffset + (dy / priceH) * _chartYScale, -1.6, 1.6);
       if (nextPan !== _chartPanOffset || Math.abs(nextYOff - _chartYOffset) > 0.002) {
         _chartPanOffset = nextPan;
         _chartYOffset = nextYOff;
         detailChartHoverIx = null;
+        detailChartHoverX = null;
+        detailChartHoverPrice = null;
+        detailChartHoverSlot = null;
         _redraw();
         _syncChartMetaZoomText();
       }
@@ -7949,15 +7981,22 @@ function attachDetailChartHover() {
       return;
     }
     _drawHoverPt = null;
-    if (i !== detailChartHoverIx || hoverChanged) {
-      detailChartHoverIx = i;
-      drawDetailChart(cv, detailChartLastKd);
-    }
+    const nextSlot = clamp(Math.floor((mx - last.L) / last.slotW), 0, Math.max(0, (last.totalSlots || last.n) - 1));
+    const nextX = (mx >= last.L && mx <= last.L + last.plotW) ? mx : null;
+    const nextPx = (my >= last.T && my <= last.priceBot) ? last.yToPrice(my) : null;
+    detailChartHoverIx = i;
+    detailChartHoverSlot = nextSlot;
+    detailChartHoverX = nextX;
+    detailChartHoverPrice = nextPx;
+    drawDetailChart(cv, detailChartLastKd);
   });
 
   wrap.addEventListener('mouseleave', () => {
-    if (detailChartHoverIx != null) {
+    if (detailChartHoverIx != null || detailChartHoverX != null || detailChartHoverPrice != null || detailChartHoverSlot != null) {
       detailChartHoverIx = null;
+      detailChartHoverX = null;
+      detailChartHoverPrice = null;
+      detailChartHoverSlot = null;
       _redraw();
     }
   });

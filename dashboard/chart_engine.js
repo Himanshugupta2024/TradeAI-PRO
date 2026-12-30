@@ -1415,7 +1415,7 @@
     const oscBot = H - Btm;
     const oscTop = oscBot - oscH;
     const priceBot = hasOsc ? oscTop - 3 : H - Btm;
-    const rightMargin = st.panOffset <= 0 ? _clamp(6 - st.panOffset, 0, 36) : 0;
+    const rightMargin = st.panOffset <= 0 ? _clamp(14 - st.panOffset, 0, 60) : 0;
 
     let minP = Math.min(...l), maxP = Math.max(...h);
     const baseRng = Math.max(maxP - minP, 1e-8);
@@ -1630,34 +1630,41 @@
       ctx.fillText(lbl, L + (idx + 0.5) * slotW, H - 6);
     });
 
-    // Full TradingView Crosshair (V + H lines, Y-price pill, X-time pill, OHLCV delta HUD)
-    if (st.hoverIx != null && st.hoverIx >= 0 && st.hoverIx < n) {
-      const hi = st.hoverIx, cx = L + (hi + 0.5) * slotW;
+    // Full TradingView-style free-roam Crosshair (works inside future whitespace too)
+    if (st.hoverX != null || (st.hoverIx != null && st.hoverIx >= 0 && st.hoverIx < n)) {
+      const slotIx = st.hoverSlot != null ? st.hoverSlot : st.hoverIx;
+      const cx = _clamp(st.hoverX != null ? st.hoverX : (L + (slotIx + 0.5) * slotW), L, L + plotW);
       ctx.save();
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.35)' : 'rgba(148,163,184,0.45)';
+      ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.45)' : 'rgba(226,232,240,0.55)';
+      ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(cx, T); ctx.lineTo(cx, oscBot); ctx.stroke();
       if (st.hoverPrice != null) {
         const hy = priceY(st.hoverPrice);
         if (hy >= T && hy <= priceBot) {
           ctx.beginPath(); ctx.moveTo(L, hy); ctx.lineTo(L + plotW, hy); ctx.stroke();
           ctx.setLineDash([]);
-          ctx.fillStyle = isLight ? '#0F172A' : '#334155';
-          ctx.fillRect(L + plotW + 2, hy - 8, R - 4, 16);
+          ctx.fillStyle = isLight ? '#0F172A' : '#2a2e39';
+          ctx.fillRect(L + plotW + 2, hy - 9, R - 4, 18);
           ctx.fillStyle = '#F8FAFC';
-          ctx.font = 'bold 9px ui-monospace, monospace';
+          ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.textAlign = 'left';
-          ctx.fillText(fmtPx(st.hoverPrice), L + plotW + 5, hy + 3);
+          ctx.fillText(fmtPx(st.hoverPrice), L + plotW + 6, hy + 3.5);
         }
       }
       ctx.setLineDash([]);
-      const dtH = new Date(t[hi]);
+      const barStepMs = n >= 2 ? Math.max(60000, Number(t[n - 1]) - Number(t[n - 2])) : 3600000;
+      const pillMs = (slotIx != null && slotIx >= 0 && slotIx < n)
+        ? t[slotIx]
+        : (t[n - 1] + Math.max(0, (slotIx != null ? slotIx : n - 1) - (n - 1)) * barStepMs);
+      const dtH = new Date(pillMs);
       const tLbl = (st.tf === '1d' || st.tf === '1day')
         ? dtH.toISOString().slice(0, 10)
         : dtH.toLocaleString('en-IN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+      ctx.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(tLbl).width + 10;
       const tx = _clamp(cx - tw / 2, L, L + plotW - tw);
-      ctx.fillStyle = isLight ? '#0F172A' : '#334155';
+      ctx.fillStyle = isLight ? '#0F172A' : '#2a2e39';
       ctx.fillRect(tx, oscBot + 2, tw, 15);
       ctx.fillStyle = '#F8FAFC';
       ctx.textAlign = 'center';
@@ -1941,9 +1948,9 @@
       if (mode === 'plot') {
         const barPx = Math.max(2, lay.slotW * (rect.width / Math.max(lay.W, 1)));
         const maxPan = Math.max(0, st.candles.length - Math.min(st.visBars || 90, st.candles.length));
-        st.panOffset = _clamp(sPan + Math.round((e.clientX - sx) / barPx), -24, maxPan);
+        st.panOffset = _clamp(sPan + Math.round((e.clientX - sx) / barPx), -48, maxPan);
         st.yOffset = _clamp(sYOff + ((e.clientY - sy) / Math.max(60, lay.priceBot - lay.T)) * (st.yScale || 1), -1.6, 1.6);
-        st.hoverIx = null; st.hoverPrice = null;
+        st.hoverIx = null; st.hoverPrice = null; st.hoverX = null; st.hoverSlot = null;
         redraw();
         return;
       }
@@ -1969,13 +1976,15 @@
       }
       st.drawHoverPt = null;
       st.hoverIx = idx;
+      st.hoverSlot = Math.max(0, Math.floor((mx - lay.L) / lay.slotW));
+      st.hoverX = (mx >= lay.L && mx <= lay.L + lay.plotW) ? mx : null;
       st.hoverPrice = (my >= lay.T && my <= lay.priceBot) ? lay.yToPrice(my) : null;
       redraw();
     });
 
     wrap.addEventListener('mouseleave', () => {
-      if (st.hoverIx != null || st.hoverPrice != null || st.hoverDrawId != null) {
-        st.hoverIx = null; st.hoverPrice = null; st.hoverDrawId = null; redraw();
+      if (st.hoverIx != null || st.hoverPrice != null || st.hoverX != null || st.hoverSlot != null || st.hoverDrawId != null) {
+        st.hoverIx = null; st.hoverPrice = null; st.hoverX = null; st.hoverSlot = null; st.hoverDrawId = null; redraw();
       }
     });
 
