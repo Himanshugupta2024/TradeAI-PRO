@@ -908,8 +908,6 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
 
     def _sector_for_symbol(symbol: str) -> str:
         sym = str(symbol or "")
-        if "/" in sym:
-            return "Crypto"
         try:
             from agents.execution.currency import resolve_instrument_identity
             ac, _, _ = resolve_instrument_identity(sym)
@@ -917,8 +915,12 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
                 return "Crypto"
             if ac == "FOREX":
                 return "Forex"
+            if ac == "COMMODITY":
+                return "Commodity"
         except Exception:
             pass
+        if sym.upper().endswith("/USDT") or sym.upper().endswith("USDT"):
+            return "Crypto"
         base = sym.replace(".NS", "")
         if base in getattr(settings, "NSE_SECTOR_MAP", {}):
             return settings.NSE_SECTOR_MAP.get(base, "Others")

@@ -397,13 +397,17 @@
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
       const dr = d.drift || {};
-      const rows = (d.market_weight_stores || []).map((m) => `
+      const rows = (d.market_weight_stores || []).map((m) => {
+        const nTrades = Number(m.total_trades || 0);
+        const tier = nTrades >= 250 ? 'SUFFICIENT' : (nTrades >= 100 ? 'PROVISIONAL' : (nTrades >= 30 ? 'LOW_CONFIDENCE' : 'INSUFFICIENT_SAMPLE'));
+        return `
         <tr>
           <td style="text-align:left;font-weight:600;">${esc(m.asset_class || '—')}</td>
           <td style="font-family:var(--font-num);">${esc(m.store_key || '—')}</td>
-          <td>${sampleBadge(m.learning_state === 'COLD_START' ? 'INSUFFICIENT_SAMPLE' : 'LOW_CONFIDENCE')} <span style="font-size:0.68rem;color:var(--text-secondary);">${esc(m.learning_state || '')}</span></td>
-          <td style="font-family:var(--font-num);">${esc(m.total_trades || 0)}</td>
-        </tr>`).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary);">No stores</td></tr>';
+          <td>${sampleBadge(tier)} <span style="font-size:0.68rem;color:var(--text-secondary);">${esc(m.learning_state || '')}</span></td>
+          <td style="font-family:var(--font-num);">${esc(nTrades)}</td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary);">No stores</td></tr>';
       host.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <strong style="font-size:0.86rem;">Concept Drift &amp; Isolated Market Weight Stores</strong>

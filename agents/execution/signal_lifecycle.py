@@ -827,6 +827,7 @@ def evaluate_alert_candle(
             tsm = TrailingStopManager.__new__(TrailingStopManager)
             tsm.trailing_atr_mult = 2.0
             tsm.breakeven_threshold = 1.0
+            tsm.trail_only_after_be = False  # TP1_HIT runner already sits at BE/profit
             tsm._states = {}
             tsm._state_file = "__lifecycle_ephemeral__.json"
             tsm._state_key = "trailing_sl_state:__lifecycle_ephemeral__.json"

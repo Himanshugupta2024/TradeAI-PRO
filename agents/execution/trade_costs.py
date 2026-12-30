@@ -43,14 +43,39 @@ def estimate_trade_costs(
     quantity: float,
     symbol: str,
     signal_type: str = "",
+    include_crypto_ref: bool = False,
 ) -> dict:
-    profile = cost_profile_for(symbol, signal_type)
-    if profile is None:
-        return dict(ZERO_COST)
-
     entry = float(entry_price or 0.0)
     exit_ = float(exit_price or 0.0)
     qty = float(quantity or 0.0)
+    profile = cost_profile_for(symbol, signal_type)
+    if profile is None:
+        if include_crypto_ref and entry > 0 and exit_ > 0 and qty > 0:
+            try:
+                from agents.execution.currency import resolve_instrument_identity
+                from agents.execution.contract_specs import _CRYPTO_SPOT_SPEC
+
+                ac, _, _ = resolve_instrument_identity(symbol)
+                if str(ac or "").upper() == "CRYPTO":
+                    side_bps = float(_CRYPTO_SPOT_SPEC.taker_fee_bps_per_side)
+                    buy_notional = entry * qty
+                    sell_notional = exit_ * qty
+                    buy_cost = buy_notional * side_bps / 10_000.0
+                    sell_cost = sell_notional * side_bps / 10_000.0
+                    total = buy_cost + sell_cost
+                    avg_notional = (buy_notional + sell_notional) / 2.0
+                    return {
+                        "profile": "CRYPTO_ESTIMATED_REF",
+                        "buy_cost": round(buy_cost, 6),
+                        "sell_cost": round(sell_cost, 6),
+                        "total_cost": round(total, 6),
+                        "roundtrip_bps": round(side_bps * 2.0, 2),
+                        "effective_bps": round(total / avg_notional * 10_000.0, 2) if avg_notional > 0 else 0.0,
+                    }
+            except Exception:
+                pass
+        return dict(ZERO_COST)
+
     if entry <= 0 or exit_ <= 0 or qty <= 0:
         out = dict(ZERO_COST)
         out["profile"] = profile.name

@@ -956,6 +956,20 @@ class PaperTradingEngine:
         return trade
 
     @staticmethod
+    def _was_stop_trailed(trade: PaperTrade) -> bool:
+        """True only when stop_loss tightened strictly past initial_stop_loss / stop_raw."""
+        init_sl = float(getattr(trade, "initial_stop_loss", 0.0) or getattr(trade, "stop_raw", 0.0) or 0.0)
+        cur_sl = float(getattr(trade, "stop_loss", 0.0) or 0.0)
+        if init_sl <= 0 or cur_sl <= 0:
+            return False
+        direction = str(getattr(trade, "direction", "LONG") or "LONG").upper()
+        if direction in ("LONG", "BUY"):
+            return cur_sl > init_sl + 1e-6
+        if direction in ("SHORT", "SELL"):
+            return cur_sl < init_sl - 1e-6
+        return False
+
+    @staticmethod
     def _stop_fill_price(direction: str, stop: float, bar_open) -> float:
         """Gap-aware stop fill.
 
@@ -1072,7 +1086,7 @@ class PaperTradingEngine:
             if trade.direction in ("LONG", "BUY"):
                 # Check SL
                 if low <= trade.stop_loss:
-                    exit_reason = "CLOSED_TRAIL" if atr > 0 else "CLOSED_SL"
+                    exit_reason = "CLOSED_TRAIL" if self._was_stop_trailed(trade) else "CLOSED_SL"
                     fill = self._stop_fill_price(trade.direction, trade.stop_loss, bar_open)
                     self._close_trade(trade, fill, exit_reason)
                     closed.append(trade)
@@ -1090,7 +1104,7 @@ class PaperTradingEngine:
             elif trade.direction in ("SHORT", "SELL"):
                 # Short: SL is above
                 if high >= trade.stop_loss:
-                    exit_reason = "CLOSED_TRAIL" if atr > 0 else "CLOSED_SL"
+                    exit_reason = "CLOSED_TRAIL" if self._was_stop_trailed(trade) else "CLOSED_SL"
                     fill = self._stop_fill_price(trade.direction, trade.stop_loss, bar_open)
                     self._close_trade(trade, fill, exit_reason)
                     closed.append(trade)
@@ -2207,8 +2221,14 @@ class PaperTradingEngine:
                 quantity=float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0),
                 symbol=str(trade.symbol),
                 signal_type=str(getattr(trade, "signal_type", "") or ""),
+                include_crypto_ref=True,
             )
-            trade.estimated_costs = round(float(cost_est["total_cost"]), 2)
+            cost_total_native = float(cost_est["total_cost"])
+            qc_up = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
+            if qc_up != "INR" and fx_rate_exit > 0 and cost_total_native > 0:
+                trade.estimated_costs = float(quantize_inr(to_decimal(cost_total_native) * to_decimal(fx_rate_exit)))
+            else:
+                trade.estimated_costs = round(cost_total_native, 2)
             trade.cost_profile = str(cost_est["profile"])
             trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
         except Exception as cost_err:

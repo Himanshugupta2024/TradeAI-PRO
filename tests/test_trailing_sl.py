@@ -86,6 +86,34 @@ class TestTrailingStopManager:
         assert sl1 > 90   # BUY tightened
         assert sl2 < 210  # SELL tightened
 
+    def test_no_premature_tightening_before_breakeven_long_and_short(self):
+        """Replicates live #263 (MFE=0) and #256 (MFE=0.15R): wider SL stays intact until >= 1 ATR profit."""
+        tsm = self._manager()
+        # LONG: entry 100, wide SL 90 (10 pts = 3.33 ATR), atr=3 -> 2*ATR=6 would choke to 94 on tick 1 without BE gate!
+        tsm.register(trade_id=10, direction="LONG", entry=100.0, sl=90.0, atr=3.0)
+        assert tsm.update(10, "LONG", current_high=100.0, current_low=99.5, atr=3.0) == 90.0
+        assert tsm.update(10, "LONG", current_high=101.5, current_low=99.0, atr=3.0) == 90.0  # +0.5 ATR < 1.0
+        # Once profit >= 1.0 ATR (103.5), BE triggers and SL tightens to >= 100.0
+        assert tsm.update(10, "LONG", current_high=103.5, current_low=101.0, atr=3.0) >= 100.0
+
+        # SHORT: entry 150, wide SL 160, atr=3 -> MFE=0.15R must NOT tighten to 156
+        tsm.register(trade_id=11, direction="SHORT", entry=150.0, sl=160.0, atr=3.0)
+        assert tsm.update(11, "SHORT", current_high=151.0, current_low=148.5, atr=3.0) == 160.0
+        assert tsm.update(11, "SHORT", current_high=149.0, current_low=146.5, atr=3.0) <= 150.0
+
+    def test_was_stop_trailed_distinguishes_closed_sl_vs_closed_trail(self):
+        from types import SimpleNamespace
+        from agents.execution.paper_trading import PaperTradingEngine
+
+        unmoved_long = SimpleNamespace(direction="LONG", initial_stop_loss=1075.6, stop_raw=1075.6, stop_loss=1075.6)
+        moved_long = SimpleNamespace(direction="LONG", initial_stop_loss=1075.6, stop_raw=1075.6, stop_loss=1080.0)
+        unmoved_short = SimpleNamespace(direction="SHORT", initial_stop_loss=151.1, stop_raw=151.1, stop_loss=151.1)
+        moved_short = SimpleNamespace(direction="SHORT", initial_stop_loss=151.1, stop_raw=151.1, stop_loss=149.99)
+        assert PaperTradingEngine._was_stop_trailed(unmoved_long) is False
+        assert PaperTradingEngine._was_stop_trailed(moved_long) is True
+        assert PaperTradingEngine._was_stop_trailed(unmoved_short) is False
+        assert PaperTradingEngine._was_stop_trailed(moved_short) is True
+
 
 def test_trailing_sl_tighten_short_and_clamp_before_target(monkeypatch):
     """tighten_to must work for SHORT and trailing SL must never cross target."""

@@ -63,6 +63,21 @@ class TestEstimate:
         assert est["profile"] == "NONE"
         assert est["total_cost"] == 0.0
 
+    def test_crypto_ref_opt_in_charges_taker_bps_and_skips_forex(self):
+        est = estimate_trade_costs(
+            entry_price=50000.0, exit_price=50000.0, quantity=0.1,
+            symbol="BTC/USDT", include_crypto_ref=True,
+        )
+        assert est["profile"] == "CRYPTO_ESTIMATED_REF"
+        assert est["roundtrip_bps"] == 20.0
+        assert abs(est["total_cost"] - 10.0) < 1e-6  # 5000 * 20 bps = 10.0 USDT
+        fx = estimate_trade_costs(
+            entry_price=1.10, exit_price=1.10, quantity=1000.0,
+            symbol="EUR/USD", include_crypto_ref=True,
+        )
+        assert fx["profile"] == "NONE"
+        assert fx["total_cost"] == 0.0
+
     def test_zero_quantity_is_safe(self):
         est = estimate_trade_costs(
             entry_price=100.0, exit_price=100.0, quantity=0.0,

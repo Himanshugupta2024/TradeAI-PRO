@@ -133,7 +133,7 @@ class AutonomousExecutionDaemon:
 
     def __init__(
         self,
-        max_positions: int = 8,
+        max_positions: int = 5,
         min_qs_score: float = 50.0,
         min_ai_confidence: float = 40.0,
         max_portfolio_heat: float = 0.15,
@@ -144,6 +144,20 @@ class AutonomousExecutionDaemon:
         self._default_min_qs_score: float = float(os.getenv("AUTONOMOUS_MIN_QS_SCORE", str(min_qs_score)))
         self._default_min_ai_confidence: float = float(
             os.getenv("AUTONOMOUS_MIN_AI_CONFIDENCE", str(min_ai_confidence))
+        )
+        self.cost_filter_enabled: bool = os.getenv(
+            "AUTONOMOUS_COST_FILTER_ENABLED",
+            str(getattr(settings, "AUTONOMOUS_COST_FILTER_ENABLED", True)),
+        ).strip().lower() in ("1", "true", "yes", "on")
+        self.max_cost_r: float = float(
+            os.getenv("AUTONOMOUS_MAX_COST_R", str(getattr(settings, "AUTONOMOUS_MAX_COST_R", 0.20)))
+        )
+        raw_q = os.getenv(
+            "AUTONOMOUS_QUARANTINED_STRATEGIES",
+            str(getattr(settings, "AUTONOMOUS_QUARANTINED_STRATEGIES", "PDH_BREAKOUT,EMA")),
+        )
+        self.quarantined_strategies: frozenset[str] = frozenset(
+            s.strip().upper() for s in str(raw_q or "").split(",") if s.strip()
         )
         self.max_portfolio_heat: float = max_portfolio_heat
         self._max_log_entries: int = 100
@@ -537,6 +551,50 @@ class AutonomousExecutionDaemon:
             ai_conf = float(sig.get("confidence", sig.get("ai_confidence", 0.0)))
             strategy_name = str(sig.get("strategy", sig.get("signal_type", "AUTONOMOUS")))
 
+            # Config-switched strategy quarantine (shadow-logged, never silently dropped)
+            if strategy_name.strip().upper() in getattr(self, "quarantined_strategies", frozenset()):
+                self._record_gate_block(symbol, norm_dir, entry, sl, tp, "GATE_STRATEGY_QUARANTINED", cand_regime)
+                self.record_decision(
+                    action="SKIPPED",
+                    symbol=symbol,
+                    direction=norm_dir,
+                    price=entry,
+                    reason=f"Strategy {strategy_name.upper()} quarantined via AUTONOMOUS_QUARANTINED_STRATEGIES",
+                    qs_score=qs_score,
+                    ai_confidence=ai_conf,
+                )
+                continue
+
+            # Cost-R guardrail: block high-drag setups using full RT fee+spread+slippage breakdown
+            if bool(getattr(self, "cost_filter_enabled", True)):
+                _risk_dist_cost = abs(entry - sl)
+                if _risk_dist_cost > 0:
+                    try:
+                        from agents.execution.contract_specs import compute_roundtrip_cost_breakdown
+
+                        _bd = compute_roundtrip_cost_breakdown(symbol)
+                        _cost_r = (float(_bd.get("total_frac_rt") or 0.0) * entry) / _risk_dist_cost
+                        _max_cr = float(getattr(self, "max_cost_r", 0.20))
+                        if _cost_r > _max_cr + 1e-12:
+                            self._record_gate_block(
+                                symbol, norm_dir, entry, sl, tp, "GATE_COST_R_EXCEEDS_MAX", cand_regime
+                            )
+                            self.record_decision(
+                                action="SKIPPED",
+                                symbol=symbol,
+                                direction=norm_dir,
+                                price=entry,
+                                reason=(
+                                    f"COST_R_EXCEEDS_MAX: est. {_cost_r:.3f}R "
+                                    f"({_bd.get('total_bps_rt', 0)} bps RT) > {_max_cr:.2f}R max"
+                                ),
+                                qs_score=qs_score,
+                                ai_confidence=ai_conf,
+                            )
+                            continue
+                    except Exception as _cost_chk_err:
+                        log.debug("[Autonomous] Cost-R check skipped for %s: %s", symbol, _cost_chk_err)
+
             # Consult closed-loop learning policy adjustments (graceful fallback if unavailable)
             policy_adj: dict[str, Any] = {}
             try:
@@ -867,13 +925,19 @@ class AutonomousExecutionDaemon:
         if refresh_feed and not self._decision_log_overridden:
             self.sync_decision_log(force=True)
         open_count = len(engine.open_trades) if engine else 0
+        from agents.execution.dynamic_sl_tp import get_rule_switches as _get_rule_switches
+        qs_gating_on = not bool(_get_rule_switches().get("disable_quality_score_gating", True))
         return {
             "enabled": self.enabled,
             "mode": "100% Autonomous Zero-Click",
             "max_positions": self.max_positions,
             "open_positions": open_count,
             "min_qs_score": self.min_qs_score,
+            "qs_gating_enabled": qs_gating_on,
             "min_ai_confidence": self.min_ai_confidence,
+            "cost_filter_enabled": bool(getattr(self, "cost_filter_enabled", True)),
+            "max_cost_r": float(getattr(self, "max_cost_r", 0.20)),
+            "quarantined_strategies": sorted(getattr(self, "quarantined_strategies", frozenset())),
             "last_scan_time": self._last_scan_time,
             "last_eod_review": self.last_eod_review_date,
             "recent_decisions_count": len(self._decision_log),

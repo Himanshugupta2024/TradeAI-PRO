@@ -200,6 +200,26 @@ def test_format_lifecycle_event_html_and_pytest_leak_guard(monkeypatch):
     assert "High cost drag" in html_tp1
     assert "#pa-abcdef1" in html_tp1
 
+    # 2b. Live #609d09239a shape: QS labeled unvalidated & full 34bps 0.27R triggers warning
+    q_alert = dict(
+        tp1_alert,
+        id="609d09239a",
+        direction="SHORT",
+        status="PENDING",
+        entry=47923.61,
+        original_sl=48526.97,
+        current_sl=48526.97,
+        tp1=46928.33,
+        tp2=46716.89,
+        quality_score=92.0,
+        cost_r=0.159,
+        full_cost_r=0.27,
+        cost_assessment={"full_cost_r": 0.27, "full_cost_bps_rt": 34.0},
+    )
+    html_q = tg.format_lifecycle_event_html(q_alert, {"type": "REGISTERED", "timestamp": "2026-12-30T04:55:10Z"})
+    assert "QS 92 (not validated)" in html_q
+    assert "High cost drag: 0.27R (34 bps est. RT)" in html_q
+
     # 3. Closed SL_HIT shows exit price, pts, Gross R, Net* R, and Rem 0%
     sl_alert = {
         "id": "pa-sl01",

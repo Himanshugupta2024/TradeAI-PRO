@@ -1450,9 +1450,12 @@ FOREX_AUTO_EXECUTE = os.getenv("FOREX_AUTO_EXECUTE", "true").lower() in ("1", "t
 
 # ── Autonomous Self-Learning Execution Daemon ─────────────────────────────────
 AUTONOMOUS_TRADING_ENABLED = os.getenv("AUTONOMOUS_TRADING_ENABLED", "true").lower() in ("1", "true", "yes")
-AUTONOMOUS_MAX_POSITIONS = int(os.getenv("AUTONOMOUS_MAX_POSITIONS", "8"))
+AUTONOMOUS_MAX_POSITIONS = int(os.getenv("AUTONOMOUS_MAX_POSITIONS", "5"))
 AUTONOMOUS_MIN_QS_SCORE = float(os.getenv("AUTONOMOUS_MIN_QS_SCORE", "50.0"))
 AUTONOMOUS_MIN_AI_CONFIDENCE = float(os.getenv("AUTONOMOUS_MIN_AI_CONFIDENCE", "40.0"))
+AUTONOMOUS_COST_FILTER_ENABLED = os.getenv("AUTONOMOUS_COST_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
+AUTONOMOUS_MAX_COST_R = float(os.getenv("AUTONOMOUS_MAX_COST_R", "0.20"))
+AUTONOMOUS_QUARANTINED_STRATEGIES = os.getenv("AUTONOMOUS_QUARANTINED_STRATEGIES", "PDH_BREAKOUT,EMA")
 
 # ── Position Sizing & Margin Bounds ──────────────────────────────────────────
 MAX_POSITION_LEVERAGE: float = float(os.getenv("MAX_POSITION_LEVERAGE", "0.25"))

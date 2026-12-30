@@ -50,9 +50,11 @@ class TrailingStopManager:
         trailing_atr_mult: float = settings.TRAILING_ATR_MULTIPLIER,
         breakeven_atr_threshold: float = settings.BREAKEVEN_ATR_THRESHOLD,
         state_file: str = TRAILING_STATE_FILE,
+        trail_only_after_be: bool = True,
     ):
         self.trailing_atr_mult = trailing_atr_mult
         self.breakeven_threshold = breakeven_atr_threshold
+        self.trail_only_after_be = bool(trail_only_after_be)
         self._states: dict[int, TrailingState] = {}
         self._state_file = state_file
         self._state_key = f"trailing_sl_state:{self._state_file}"
@@ -122,12 +124,13 @@ class TrailingStopManager:
                     log.info("🔒 Trade #%d break-even triggered: SL → %.2f", trade_id, state.current_sl)
 
             candidates = []
-            if mode_u == "EMA20" and ema20 is not None and ema20 > 0:
-                candidates.append(float(ema20))
-            elif mode_u == "STRUCTURE" and swing_stop is not None and swing_stop > 0:
-                candidates.append(float(swing_stop))
-            else:
-                candidates.append(favorable_price - (self.trailing_atr_mult * atr))
+            if (not getattr(self, "trail_only_after_be", True)) or state.breakeven_triggered:
+                if mode_u == "EMA20" and ema20 is not None and ema20 > 0:
+                    candidates.append(float(ema20))
+                elif mode_u == "STRUCTURE" and swing_stop is not None and swing_stop > 0:
+                    candidates.append(float(swing_stop))
+                else:
+                    candidates.append(favorable_price - (self.trailing_atr_mult * atr))
             # Never loosen: only tighten if candidate exceeds current_sl
             for cand in candidates:
                 if cand > state.current_sl:
@@ -153,12 +156,13 @@ class TrailingStopManager:
                     log.info("🔒 Trade #%d break-even triggered: SL → %.2f", trade_id, state.current_sl)
 
             candidates = []
-            if mode_u == "EMA20" and ema20 is not None and ema20 > 0:
-                candidates.append(float(ema20))
-            elif mode_u == "STRUCTURE" and swing_stop is not None and swing_stop > 0:
-                candidates.append(float(swing_stop))
-            else:
-                candidates.append(favorable_price + (self.trailing_atr_mult * atr))
+            if (not getattr(self, "trail_only_after_be", True)) or state.breakeven_triggered:
+                if mode_u == "EMA20" and ema20 is not None and ema20 > 0:
+                    candidates.append(float(ema20))
+                elif mode_u == "STRUCTURE" and swing_stop is not None and swing_stop > 0:
+                    candidates.append(float(swing_stop))
+                else:
+                    candidates.append(favorable_price + (self.trailing_atr_mult * atr))
             for cand in candidates:
                 if cand < state.current_sl:
                     state.current_sl = cand

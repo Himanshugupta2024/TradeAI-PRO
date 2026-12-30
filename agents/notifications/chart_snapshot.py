@@ -434,8 +434,8 @@ def _render_with_pillow(
     else:
         lo_p, hi_p = 0.0, 1.0
     raw_span = max(hi_p - lo_p, max(hi_p * 0.002, 1e-8))
-    lo_p -= raw_span * 0.11
-    hi_p += raw_span * 0.11
+    lo_p -= raw_span * 0.12
+    hi_p += raw_span * 0.17
     span = max(hi_p - lo_p, 1e-8)
 
     def py(price: float) -> float:

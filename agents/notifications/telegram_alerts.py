@@ -281,14 +281,21 @@ def format_lifecycle_event_html(alert: dict, ev: Optional[dict] = None) -> str:
         ctx_parts.append(f"Regime: {reg}")
     qs = alert.get("quality_score")
     if isinstance(qs, (int, float)) and float(qs) > 0:
-        ctx_parts.append(f"QS {float(qs):.0f}")
+        ctx_parts.append(f"QS {float(qs):.0f} (not validated)")
     if ctx_parts:
         lines.append("⚙️ " + html.escape(" | ".join(ctx_parts)))
 
-    if cost_r_val is not None and cost_r_val > 0.20:
-        bps_txt = f" ({cost_bps_val:.0f} bps fee)" if cost_bps_val is not None else ""
+    ca = alert.get("cost_assessment") if isinstance(alert.get("cost_assessment"), dict) else {}
+    full_cr_raw = alert.get("full_cost_r")
+    if full_cr_raw is None:
+        full_cr_raw = ca.get("full_cost_r")
+    warn_cost_r = float(full_cr_raw) if isinstance(full_cr_raw, (int, float)) else cost_r_val
+    warn_bps = ca.get("full_cost_bps_rt") if isinstance(full_cr_raw, (int, float)) else cost_bps_val
+    if warn_cost_r is not None and warn_cost_r > 0.20:
+        bps_label = "bps est. RT" if isinstance(full_cr_raw, (int, float)) else "bps fee"
+        bps_txt = f" ({float(warn_bps):.0f} {bps_label})" if warn_bps is not None else ""
         sl_txt = f" · SL {sl_pct:.2f}%" if sl_pct is not None else ""
-        lines.append(f"⚠️ <i>High cost drag: {cost_r_val:.2f}R{html.escape(bps_txt)}{html.escape(sl_txt)}</i>")
+        lines.append(f"⚠️ <i>High cost drag: {warn_cost_r:.2f}R{html.escape(bps_txt)}{html.escape(sl_txt)}</i>")
 
     aid_short = str(alert.get("id") or "").strip()[:10]
     ts_str = _fmt_event_ist(ev.get("timestamp") or alert.get("updated_at") or alert.get("created_at"))
