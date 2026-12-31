@@ -830,11 +830,18 @@ def read_lifecycle_risk_snapshot(now_utc: Optional[datetime] = None) -> Dict[str
     closed_statuses = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT"}
 
     open_count = 0
+    open_alerts_detail: List[Dict[str, Any]] = []
     closed_today: List[Tuple[datetime, str, Optional[float], Optional[float], Optional[float]]] = []
     for a in alerts:
         st = str(a.get("status") or "").strip().upper()
         if st in open_statuses:
             open_count += 1
+            open_alerts_detail.append({
+                "symbol": str(a.get("symbol") or "").strip().upper(),
+                "market": str(a.get("market") or "").strip().upper(),
+                "direction": str(a.get("direction") or "LONG").strip().upper(),
+                "risk_pct": float(a["risk_pct"]) if a.get("risk_pct") not in (None, "") else None,
+            })
             continue
         if st not in closed_statuses:
             continue
@@ -872,6 +879,7 @@ def read_lifecycle_risk_snapshot(now_utc: Optional[datetime] = None) -> Dict[str
 
     return {
         "open_alerts_count": open_count,
+        "open_alerts_detail": open_alerts_detail,
         "consecutive_losses_today": consec_losses,
         "daily_loss_inr_est": round(daily_loss_inr, 2),
         "total_alerts": len(alerts),

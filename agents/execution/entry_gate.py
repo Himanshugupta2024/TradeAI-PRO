@@ -101,9 +101,44 @@ def read_live_combined_risk_state() -> Dict[str, Any]:
     # Tracker 2: paper_signal_lifecycle:v1 (strict read — raises on DB error)
     lc = read_lifecycle_risk_snapshot()
 
-    engine_open = len(list(open_trades))
+    engine_open_list = list(open_trades)
+    engine_open = len(engine_open_list)
     alert_open = int(lc.get("open_alerts_count") or 0)
     total_open = engine_open + alert_open
+
+    open_positions_detail: List[Dict[str, Any]] = []
+    for t in engine_open_list:
+        t_sym = str(getattr(t, "symbol", None) or (t.get("symbol") if isinstance(t, dict) else "") or "").strip().upper()
+        t_dir = str(getattr(t, "direction", None) or (t.get("direction") if isinstance(t, dict) else "") or "LONG").strip().upper()
+        t_mkt = str(getattr(t, "asset_class", None) or (t.get("asset_class") if isinstance(t, dict) else "") or "").strip().upper()
+        t_risk = getattr(t, "risk_pct", None) if not isinstance(t, dict) else t.get("risk_pct")
+        if t_risk is None:
+            try:
+                en_f = float(getattr(t, "entry_price", None) or (t.get("entry_price") if isinstance(t, dict) else 0.0) or 0.0)
+                sl_f = float(getattr(t, "stop_loss", None) or (t.get("stop_loss") if isinstance(t, dict) else 0.0) or 0.0)
+                qty_f = float(getattr(t, "quantity", None) or (t.get("quantity") if isinstance(t, dict) else 0.0) or 0.0)
+                fx_f = float(getattr(t, "fx_rate_entry", None) or (t.get("fx_rate_entry") if isinstance(t, dict) else 1.0) or 1.0)
+                if fx_f <= 0 or t_mkt == "EQUITY":
+                    fx_f = 1.0
+                if en_f > 0 and sl_f > 0 and qty_f > 0 and engine_cap > 0:
+                    t_risk = round((abs(en_f - sl_f) * qty_f * fx_f / engine_cap) * 100.0, 4)
+            except Exception:
+                t_risk = None
+        if t_sym:
+            open_positions_detail.append({
+                "symbol": t_sym,
+                "direction": "LONG" if t_dir in ("LONG", "BUY") else "SHORT",
+                "market": t_mkt,
+                "risk_pct": float(t_risk) if t_risk is not None else None,
+            })
+    for a_det in (lc.get("open_alerts_detail") or []):
+        if isinstance(a_det, dict) and a_det.get("symbol"):
+            open_positions_detail.append({
+                "symbol": str(a_det["symbol"]).strip().upper(),
+                "direction": "LONG" if str(a_det.get("direction") or "LONG").upper() in ("LONG", "BUY") else "SHORT",
+                "market": str(a_det.get("market") or "").strip().upper(),
+                "risk_pct": float(a_det["risk_pct"]) if a_det.get("risk_pct") is not None else None,
+            })
 
     engine_consec = int(rs.get("consecutive_losses") or 0)
     alert_consec = int(lc.get("consecutive_losses_today") or 0)
@@ -118,6 +153,7 @@ def read_live_combined_risk_state() -> Dict[str, Any]:
         "engine_open": engine_open,
         "alerts_open": alert_open,
         "open_positions_count": total_open,
+        "open_positions_detail": open_positions_detail,
         "max_open_positions": max_open,
         "engine_consecutive_losses": engine_consec,
         "alerts_consecutive_losses": alert_consec,
@@ -173,6 +209,30 @@ def _maybe_record_shadow(
         return False
 
 
+_CRYPTO_MAJOR_CLUSTER = frozenset({"BTC", "ETH", "SOL"})
+
+
+def _crypto_cluster_base(symbol: str) -> Optional[str]:
+    s = str(symbol or "").strip().upper().replace("/", "").replace("-", "").replace("_", "")
+    for base in _CRYPTO_MAJOR_CLUSTER:
+        if s == base or s == f"{base}USDT" or s == f"{base}USD" or s == f"{base}USDC" or s == f"{base}PERP":
+            return base
+    return None
+
+
+def _max_crypto_cluster_risk_pct() -> float:
+    try:
+        from config.market_rules import load_price_limits_config
+
+        cfg = load_price_limits_config()
+        pl = cfg.get("portfolio_limits") if isinstance(cfg, dict) else None
+        if isinstance(pl, dict) and pl.get("max_crypto_cluster_risk_pct") is not None:
+            return float(pl["max_crypto_cluster_risk_pct"])
+    except Exception:
+        pass
+    return 1.0
+
+
 def evaluate_entry_gate(
     *,
     symbol: str,
@@ -192,12 +252,14 @@ def evaluate_entry_gate(
     news_available: Optional[bool] = None,
     require_news_feed: bool = False,
     open_positions_count: Optional[int] = None,
+    open_positions_detail: Optional[List[Dict[str, Any]]] = None,
     max_open_positions: Optional[int] = None,
     consecutive_losses: Optional[int] = None,
     max_consecutive_losses: Optional[int] = None,
     daily_loss_pct: Optional[float] = None,
     daily_loss_limit_pct: Optional[float] = None,
     circuit_breaker_active: Optional[bool] = None,
+    max_crypto_cluster_risk_pct: Optional[float] = None,
     read_live_risk_state: bool = True,
     risk_state_reader: Optional[Callable[[], Dict[str, Any]]] = None,
     rule_overrides: Optional[Dict[str, Any]] = None,
@@ -245,6 +307,8 @@ def evaluate_entry_gate(
                 raise RuntimeError("risk_state_reader returned non-dict")
             if open_positions_count is None:
                 open_positions_count = int(live_state["open_positions_count"])
+            if open_positions_detail is None and isinstance(live_state.get("open_positions_detail"), list):
+                open_positions_detail = list(live_state["open_positions_detail"])
             if max_open_positions is None:
                 max_open_positions = int(live_state.get("max_open_positions") or 5)
             if consecutive_losses is None:
@@ -352,6 +416,38 @@ def evaluate_entry_gate(
             f"DAILY_LOSS_LIMIT_HIT: daily loss {float(daily_loss_pct):.2f}% >= {float(daily_loss_limit_pct):.2f}% limit.",
         )
 
+    # 7. Hard BTC/ETH/SOL same-direction combined risk cap (> 1.0% -> NO_TRADE block)
+    cluster_cap = float(
+        max_crypto_cluster_risk_pct
+        if max_crypto_cluster_risk_pct is not None
+        else _max_crypto_cluster_risk_pct()
+    )
+    cand_cluster_base = _crypto_cluster_base(symbol)
+    crypto_cluster_risk_pct: Optional[float] = None
+    if cand_cluster_base is not None and cluster_cap > 0 and open_positions_detail is not None:
+        cand_dir_norm = "LONG" if dir_u in ("LONG", "BUY") else "SHORT"
+        existing_cluster_risk = 0.0
+        for p in open_positions_detail:
+            if not isinstance(p, dict):
+                continue
+            p_base = _crypto_cluster_base(p.get("symbol", ""))
+            if p_base is None:
+                continue
+            p_dir = "LONG" if str(p.get("direction") or "LONG").upper() in ("LONG", "BUY") else "SHORT"
+            if p_dir != cand_dir_norm:
+                continue
+            p_r = p.get("risk_pct")
+            existing_cluster_risk += float(p_r) if (p_r is not None and float(p_r) > 0) else default_cap
+        cand_eff_risk = float(risk_pct) if (risk_pct is not None and float(risk_pct) > 0) else eff_risk_cap
+        crypto_cluster_risk_pct = round(existing_cluster_risk + cand_eff_risk, 4)
+        if crypto_cluster_risk_pct > cluster_cap + 1e-6:
+            _block(
+                "CRYPTO_CLUSTER_RISK_CAP",
+                f"CRYPTO_CLUSTER_RISK_CAP: combined BTC/ETH/SOL {cand_dir_norm} risk "
+                f"{crypto_cluster_risk_pct:.2f}% > {cluster_cap:.2f}% hard limit "
+                f"(existing {existing_cluster_risk:.2f}% + candidate {cand_eff_risk:.2f}%).",
+            )
+
     allowed = len(reasons) == 0
     shadow_recorded = False
     if not allowed:
@@ -374,6 +470,8 @@ def evaluate_entry_gate(
         "reasons": reasons,
         "risk_pct_cap": eff_risk_cap,
         "default_risk_pct": default_cap,
+        "crypto_cluster_risk_pct": crypto_cluster_risk_pct,
+        "max_crypto_cluster_risk_pct": cluster_cap,
         "news_action": news_action,
         "backtest_edge": edge_info,
         "cost_assessment": cost_assessment,

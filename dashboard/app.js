@@ -3293,9 +3293,10 @@ async function loadOverviewFast() {
 
         if (data && data.status === 'ok') {
 
-            if (data.capital !== undefined) {
+            const ovEq = data.total_equity != null ? Number(data.total_equity) : (data.capital != null ? Number(data.capital) : null);
+            if (ovEq != null && Number.isFinite(ovEq)) {
                 const capEl = document.getElementById('statCapital');
-                if (capEl) capEl.textContent = _fmtMoney(data.capital);
+                if (capEl) capEl.textContent = _fmtMoney(ovEq);
             }
             if (data.initial_capital !== undefined) {
                 const seedEl = document.getElementById('statCapitalSeed');
@@ -3693,17 +3694,24 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
     if (_lastStatsData && _freshOpenVal) {
         const freshOpen = Array.isArray(_freshOpenVal.open_trades) ? _freshOpenVal.open_trades : [];
         const freshSummary = _freshOpenVal.summary || {};
+        // Never let /api/paper/open overwrite authoritative ledger equity when /api/stats failed (e.g. HTTP 429).
+        const hasFreshStats = statsResult.status === 'fulfilled' && statsResult.value;
         _lastStatsData = {
             ..._lastStatsData,
             open_trades: freshOpen.length,
             unrealized_pnl: freshSummary.unrealized_pnl ?? _lastStatsData.unrealized_pnl,
-            total_equity: freshSummary.total_equity ?? _lastStatsData.total_equity,
-            capital: freshSummary.total_equity ?? _lastStatsData.capital,
+            total_equity: hasFreshStats ? (_lastStatsData.total_equity ?? freshSummary.total_equity) : _lastStatsData.total_equity,
+            capital: hasFreshStats ? (_lastStatsData.capital ?? freshSummary.total_equity) : _lastStatsData.capital,
             cash_capital: freshSummary.cash_capital ?? _lastStatsData.cash_capital,
         };
     }
     if (_lastStatsData) {
         updateStatsStrip(_lastStatsData);
+    } else {
+        const capEl = document.getElementById('statCapital');
+        if (capEl && (!capEl.textContent || capEl.textContent.includes('1,00,000'))) {
+            capEl.textContent = 'Loading…';
+        }
     }
 
 
@@ -9280,8 +9288,9 @@ function updateStatsStrip(stats) {
         }
     }
 
-    let cap = stats && (stats.total_equity != null ? Number(stats.total_equity) : (stats.capital != null ? Number(stats.capital) : Number(stats.initial_capital)));
-    if (u !== 0) {
+    // Never substitute initial_capital as live equity during loading/429 errors.
+    let cap = stats && (stats.total_equity != null ? Number(stats.total_equity) : (stats.capital != null ? Number(stats.capital) : null));
+    if (cap != null && !isNaN(cap) && u !== 0) {
         const cashCap = stats && (stats.cash_capital != null ? Number(stats.cash_capital) : (stats.capital != null ? Number(stats.capital) : null));
         if (cashCap != null && Math.abs(cap - cashCap) < 1.0) {
             cap = cashCap + u;
@@ -9289,7 +9298,7 @@ function updateStatsStrip(stats) {
     }
 
     const capEl = document.getElementById('statCapital');
-    if (capEl) capEl.textContent = cap != null && !isNaN(cap) ? fmt(cap) : '—';
+    if (capEl) capEl.textContent = cap != null && !isNaN(cap) ? fmt(cap) : 'Loading…';
 
     const seedEl = document.getElementById('statCapitalSeed');
     if (seedEl && stats && stats.initial_capital != null) {

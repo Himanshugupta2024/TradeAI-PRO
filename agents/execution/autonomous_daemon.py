@@ -737,12 +737,84 @@ class AutonomousExecutionDaemon:
                     global_used += 1
         executed_trades = []
 
+        from agents.execution.entry_gate import evaluate_entry_gate
+
         for cand in selected:
             try:
                 from agents.ai_engine.calibrator import probability_from_signal
                 _p_cal, _p_src = probability_from_signal(cand)
             except Exception:
                 _p_cal, _p_src = None, "calibrator_unavailable"
+
+            # Enforce unified fail-closed entry gate (15m block, negative-edge veto, BTC/ETH/SOL >1% cluster cap, combined risk)
+            _cand_ac, _, _ = resolve_instrument_identity(cand["symbol"])
+            _mkt_map = {"EQUITY": "NSE", "CRYPTO": "CRYPTO", "FOREX": "FOREX", "COMMODITY": "COMMODITY", "FUTURES": "FUTURES"}
+            _c_mkt = _mkt_map.get(str(_cand_ac or "").upper(), "NSE")
+            _c_tf = str(cand.get("timeframe") or "1h").strip().lower()
+            _c_en = float(cand.get("entry") or 0.0)
+            _c_sl = float(cand.get("sl") or 0.0)
+            _c_tp = float(cand.get("tp") or 0.0)
+            _c_rr = (abs(_c_tp - _c_en) / abs(_c_en - _c_sl)) if abs(_c_en - _c_sl) > 0 else 0.0
+
+            def _daemon_risk_reader(_eng=engine) -> dict:
+                from agents.execution.signal_lifecycle import read_lifecycle_risk_snapshot
+
+                base_rs = _eng.get_risk_state()
+                lc = read_lifecycle_risk_snapshot()
+                open_list = list(getattr(_eng, "open_trades", []) or [])
+                cap_v = float(getattr(_eng, "capital", 0.0) or getattr(_eng, "initial_capital", 0.0) or 1.0)
+                detail = []
+                for t in open_list:
+                    t_sym = str(getattr(t, "symbol", "") or "").upper()
+                    t_dir = str(getattr(t, "direction", "LONG") or "LONG").upper()
+                    t_ac = str(getattr(t, "asset_class", "") or "").upper()
+                    t_en = float(getattr(t, "entry_price", 0.0) or 0.0)
+                    t_sl = float(getattr(t, "stop_loss", 0.0) or 0.0)
+                    t_qty = float(getattr(t, "quantity", 0.0) or 0.0)
+                    t_fx = float(getattr(t, "fx_rate_entry", 1.0) or 1.0)
+                    if t_fx <= 0 or t_ac == "EQUITY":
+                        t_fx = 1.0
+                    t_rp = round((abs(t_en - t_sl) * t_qty * t_fx / cap_v) * 100.0, 4) if (t_en > 0 and t_sl > 0 and t_qty > 0 and cap_v > 0) else None
+                    if t_sym:
+                        detail.append({"symbol": t_sym, "direction": t_dir, "market": t_ac, "risk_pct": t_rp})
+                for ad in (lc.get("open_alerts_detail") or []):
+                    if isinstance(ad, dict) and ad.get("symbol"):
+                        detail.append(dict(ad))
+                return {
+                    "open_positions_count": len(open_list) + int(lc.get("open_alerts_count") or 0),
+                    "open_positions_detail": detail,
+                    "max_open_positions": int(base_rs.get("max_open_positions") or self.max_positions or 5),
+                    "consecutive_losses": max(int(base_rs.get("consecutive_losses") or 0), int(lc.get("consecutive_losses_today") or 0)),
+                    "max_consecutive_losses": int(base_rs.get("max_consecutive_losses") or 3),
+                    "daily_loss_pct": float(base_rs.get("daily_loss_pct") or 0.0),
+                    "daily_loss_limit_pct": float(base_rs.get("daily_loss_limit_pct") or 3.0),
+                    "circuit_breaker_active": bool(base_rs.get("circuit_breaker_active", False)),
+                }
+
+            _gate = evaluate_entry_gate(
+                symbol=cand["symbol"],
+                market=_c_mkt,
+                direction=cand["direction"],
+                timeframe=_c_tf,
+                entry=_c_en,
+                sl=_c_sl,
+                tp1=_c_tp,
+                strategy=str(cand.get("strategy") or ""),
+                regime=str(cand.get("regime") or "UNKNOWN"),
+                rr_at_fill=_c_rr,
+                read_live_risk_state=True,
+                risk_state_reader=_daemon_risk_reader,
+            )
+            if not _gate["allowed"]:
+                self.record_decision(
+                    action="SKIP",
+                    symbol=cand["symbol"],
+                    direction=cand["direction"],
+                    price=_c_en,
+                    reason=_gate["reason"],
+                )
+                continue
+
             try:
                 trade = engine.execute(
                     symbol=cand["symbol"],

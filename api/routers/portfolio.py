@@ -518,6 +518,111 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
 
     engine = await _get_account_engine(account_id, force_sync=True)
 
+    # Explicit zero-capital safeguard before running entry gate (preserves clear rejection reason).
+    if float(getattr(engine, "capital", 0.0) or 0.0) <= 0.0:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "Insufficient capital to open a new paper trade (capital <= 0).",
+                "verdict": "NO_TRADE",
+                "code": "INSUFFICIENT_CAPITAL",
+                "risk_state": engine.get_risk_state(),
+            },
+        )
+
+    # Enforce unified fail-closed entry gate (15m block, negative-edge veto, fill R:R, BTC/ETH/SOL >1% cluster cap, combined risk)
+    from agents.execution.entry_gate import evaluate_entry_gate, read_live_combined_risk_state
+    from agents.execution.currency import resolve_instrument_identity
+
+    _ac_raw, _, _ = resolve_instrument_identity(symbol)
+    _mkt_map = {"EQUITY": "NSE", "CRYPTO": "CRYPTO", "FOREX": "FOREX", "COMMODITY": "COMMODITY", "FUTURES": "FUTURES"}
+    _gate_mkt = _mkt_map.get(str(_ac_raw or "").upper(), str(payload.get("market") or "NSE").upper())
+    _gate_tf = str(payload.get("timeframe") or "1h").strip().lower()
+    _risk_unit = abs(entry - stop_loss)
+    _rr_gross = (abs(target - entry) / _risk_unit) if _risk_unit > 0 else 0.0
+
+    def _acct_risk_reader() -> dict:
+        from agents.execution.signal_lifecycle import read_lifecycle_risk_snapshot
+        from agents.execution.runtime_controls import effective_float, effective_int
+        from config import settings as _cfg
+
+        base_rs = engine.get_risk_state()
+        if not isinstance(base_rs, dict):
+            raise RuntimeError("engine.get_risk_state() non-dict")
+        lc = read_lifecycle_risk_snapshot()
+        open_list = list(getattr(engine, "open_trades", []) or [])
+        cap_v = float(getattr(engine, "capital", 0.0) or getattr(engine, "initial_capital", 0.0) or 0.0)
+        if cap_v <= 0:
+            raise RuntimeError(f"engine.capital non-positive ({cap_v})")
+        detail = []
+        for t in open_list:
+            t_sym = str(getattr(t, "symbol", "") or "").upper()
+            t_dir = str(getattr(t, "direction", "LONG") or "LONG").upper()
+            t_ac = str(getattr(t, "asset_class", "") or "").upper()
+            t_en = float(getattr(t, "entry_price", 0.0) or 0.0)
+            t_sl = float(getattr(t, "stop_loss", 0.0) or 0.0)
+            t_qty = float(getattr(t, "quantity", 0.0) or 0.0)
+            t_fx = float(getattr(t, "fx_rate_entry", 1.0) or 1.0)
+            if t_fx <= 0 or t_ac == "EQUITY":
+                t_fx = 1.0
+            t_rp = round((abs(t_en - t_sl) * t_qty * t_fx / cap_v) * 100.0, 4) if (t_en > 0 and t_sl > 0 and t_qty > 0) else None
+            if t_sym:
+                detail.append({"symbol": t_sym, "direction": t_dir, "market": t_ac, "risk_pct": t_rp})
+        for ad in (lc.get("open_alerts_detail") or []):
+            if isinstance(ad, dict) and ad.get("symbol"):
+                detail.append(dict(ad))
+
+        today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+        dmap = getattr(engine, "_daily_pnl", {}) if isinstance(getattr(engine, "_daily_pnl", None), dict) else {}
+        eng_loss = abs(min(0.0, float(dmap.get(today_ist, 0.0) or 0.0)))
+        alt_loss = max(0.0, float(lc.get("daily_loss_inr_est") or 0.0))
+        raw_lim = base_rs.get("daily_loss_limit_pct")
+        if raw_lim is not None and float(raw_lim) > 0:
+            lim_f = float(raw_lim)
+            dl_lim_pct = lim_f * 100.0 if lim_f < 1.0 else lim_f
+        else:
+            dl_lim_pct = float(effective_float("DAILY_LOSS_LIMIT_PCT", float(getattr(_cfg, "DAILY_LOSS_LIMIT_PCT", 3.0) or 3.0)))
+
+        return {
+            "open_positions_count": len(open_list) + int(lc.get("open_alerts_count") or 0),
+            "open_positions_detail": detail,
+            "max_open_positions": int(base_rs.get("max_open_positions") or effective_int("PAPER_MAX_OPEN_GLOBAL", 5) or 5),
+            "consecutive_losses": max(int(base_rs.get("consecutive_losses") or 0), int(lc.get("consecutive_losses_today") or 0)),
+            "max_consecutive_losses": int(base_rs.get("max_consecutive_losses") or effective_int("MAX_CONSECUTIVE_LOSSES", 3) or 3),
+            "daily_loss_pct": round(((eng_loss + alt_loss) / cap_v) * 100.0, 4),
+            "daily_loss_limit_pct": round(dl_lim_pct, 4),
+            "circuit_breaker_active": bool(base_rs.get("circuit_breaker_active", False)),
+            "circuit_breaker_reason": str(base_rs.get("circuit_breaker_reason") or ""),
+        }
+
+    gate = await asyncio.to_thread(
+        evaluate_entry_gate,
+        symbol=symbol,
+        market=_gate_mkt,
+        direction=direction,
+        timeframe=_gate_tf,
+        entry=entry,
+        sl=stop_loss,
+        tp1=target,
+        strategy=strategy,
+        regime=regime,
+        rr_at_fill=_rr_gross,
+        read_live_risk_state=True,
+        risk_state_reader=_acct_risk_reader,
+    )
+    if not gate["allowed"]:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": gate["reason"],
+                "verdict": gate["verdict"],
+                "code": gate["code"],
+                "reasons": gate["reasons"],
+                "crypto_cluster_risk_pct": gate.get("crypto_cluster_risk_pct"),
+                "risk_state": engine.get_risk_state(),
+            },
+        )
+
     trade = engine.execute(
 
         symbol=symbol,
