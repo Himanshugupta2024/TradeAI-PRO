@@ -1069,11 +1069,19 @@
         const act = actBtn.getAttribute('data-ce-pa-act');
         if (!id || !act) return;
         try {
+          const _admHdr = (withJson) => {
+            const h = withJson ? { 'Content-Type': 'application/json' } : {};
+            try {
+              const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
+              if (k) h['X-Admin-Key'] = k;
+            } catch (_) {}
+            return h;
+          };
           let res;
-          if (act === 'check') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST' });
-          else if (act === 'be') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST' });
-          else if (act === 'close') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'MANUAL_EXIT' }) });
-          else if (act === 'del') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (act === 'check') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST', headers: _admHdr(false) });
+          else if (act === 'be') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST', headers: _admHdr(false) });
+          else if (act === 'close') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/close`, { method: 'POST', headers: _admHdr(true), body: JSON.stringify({ reason: 'MANUAL_EXIT' }) });
+          else if (act === 'del') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}`, { method: 'DELETE', headers: _admHdr(false) });
           const d = await res.json().catch(() => ({}));
           if (!res.ok) showMsg(d.detail || `Action failed (${res.status})`, false);
           else showMsg(`${act.toUpperCase()} completed (${id}).`, true);
@@ -1101,7 +1109,12 @@
         else window.location.hash = '#portfolio';
       } else if (cmd === 'checkAll') {
         try {
-          const res = await fetch(`${_ceApiBase()}/api/paper-alerts/check-all?limit=50`, { method: 'POST' });
+          const _hdr = {};
+          try {
+            const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
+            if (k) _hdr['X-Admin-Key'] = k;
+          } catch (_) {}
+          const res = await fetch(`${_ceApiBase()}/api/paper-alerts/check-all?limit=50`, { method: 'POST', headers: _hdr });
           showMsg(res.ok ? 'All open alerts checked against latest bars.' : `Check failed (${res.status})`, res.ok);
           await loadPaperAlerts();
         } catch (err) { showMsg(`Check error: ${err.message}`, false); }

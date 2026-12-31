@@ -5183,9 +5183,12 @@ async function _trackDrawnPosBox(box) {
     return;
   }
   try {
+    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+    const _hdrs = { 'Content-Type': 'application/json' };
+    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: _hdrs,
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
@@ -11226,9 +11229,12 @@ async function trackCurrentSignalCard() {
     }
   }
   try {
+    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+    const _hdrs = { 'Content-Type': 'application/json' };
+    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: _hdrs,
       body: JSON.stringify((() => {
         const entryNum = Number(_lastTradeBox.entry);
         const riskNum = Math.abs(entryNum - Number(_lastTradeBox.sl));
@@ -11271,9 +11277,18 @@ async function trackCurrentSignalCard() {
   }
 }
 
+function _paperAlertAdminHeaders(withJson = false) {
+  const h = withJson ? { 'Content-Type': 'application/json' } : {};
+  try {
+    const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
+    if (k) h['X-Admin-Key'] = k;
+  } catch (_) {}
+  return h;
+}
+
 async function checkPaperAlertUi(alertId) {
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/check`, { method: 'POST' });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/check`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     await loadPaperAlerts(false);
@@ -11284,7 +11299,7 @@ async function checkPaperAlertUi(alertId) {
 
 async function sendAlertTelegramUi(alertId) {
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/send-telegram`, { method: 'POST' });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/send-telegram`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
     const data = await res.json().catch(() => ({}));
     if (data.sent) {
       if (typeof showToast === 'function') showToast('Sent to Telegram!', 'success');
@@ -11308,7 +11323,7 @@ function sendLatestAlertTelegram() {
 
 async function deletePaperAlertUi(alertId) {
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}`, { method: 'DELETE' });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}`, { method: 'DELETE', headers: _paperAlertAdminHeaders(false) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await loadPaperAlerts(false);
   } catch (err) {
@@ -11318,7 +11333,7 @@ async function deletePaperAlertUi(alertId) {
 
 async function clearClosedAlertsUi() {
   try {
-    const res = await fetch(`${API}/api/paper-alerts`, { method: 'DELETE' });
+    const res = await fetch(`${API}/api/paper-alerts`, { method: 'DELETE', headers: _paperAlertAdminHeaders(false) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (typeof showToast === 'function') showToast(`Cleared ${data.removed_count || 0} closed alert(s)`, 'info');
@@ -11911,7 +11926,7 @@ async function closePaperAlertUi(alertId, sym, isPending = false) {
     const exitPx = isPending ? null : _getLivePriceForSym(sym);
     const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/close`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: _paperAlertAdminHeaders(true),
       body: JSON.stringify({ exit_price: exitPx, reason: isPending ? 'USER_CANCEL' : 'MANUAL_EXIT' }),
     });
     const data = await res.json().catch(() => ({}));
@@ -11925,7 +11940,7 @@ async function closePaperAlertUi(alertId, sym, isPending = false) {
 
 async function breakevenPaperAlertUi(alertId) {
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/breakeven`, { method: 'POST' });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/breakeven`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (typeof showToast === 'function') {
@@ -11978,9 +11993,12 @@ async function submitCustomPaperAlert(ev) {
   const prevBtnTxt = addBtn ? addBtn.textContent : 'Add Paper Trade';
   if (addBtn) { addBtn.disabled = true; addBtn.textContent = 'Adding…'; }
   try {
+    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+    const _hdrs = { 'Content-Type': 'application/json' };
+    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: _hdrs,
       body: JSON.stringify({
         symbol: v.sym,
         market: 'CRYPTO',

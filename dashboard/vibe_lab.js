@@ -47,14 +47,14 @@
     const ml = _esc(meta.mlStatus || 'ML GATED');
     const wf = _esc(meta.wfNote || 'Unvalidated heuristic scores labeled');
     const mlCls = ml === 'VALIDATED' ? 'bull' : 'warn';
-    const freshCls = fresh === 'LIVE' ? 'bull' : (fresh === 'UNAVAILABLE' ? 'bear' : 'warn');
+    const freshCls = fresh === 'LIVE' ? 'bull' : ((fresh === 'UNAVAILABLE' || fresh === 'STALE') ? 'bear' : 'warn');
     return `
-      <div class="vl-trust-strip" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 10px;margin:0 0 10px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--surface-2);font-size:0.68rem;color:var(--text-2);">
+      <div class="vl-trust-strip" data-vl-market="${_esc(meta.market || '')}" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 10px;margin:0 0 10px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--surface-2);font-size:0.68rem;color:var(--text-2);">
         <span style="font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text-1);">Trust Layer</span>
-        <span class="ob-badge ${freshCls}">${fresh}</span>
-        <span>Source: <strong style="color:var(--text-1);font-family:var(--font-num);">${src}</strong></span>
+        <span class="ob-badge ${freshCls}" data-vl-freshness>${fresh}</span>
+        <span>Source: <strong style="color:var(--text-1);font-family:var(--font-num);" data-vl-source>${src}</strong></span>
         <span>Bar: <strong style="color:var(--text-1);font-family:var(--font-num);">${bar}</strong></span>
-        <span class="ob-badge ${mlCls}">${ml}</span>
+        <span class="ob-badge ${mlCls}" data-vl-ml>${ml}</span>
         <span>${wf}</span>
         <span class="ob-badge muted" style="margin-left:auto;">PAPER ONLY</span>
       </div>`;
@@ -69,7 +69,7 @@
       { id: 'intradayTab', source: 'DELAYED OHLCV', freshness: 'DELAYED', mlStatus: 'ML GATED', wfNote: '15m auto-signals disabled (noise floor) · min R:R 1.50x' },
       { id: 'swingTab', source: 'DAILY/EOD OHLCV', freshness: 'DELAYED', mlStatus: 'ML GATED', wfNote: 'Morning-buy / before-close-exit framing · cost_R <= 0.20' },
       { id: 'breakoutsTab', source: 'DAILY/EOD OHLCV', freshness: 'DELAYED', mlStatus: 'ML GATED', wfNote: 'Hybrid Structure+ATR stop · volume confirmation checked' },
-      { id: 'performanceTab', source: 'PAPER DB + LIFECYCLE', freshness: 'LIVE', mlStatus: 'ML GATED', wfNote: 'All closed trades incl. SL/LIQUIDATED/MANUAL_EXIT · N<30 = noisy' },
+      { id: 'performanceTab', market: 'PAPER_DB', source: 'PAPER DB + LIFECYCLE', freshness: 'UNVERIFIED', mlStatus: 'ML GATED', wfNote: 'All closed trades incl. SL/LIQUIDATED/MANUAL_EXIT · N<30 = noisy' },
       { id: 'scorecardTab', source: 'PAPER SIGNAL OUTCOMES', freshness: 'DELAYED', mlStatus: 'ML GATED', wfNote: 'Historical regime/grade win rates — not guaranteed future edge' },
       { id: 'learningTab', source: 'FEEDBACK LOOP + OOS GATE', freshness: 'DELAYED', mlStatus: 'ML GATED', wfNote: 'Auto-recalibration gated on Brier/LogLoss/ECE vs naive baseline' },
     ];
@@ -544,9 +544,35 @@
     }
   }
 
+  async function syncTrustStripsFromHealth() {
+    try {
+      const res = await fetch(`${API_BASE}/api/system/data-health`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = await res.json().catch(() => null);
+      if (!d || !Array.isArray(d.feed_health)) return;
+      const byMkt = {};
+      for (const r of d.feed_health) byMkt[String(r.market || '').toUpperCase()] = r;
+      document.querySelectorAll('.vl-trust-strip[data-vl-market]').forEach((el) => {
+        const mkt = String(el.getAttribute('data-vl-market') || '').toUpperCase();
+        const row = byMkt[mkt];
+        if (!row) return;
+        const badgeEl = el.querySelector('[data-vl-freshness]');
+        const srcEl = el.querySelector('[data-vl-source]');
+        const b = String(row.badge || 'UNKNOWN').toUpperCase();
+        if (badgeEl) {
+          badgeEl.textContent = b;
+          badgeEl.className = 'ob-badge ' + (b === 'LIVE' ? 'bull' : ((b === 'UNAVAILABLE' || b === 'STALE') ? 'bear' : 'warn'));
+          badgeEl.title = `Provider: ${row.provider || 'UNKNOWN'} · Delay: ${row.delay_seconds != null ? Math.round(row.delay_seconds) + 's' : 'unknown'} · Quality: ${row.data_quality || 'UNKNOWN'}`;
+        }
+        if (srcEl && row.provider) srcEl.textContent = String(row.provider);
+      });
+    } catch (_) {}
+  }
+
   window.VibeLab = {
     buildTrustStripHtml,
     mountAiResearchTrustStrips,
+    syncTrustStripsFromHealth,
     trackForexSetup,
     computeFxPipCalc,
     updateFxPipCalc,
@@ -560,6 +586,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     mountAiResearchTrustStrips();
+    void syncTrustStripsFromHealth();
     renderFxPipCalculator();
     // Hydrate labs softly when user clicks into respective tabs
     document.getElementById('tabForex')?.addEventListener('click', () => {

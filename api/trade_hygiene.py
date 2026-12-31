@@ -42,8 +42,21 @@ def _parse_ts(value: Any):
     return value
 
 
+_FX_CCYS = {"USD", "EUR", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF", "INR"}
+
+
+def _is_forex(symbol: str) -> bool:
+    upper = str(symbol or "").upper().replace("_", "/").replace("-", "/")
+    if "/" not in upper:
+        return False
+    parts = upper.split("/")
+    return len(parts) == 2 and parts[0] in _FX_CCYS and parts[1] in _FX_CCYS
+
+
 def _is_crypto(symbol: str) -> bool:
     upper = str(symbol or "").upper()
+    if _is_forex(upper):
+        return False
     return "/" in upper or upper.endswith("USDT")
 
 
@@ -61,6 +74,11 @@ def is_zombie(trade: Any, now: datetime | None = None) -> tuple[bool, str]:
     entered = stamp.astimezone(IST)
     age_hours = (reference - entered).total_seconds() / 3600.0
     symbol = str(_get(trade, "symbol", "") or "")
+
+    if _is_forex(symbol):
+        if age_hours > CRYPTO_MAX_AGE_DAYS * 24:
+            return True, "forex_older_than_7d"
+        return False, ""
 
     if _is_crypto(symbol):
         if age_hours > CRYPTO_MAX_AGE_DAYS * 24:
@@ -110,8 +128,8 @@ def select_bulk_targets(
                 targets.append(trade)
             continue
 
-        # Default: intraday equity only — crypto and swing positions are held.
-        if _is_crypto(symbol) or _is_swing(trade):
+        # Default: intraday equity only — crypto, forex and swing positions are held.
+        if _is_crypto(symbol) or _is_forex(symbol) or _is_swing(trade):
             continue
         targets.append(trade)
 

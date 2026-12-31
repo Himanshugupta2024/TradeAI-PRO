@@ -600,10 +600,77 @@ async def get_system_data_health():
         else "DEGRADED"
     )
 
+    from api.data_honesty import build_unified_feed_health_row
+
+    nse_prov = str(feed_status.get("source") or feed_status.get("feed_source") or "TRADINGVIEW_YF")
+    nse_conn = "OK" if feed_status.get("quote_state") in ("LIVE", "DELAYED") else ("EOD" if feed_status.get("quote_state") == "EOD" else "UNKNOWN")
+    nse_age = feed_status.get("bar_age_seconds")
+    if nse_age is None and feed_status.get("age_seconds") is not None:
+        nse_age = feed_status.get("age_seconds")
+    nse_delayed = "DELAY" in nse_prov.upper() or "YF" in nse_prov.upper() or "YAHOO" in nse_prov.upper()
+    macro_ts = macro_status.get("last_update")
+    feed_health = [
+        build_unified_feed_health_row(
+            market="NSE",
+            provider=nse_prov,
+            last_update_utc=feed_status.get("last_update") or feed_status.get("timestamp"),
+            delay_seconds=nse_age,
+            connection_status=nse_conn,
+            data_quality="GOOD" if nse_conn == "OK" and not feed_status.get("stale") else ("DEGRADED" if nse_conn == "OK" else "UNKNOWN"),
+            is_delayed_proxy=nse_delayed,
+        ),
+        build_unified_feed_health_row(
+            market="CRYPTO",
+            provider="BINANCE_PUBLIC_WS_REST",
+            last_update_utc=now_utc.isoformat() if ws_status.get("active_clients", 0) > 0 else None,
+            delay_seconds=None,
+            connection_status="UNKNOWN",
+            data_quality="CLIENT_WS_PRIMARY",
+            is_delayed_proxy=False,
+        ),
+        build_unified_feed_health_row(
+            market="FOREX",
+            provider="YAHOO_CHART_V8_PROXY",
+            last_update_utc=None,
+            delay_seconds=None,
+            connection_status="OK",
+            data_quality="DELAYED_PROXY",
+            is_delayed_proxy=True,
+        ),
+        build_unified_feed_health_row(
+            market="COMMODITY",
+            provider="BINANCE_USDM_OR_YAHOO_PROXY",
+            last_update_utc=None,
+            delay_seconds=None,
+            connection_status="OK",
+            data_quality="PROXY_NO_OI",
+            is_delayed_proxy=True,
+        ),
+        build_unified_feed_health_row(
+            market="MACRO",
+            provider="FREE_RSS_AND_PUBLIC_QUOTES",
+            last_update_utc=macro_ts,
+            delay_seconds=None,
+            connection_status="OK" if macro_status.get("status") == "HEALTHY" else "UNKNOWN",
+            data_quality="GOOD" if macro_status.get("status") == "HEALTHY" else "UNAVAILABLE",
+            is_delayed_proxy=True,
+        ),
+        build_unified_feed_health_row(
+            market="PAPER_DB",
+            provider="POSTGRES_OR_SQLITE",
+            last_update_utc=now_utc.isoformat() if db_ok else None,
+            delay_seconds=0.0 if db_ok else None,
+            connection_status="OK" if db_ok else "OFFLINE",
+            data_quality="AUTHORITATIVE" if db_ok else "UNAVAILABLE",
+            is_delayed_proxy=False,
+        ),
+    ]
+
     return {
         "status": overall_system_status,
         "api_health": "API_UP" if db_ok else "API_DEGRADED",
         "timestamp": now_utc.isoformat(),
+        "feed_health": feed_health,
         "subsystems": {
             "nse_snapshot": feed_status,
             "intraday_scanner": intraday_status,

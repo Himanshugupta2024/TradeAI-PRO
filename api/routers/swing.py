@@ -420,7 +420,7 @@ async def swing_outcome_stats(days: int = Query(30, ge=7, le=365)):
 
     return {"stats": stats, "updated_at": datetime.now().isoformat()}
 
-@router.post("/api/swing/scan-now")
+@router.post("/api/swing/scan-now", dependencies=[Depends(require_admin)])
 
 async def swing_scan_now():
 

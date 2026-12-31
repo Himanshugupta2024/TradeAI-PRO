@@ -676,9 +676,13 @@ async function runTests() {
       assert.strictEqual(call.options.headers['User-Agent'], 'TradeAI-Cloudflare-Cron-EdgeWarm/1.0');
     }
 
+    // /api/stats is private account state and must NEVER enter shared edge cache.
+    assert.strictEqual(isPathCacheable('/api/stats'), false);
+    assert.strictEqual(EDGE_WARM_PATHS.includes('/api/stats'), false);
+
     // A warm failure is non-fatal: the run reports it and moves on.
     const partialWarm = await warmEdgeCache(async (url) => {
-      if (String(url).includes('/api/stats')) throw new Error('origin cold');
+      if (String(url).includes('/api/dashboard/overview')) throw new Error('origin cold');
       return { ok: true, status: 200 };
     });
     assert.strictEqual(partialWarm.total, EDGE_WARM_PATHS.length);

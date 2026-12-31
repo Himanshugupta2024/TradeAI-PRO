@@ -213,9 +213,12 @@
     try {
       const payload = { market, symbol, timeframe: tf, direction, entry, sl, tp1, tp2, atr, strategy_variant: 'TA_CONFLUENCE', regime_at_entry: 'UNKNOWN', auto_log_feedback: true };
       if (dataSource) payload.data_source = String(dataSource);
+      const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+      const _hdrs = { 'Content-Type': 'application/json' };
+      if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
       const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: _hdrs,
         body: JSON.stringify(payload),
       });
       const d = await res.json().catch(() => ({}));
@@ -1100,7 +1103,12 @@
       const res = await fetch(`${API_BASE}/api/intelligence/backtest-results`, { cache: 'no-store' });
       const data = await res.json();
       if (data.status !== 'OK' || !data.markets || !Object.keys(data.markets).length) {
-        if (strip) strip.textContent = `Saved benchmark: ${data.status || 'DATA_UNAVAILABLE'}. Click Run Backtest for any symbol above.`;
+        if (strip) {
+          const st = String(data.status || 'DATA_UNAVAILABLE');
+          strip.textContent = st === 'DATA_UNAVAILABLE'
+            ? 'Saved benchmark: DATA_UNAVAILABLE (no persisted benchmark JSON yet). Click Run Backtest above to generate & persist a verified run.'
+            : `Saved benchmark: ${st}. Click Run Backtest for any symbol above.`;
+        }
         return;
       }
       _btLabSavedAll = data;

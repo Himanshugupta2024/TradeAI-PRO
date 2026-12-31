@@ -53,6 +53,77 @@ def classify_quote_state(
         return "DELAYED"
     return "STALE"
 
+
+def build_unified_feed_health_row(
+    *,
+    market: str,
+    provider: str,
+    last_update_utc: Optional[str] = None,
+    delay_seconds: Optional[float] = None,
+    connection_status: str = "UNKNOWN",
+    data_quality: str = "UNKNOWN",
+    is_delayed_proxy: bool = False,
+    live_max_delay_sec: float = 300.0,
+    delayed_max_delay_sec: float = 1800.0,
+) -> dict:
+    """
+    Canonical feed-health record shared across Overview, Terminals, and Data Health API.
+
+    Hard honesty invariant:
+      - NEVER returns ``badge == "LIVE"`` when ``is_delayed_proxy`` is True,
+        ``delay_seconds`` is None or > ``live_max_delay_sec``, or
+        ``connection_status`` is not connected/active/live/ok.
+    """
+    mkt = str(market or "UNKNOWN").strip().upper()
+    prov = str(provider or "UNKNOWN").strip() or "UNKNOWN"
+    conn = str(connection_status or "UNKNOWN").strip().upper()
+    dq = str(data_quality or "UNKNOWN").strip().upper()
+
+    age: Optional[float] = None
+    if delay_seconds is not None:
+        try:
+            f = float(delay_seconds)
+            if math.isfinite(f) and f >= 0:
+                age = round(f, 1)
+        except (TypeError, ValueError):
+            age = None
+
+    ts_out: Optional[str] = str(last_update_utc).strip() if last_update_utc else None
+    if age is None and ts_out:
+        dt = _as_datetime(ts_out)
+        if dt is not None:
+            age = round(max((datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds(), 0.0), 1)
+
+    conn_ok = conn in ("CONNECTED", "LIVE", "ACTIVE", "OK", "HEALTHY")
+    if conn in ("OFFLINE", "DOWN", "ERROR", "UNAVAILABLE", "DISCONNECTED"):
+        badge = "UNAVAILABLE"
+    elif conn in ("EOD", "CLOSED", "WEEKEND"):
+        badge = "EOD"
+    elif not conn_ok:
+        badge = "UNKNOWN"
+    elif age is None:
+        badge = "DELAYED" if is_delayed_proxy else "UNKNOWN"
+    elif age > delayed_max_delay_sec:
+        badge = "STALE"
+    elif is_delayed_proxy or age > live_max_delay_sec:
+        badge = "DELAYED"
+    else:
+        badge = "LIVE"
+
+    if badge in ("STALE", "UNAVAILABLE", "UNKNOWN") and dq == "GOOD":
+        dq = "DEGRADED"
+
+    return {
+        "market": mkt,
+        "provider": prov,
+        "last_update_utc": ts_out,
+        "delay_seconds": age,
+        "connection_status": conn,
+        "data_quality": dq,
+        "badge": badge,
+        "is_delayed_proxy": bool(is_delayed_proxy),
+    }
+
 IST = timezone(timedelta(hours=5, minutes=30))
 
 NSE_STALE_MINUTES = 30.0

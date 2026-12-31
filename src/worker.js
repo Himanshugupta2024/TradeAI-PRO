@@ -123,7 +123,6 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/overview/intelligence",
   "/api/dashboard/overview",
   "/api/nse/dashboard",
-  "/api/stats",
   "/api/crypto/intelligence",
   "/api/crypto/news",
   "/api/crypto/meme",
@@ -244,6 +243,7 @@ function isPrivateStatePath(pathname) {
   return (
     pathname === "/api/paper" ||
     pathname.startsWith("/api/paper/") ||
+    pathname === "/api/stats" ||
     pathname.startsWith("/api/portfolio") ||
     pathname.startsWith("/api/trades") ||
     pathname.startsWith("/api/track-record") ||
@@ -1447,7 +1447,6 @@ const DEFAULT_PUBLIC_ORIGIN = "https://tradeai-pro.tradingpro.workers.dev";
 // First-paint endpoints. Every entry must be present in PUBLIC_CACHEABLE_PATHS,
 // otherwise warmEdgeCache() would bypass the cache it is trying to fill.
 export const EDGE_WARM_PATHS = [
-  "/api/stats",
   "/api/dashboard/overview",
   "/api/nse/dashboard",
   "/api/signals/all",

@@ -1537,10 +1537,14 @@
       return '';
     })();
 
+    // Session-only storage: purge any legacy plaintext localStorage admin keys on load.
+    try {
+      localStorage.removeItem('tradeai_admin_key');
+      localStorage.removeItem('admin_api_key');
+    } catch (_) {}
     const _sessionAdminKey = (sessionStorage.getItem('tradeai_admin_key') || '').trim();
-    const _localAdminKey = (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key') || '').trim();
     const _adminKeyFromSession = Boolean(_sessionAdminKey);
-    let adminKey = _sessionAdminKey || _localAdminKey;
+    let adminKey = _sessionAdminKey;
     let autoRefreshTimer = null;
     let operatorRefreshTimer = null;
     let pendingConfirmAction = null;
@@ -1614,8 +1618,10 @@
 
         adminKey = key;
         sessionStorage.setItem('tradeai_admin_key', key);
-        localStorage.setItem('tradeai_admin_key', key);
-        localStorage.setItem('admin_api_key', key);
+        try {
+          localStorage.removeItem('tradeai_admin_key');
+          localStorage.removeItem('admin_api_key');
+        } catch (_) {}
         document.getElementById('authGate').style.display = 'none';
         logMessage('Authenticated successfully as Operator.', 'ok');
         startTelemetryLoop();
@@ -2919,9 +2925,7 @@
       const btn = document.getElementById('btnCheckAllAlerts');
       if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
       try {
-        const res = await fetch(`${API}/api/paper-alerts/check-all`, { method: 'POST' });
-        const d = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        const d = await _rawApiCall('/api/paper-alerts/check-all', 'POST');
         logMessage(`Checked ${d.checked ?? 0} open alert(s) · transitioned ${d.transitioned ?? 0} · feedback logged ${d.feedback_logged ?? 0}`, 'ok');
         await loadMultiMarketLearningAndAlerts();
       } catch (e) {

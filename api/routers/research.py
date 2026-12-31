@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse
 
 from config import settings
 import api.service as svc
+from api.security import require_admin
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ async def get_next_day_picks_route(
         _set_no_store(response)
     return report
 
-@router.post("/api/research/next-day-picks/generate")
+@router.post("/api/research/next-day-picks/generate", dependencies=[Depends(require_admin)])
 async def generate_next_day_picks_route(
     req: NextDayGenerateRequest = NextDayGenerateRequest()
 ):
@@ -160,7 +161,7 @@ async def get_next_day_pick_by_id_route(report_id: str):
         raise HTTPException(status_code=404, detail=f"Report {report_id} not found.")
     return report
 
-@router.post("/api/research/next-day-picks/resolve")
+@router.post("/api/research/next-day-picks/resolve", dependencies=[Depends(require_admin)])
 async def resolve_next_day_picks_route(req: NextDayResolveRequest):
     """Independently resolve post-session trade outcomes for a published report."""
     from agents.market_intelligence.next_day_picks import resolve_report_outcomes

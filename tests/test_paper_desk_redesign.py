@@ -260,7 +260,7 @@ def test_index_html_preserves_legacy_portfolio_hooks_and_loads_paper_desk():
         'id="portAttribTotal"',
         'id="portAttribSignalBars"',
         'id="portAttribRegimeBars"',
-        'paper_desk.js?v=4',
+        'paper_desk.js?v=5',
         'id="pdOrderTicket"',
         'id="pdAlertsBody"',
         'id="pdLearningGrid"',
@@ -293,7 +293,7 @@ def test_fx_rate_service_yahoo_chart_v8_primary(monkeypatch):
     svc_fx = FXRateService()
     rec = svc_fx.get_fx_rate("USD", "INR")
     assert rec.rate == Decimal("84.725")
-    assert rec.source == "YAHOO_CHART_V8_LIVE"
+    assert rec.source == "YAHOO_CHART_V8_DELAYED"
     assert rec.is_stale is False
 
 

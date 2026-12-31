@@ -221,7 +221,7 @@ def test_crypto_valuation_decimal_fx_yahoo_v8_and_24x7_session(monkeypatch):
     assert tr["quote_currency"] == "USDT"
     assert tr["current_price"] == pytest.approx(0.07)
     assert tr["fx_rate"] == pytest.approx(84.725)
-    assert "YAHOO_CHART_V8_LIVE" in tr["fx_source"]
+    assert "YAHOO_CHART_V8_DELAYED" in tr["fx_source"]
 
     # SHORT: (0.07123 - 0.07000) * 20645.630146 = 25.39412507958 USDT
     # * 84.725 = 2151.5172473674155 -> 2151.52 INR (exact ROUND_HALF_UP Decimal)
@@ -364,7 +364,9 @@ def test_service_startup_reconcile_routes_slashless_dogeusdt_to_binance_bars():
     ):
         asyncio.run(svc._reconcile_open_positions_on_startup())
 
-    mock_bars.assert_called_once_with("DOGEUSDT", "1d", 40)
+    assert mock_bars.call_count == 1
+    assert mock_bars.call_args.args[:3] == ("DOGEUSDT", "1m", 1000)
+    assert mock_bars.call_args.kwargs.get("max_pages") is None
     assert rec_eng.seen_bars == {"DOGEUSDT": sample_bars}
 
     # Empty crypto bars must skip cleanly (never fall back to NSE or fabricate bars)
@@ -413,7 +415,9 @@ def test_service_startup_and_refresh_crypto_routing_handles_mixed_symbols():
     ):
         asyncio.run(svc._reconcile_open_positions_on_startup())
 
-    mock_bars.assert_called_once_with("DOGEUSDT", "1d", 40)
+    assert mock_bars.call_count == 1
+    assert mock_bars.call_args.args[:3] == ("DOGEUSDT", "1m", 1000)
+    assert mock_bars.call_args.kwargs.get("max_pages") is None
     assert mix_eng.seen_bars == {"DOGEUSDT": sample_bars}
     assert "EUR/USD" not in mix_eng.seen_bars
 

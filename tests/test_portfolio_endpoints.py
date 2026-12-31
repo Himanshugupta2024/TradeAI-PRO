@@ -144,7 +144,8 @@ def test_admin_html_session_and_policy_403_guards():
     from pathlib import Path
 
     html = Path("dashboard/admin.html").read_text(encoding="utf-8")
-    assert "localStorage.getItem('tradeai_admin_key')" in html
+    assert "sessionStorage.getItem('tradeai_admin_key')" in html
+    assert "localStorage.setItem('tradeai_admin_key'" not in html
     assert "localStorage.removeItem('tradeai_admin_key')" in html
     assert "isPolicyDenied" in html
     assert "risk?.max_open_positions" in html

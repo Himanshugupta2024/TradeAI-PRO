@@ -3833,14 +3833,8 @@ async function loadAllData({ background = false, forceRefresh = false } = {}) {
 
 
         const errMsg = (cockpitData && cockpitData.error)
-
-
-
             ? String(cockpitData.error)
-
-
-
-            : 'Connecting to market decision engine... Please wait a moment.';
+            : 'Market decision engine temporarily unavailable (timeout or abort). Retrying shortly.';
 
 
 
@@ -7032,7 +7026,7 @@ function _renderFeedStalenessBanner(grd) {
 
 
 
-            msg = `Feed status: ${quoteState}. Live quotes may be unreliable during market hours.`;
+            msg = `NSE snapshot feed status is ${quoteState} — live quotes may lag or be unverified during market hours.`;
 
 
 

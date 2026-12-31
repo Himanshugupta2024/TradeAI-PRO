@@ -234,7 +234,7 @@ class FXRateService:
                         from_currency=from_curr,
                         to_currency=to_curr,
                         rate=val,
-                        source="YAHOO_CHART_V8_LIVE",
+                        source="YAHOO_CHART_V8_DELAYED",
                         timestamp=now_iso,
                         is_stale=False,
                         conversion_path=f"{yf_ticker} chart v8",

@@ -1832,6 +1832,8 @@ async def get_paper_desk(
                 "stats": alerts_stats,
             },
             "closed_history": closed_hist,
+            "total_closed_trades": int(portfolio.get("total_closed", len(all_closed_for_ledger)) or 0),
+            "closed_history_limit": int(limit),
             "learning_summary": learning_summary,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }

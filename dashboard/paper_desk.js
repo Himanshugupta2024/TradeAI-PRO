@@ -126,7 +126,7 @@
     btn.dataset.unlocked = unlocked ? '1' : '0';
     btn.title = unlocked
       ? 'X-Admin-Key stored in sessionStorage only — click to change or clear'
-      : 'Enter X-Admin-Key for PaperTrade & Journal writes (Paper Alerts need no key)';
+      : 'Enter X-Admin-Key for PaperTrade, Paper Alerts & Journal writes';
   }
 
   function _closeWs() {
@@ -328,7 +328,12 @@
       fxPill.dataset.tone = fx.is_stale ? 'warn' : 'muted';
       fxPill.title = `Source: ${fx.source || 'UNKNOWN'}`;
     }
-    if (openPill) openPill.textContent = `Open ${rs.open_positions_count || 0}/${rs.max_positions || 5}`;
+    if (openPill) {
+      const oc = Number(rs.open_positions_count || 0);
+      const mp = Number(rs.max_positions || 5);
+      openPill.textContent = oc > mp ? `OVER CAP ${oc}/${mp}` : `Open ${oc}/${mp}`;
+      openPill.dataset.tone = oc > mp ? 'bear' : 'muted';
+    }
     if (heatPill) heatPill.textContent = `Heat ${Number(rs.heat_pct || 0).toFixed(1)}%`;
     if (lossPill) {
       const cl = Number(rs.consecutive_losses_today || 0);
@@ -391,7 +396,10 @@
     if (cHist) {
       const tn = (d.closed_history || []).filter(r => _matchesMarket(r.market_bucket)).length;
       const an = ((d.paper_alerts || {}).closed || []).filter(a => _matchesMarket(a.market_bucket)).length;
-      cHist.textContent = String(tn + an);
+      const totalClosedAll = Number(d.total_closed_trades || 0);
+      cHist.textContent = (state.market === 'ALL' && totalClosedAll > tn)
+        ? `${tn} of ${totalClosedAll} + ${an} alerts`
+        : String(tn + an);
     }
     _renderAdminBadge();
   }
@@ -517,7 +525,13 @@
         };
       });
     const merged = tradeRows.concat(alertRows).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-    if (cntEl) cntEl.textContent = `${merged.length} records (${tradeRows.length} trades · ${alertRows.length} alerts)`;
+    if (cntEl) {
+      const totalClosedAll = Number(d.total_closed_trades || 0);
+      const tradeLabel = (state.market === 'ALL' && totalClosedAll > tradeRows.length)
+        ? `${tradeRows.length} shown of ${totalClosedAll} trades`
+        : `${tradeRows.length} trades`;
+      cntEl.textContent = `${merged.length} records (${tradeLabel} · ${alertRows.length} alerts)`;
+    }
     if (!tbody) return;
     if (!merged.length) {
       tbody.innerHTML = '<tr><td colspan="11" class="empty-row">No closed trade or alert history yet</td></tr>';
@@ -833,7 +847,7 @@
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: _authHeaders(true),
         body: JSON.stringify({
           symbol: p.symbol,
           market: p.market,
@@ -887,7 +901,8 @@
 
   async function checkAlert(id) {
     try {
-      const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST', headers: _authHeaders() });
+      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast('Alert checked against latest completed bar.', false);
       await refresh(false);
@@ -896,7 +911,8 @@
 
   async function checkAllAlerts() {
     try {
-      const res = await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST', headers: _authHeaders() });
+      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast(`Checked ${data.checked || 0} alerts (${data.transitioned || 0} updated).`, false);
@@ -906,7 +922,8 @@
 
   async function moveAlertBE(id) {
     try {
-      const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST', headers: _authHeaders() });
+      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       _toast(`SL moved to fee-adjusted BE (${data.status || 'OK'}).`, false);
@@ -917,8 +934,9 @@
   async function closeAlert(id) {
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/close`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'MANUAL_EXIT' }),
+        method: 'POST', headers: _authHeaders(), body: JSON.stringify({ reason: 'MANUAL_EXIT' }),
       });
+      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast('Alert closed & queued for Journal/Learning sync.', false);
       await refresh(false);

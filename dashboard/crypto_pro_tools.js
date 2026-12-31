@@ -1061,9 +1061,12 @@
       state.submitting = true;
       render();
       try {
+        const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+        const _hdrs = { 'Content-Type': 'application/json' };
+        if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
         const res = await fetch(`${apiBase}/api/paper-alerts/track`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: _hdrs,
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
