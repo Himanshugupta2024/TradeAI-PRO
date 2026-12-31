@@ -1,0 +1,23 @@
+# TradeAI PRO — Paper-Trading Risk & Divergence Guardrail Rules
+# Single declarative source referenced by Shadow Replay & validation diagnostics.
+# Strictly paper-trading only; never enables live broker execution.
+
+schema_version: "price_limits_v1"
+
+portfolio_limits:
+  max_open_positions: 5
+  max_consecutive_losses_daily: 3
+  daily_loss_halt_pct: 2.0
+  max_per_trade_risk_pct: 0.5
+  max_crypto_cluster_risk_pct: 1.0
+  min_rr_swing_intraday: 1.5
+  min_rr_combined: 2.0
+  max_cost_r: 0.20
+
+shadow_divergence_thresholds:
+  slippage_gap_r: 0.05
+  fill_delay_bars: 2
+  skip_timeframes:
+    - "15m"
+
+paper_only: true

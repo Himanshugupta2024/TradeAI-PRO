@@ -1,0 +1,186 @@
+# TradeAI PRO — Single Declarative Fee & Contract Reference Config (Paper-Only)
+# Exact parity with legacy Python defaults in agents/backtester/costs.py and
+# agents/execution/contract_specs.py. Non-statutory estimates are explicitly
+# tagged ESTIMATED_REFERENCE_PROFILE / STATIC_REFERENCE_LOT_SPEC.
+
+schema_version: "fees_v1"
+
+nse_equity_profiles:
+  delivery:
+    name: "delivery"
+    brokerage_bps_per_side: 3.0
+    stt_bps_buy: 10.0
+    stt_bps_sell: 10.0
+    exchange_bps_per_side: 0.3
+    sebi_bps_per_side: 0.01
+    stamp_bps_buy: 1.5
+    gst_rate: 0.18
+    slippage_bps_per_side: 5.0
+    spec_source: "ESTIMATED_STATUTORY_NSE_CNC"
+  intraday:
+    name: "intraday"
+    brokerage_bps_per_side: 2.0
+    stt_bps_buy: 0.0
+    stt_bps_sell: 2.5
+    exchange_bps_per_side: 0.3
+    sebi_bps_per_side: 0.01
+    stamp_bps_buy: 0.3
+    gst_rate: 0.18
+    slippage_bps_per_side: 5.0
+    spec_source: "ESTIMATED_STATUTORY_NSE_MIS"
+
+contract_specs:
+  NSE_EQUITY:
+    market: "NSE_EQUITY"
+    tick_size: "0.05"
+    lot_size: "1"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "5.0"
+    taker_fee_bps_per_side: "0.0"
+    funding_interval_hours: 0
+    spec_source: "ESTIMATED_REFERENCE_PROFILE"
+  CRYPTO_SPOT:
+    market: "CRYPTO_SPOT"
+    tick_size: "0.01"
+    lot_size: "0.0001"
+    qty_step: "0.0001"
+    default_spread_bps: "4.0"
+    default_slippage_bps: "5.0"
+    taker_fee_bps_per_side: "10.0"
+    funding_interval_hours: 0
+    spec_source: "ESTIMATED_REFERENCE_PROFILE"
+  CRYPTO_PERP:
+    market: "CRYPTO_PERP"
+    tick_size: "0.10"
+    lot_size: "0.001"
+    qty_step: "0.001"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "5.0"
+    taker_fee_bps_per_side: "5.0"
+    funding_interval_hours: 8
+    spec_source: "ESTIMATED_REFERENCE_PROFILE"
+  FOREX:
+    market: "FOREX"
+    tick_size: "0.0001"
+    lot_size: "1000"
+    qty_step: "1"
+    default_spread_bps: "1.5"
+    default_slippage_bps: "1.0"
+    taker_fee_bps_per_side: "0.5"
+    funding_interval_hours: 24
+    spec_source: "ESTIMATED_REFERENCE_PROFILE"
+  FOREX_JPY:
+    market: "FOREX_JPY"
+    tick_size: "0.01"
+    lot_size: "1000"
+    qty_step: "1"
+    default_spread_bps: "1.5"
+    default_slippage_bps: "1.0"
+    taker_fee_bps_per_side: "0.5"
+    funding_interval_hours: 24
+    spec_source: "ESTIMATED_REFERENCE_PROFILE"
+  COMMODITY_DEFAULT:
+    market: "COMMODITY"
+    tick_size: "0.01"
+    lot_size: "1"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "4.0"
+    taker_fee_bps_per_side: "2.5"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+
+index_futures_specs:
+  NIFTY:
+    market: "NSE_FUTURES"
+    tick_size: "0.05"
+    lot_size: "75"
+    qty_step: "75"
+    default_spread_bps: "1.5"
+    default_slippage_bps: "2.5"
+    taker_fee_bps_per_side: "2.0"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  BANKNIFTY:
+    market: "NSE_FUTURES"
+    tick_size: "0.05"
+    lot_size: "30"
+    qty_step: "30"
+    default_spread_bps: "2.0"
+    default_slippage_bps: "3.0"
+    taker_fee_bps_per_side: "2.0"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  FINNIFTY:
+    market: "NSE_FUTURES"
+    tick_size: "0.05"
+    lot_size: "65"
+    qty_step: "65"
+    default_spread_bps: "2.5"
+    default_slippage_bps: "3.5"
+    taker_fee_bps_per_side: "2.0"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+
+commodity_specs:
+  GOLD:
+    market: "COMMODITY"
+    tick_size: "0.10"
+    lot_size: "10"
+    qty_step: "1"
+    default_spread_bps: "2.0"
+    default_slippage_bps: "3.0"
+    taker_fee_bps_per_side: "2.0"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  SILVER:
+    market: "COMMODITY"
+    tick_size: "0.005"
+    lot_size: "5"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "4.0"
+    taker_fee_bps_per_side: "2.5"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  CRUDEOIL:
+    market: "COMMODITY"
+    tick_size: "0.01"
+    lot_size: "10"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "4.0"
+    taker_fee_bps_per_side: "2.5"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  BRENT:
+    market: "COMMODITY"
+    tick_size: "0.01"
+    lot_size: "1"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "4.0"
+    taker_fee_bps_per_side: "2.5"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  NATURALGAS:
+    market: "COMMODITY"
+    tick_size: "0.001"
+    lot_size: "1250"
+    qty_step: "1"
+    default_spread_bps: "5.0"
+    default_slippage_bps: "6.0"
+    taker_fee_bps_per_side: "3.0"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"
+  COPPER:
+    market: "COMMODITY"
+    tick_size: "0.0005"
+    lot_size: "2500"
+    qty_step: "1"
+    default_spread_bps: "3.0"
+    default_slippage_bps: "4.0"
+    taker_fee_bps_per_side: "2.5"
+    funding_interval_hours: 0
+    spec_source: "STATIC_REFERENCE_LOT_SPEC"

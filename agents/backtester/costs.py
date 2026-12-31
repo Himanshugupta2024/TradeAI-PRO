@@ -90,28 +90,56 @@ class CostProfile:
         }
 
 
-DELIVERY = CostProfile(
-    name="delivery",
-    brokerage_bps_per_side=3.0,
-    stt_bps_buy=10.0,
-    stt_bps_sell=10.0,
-    exchange_bps_per_side=0.3,
-    sebi_bps_per_side=0.01,
-    stamp_bps_buy=1.5,
-    gst_rate=0.18,
-    slippage_bps_per_side=5.0,
+def _profile_from_yaml(name: str, fallback: CostProfile) -> CostProfile:
+    try:
+        from config.market_rules import get_nse_equity_profile_dict
+
+        d = get_nse_equity_profile_dict(name)
+        if not d:
+            return fallback
+        return CostProfile(
+            name=str(d.get("name") or fallback.name),
+            brokerage_bps_per_side=float(d.get("brokerage_bps_per_side", fallback.brokerage_bps_per_side)),
+            stt_bps_buy=float(d.get("stt_bps_buy", fallback.stt_bps_buy)),
+            stt_bps_sell=float(d.get("stt_bps_sell", fallback.stt_bps_sell)),
+            exchange_bps_per_side=float(d.get("exchange_bps_per_side", fallback.exchange_bps_per_side)),
+            sebi_bps_per_side=float(d.get("sebi_bps_per_side", fallback.sebi_bps_per_side)),
+            stamp_bps_buy=float(d.get("stamp_bps_buy", fallback.stamp_bps_buy)),
+            gst_rate=float(d.get("gst_rate", fallback.gst_rate)),
+            slippage_bps_per_side=float(d.get("slippage_bps_per_side", fallback.slippage_bps_per_side)),
+        )
+    except Exception:
+        return fallback
+
+
+DELIVERY = _profile_from_yaml(
+    "delivery",
+    CostProfile(
+        name="delivery",
+        brokerage_bps_per_side=3.0,
+        stt_bps_buy=10.0,
+        stt_bps_sell=10.0,
+        exchange_bps_per_side=0.3,
+        sebi_bps_per_side=0.01,
+        stamp_bps_buy=1.5,
+        gst_rate=0.18,
+        slippage_bps_per_side=5.0,
+    ),
 )
 
-INTRADAY = CostProfile(
-    name="intraday",
-    brokerage_bps_per_side=2.0,
-    stt_bps_buy=0.0,
-    stt_bps_sell=2.5,
-    exchange_bps_per_side=0.3,
-    sebi_bps_per_side=0.01,
-    stamp_bps_buy=0.3,
-    gst_rate=0.18,
-    slippage_bps_per_side=5.0,
+INTRADAY = _profile_from_yaml(
+    "intraday",
+    CostProfile(
+        name="intraday",
+        brokerage_bps_per_side=2.0,
+        stt_bps_buy=0.0,
+        stt_bps_sell=2.5,
+        exchange_bps_per_side=0.3,
+        sebi_bps_per_side=0.01,
+        stamp_bps_buy=0.3,
+        gst_rate=0.18,
+        slippage_bps_per_side=5.0,
+    ),
 )
 
 PROFILES: Mapping[str, CostProfile] = {

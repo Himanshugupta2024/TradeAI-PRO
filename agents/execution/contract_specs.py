@@ -32,176 +32,258 @@ class ContractSpec:
     spec_source: str = "ESTIMATED_REFERENCE_PROFILE"
 
 
-_NSE_EQUITY_SPEC = ContractSpec(
-    market="NSE_EQUITY",
-    tick_size=Decimal("0.05"),
-    lot_size=Decimal("1"),
-    qty_step=Decimal("1"),
-    default_spread_bps=Decimal("3.0"),
-    default_slippage_bps=Decimal("5.0"),
-    taker_fee_bps_per_side=Decimal("0.0"),  # covered by statutory trade_costs.py
-    funding_interval_hours=0,
+def _spec_from_yaml(section: str, key: str, fallback: ContractSpec) -> ContractSpec:
+    try:
+        from config.market_rules import get_contract_spec_dict
+
+        d = get_contract_spec_dict(section, key)
+        if not d:
+            return fallback
+        return ContractSpec(
+            market=str(d.get("market") or fallback.market),
+            tick_size=Decimal(str(d.get("tick_size", fallback.tick_size))),
+            lot_size=Decimal(str(d.get("lot_size", fallback.lot_size))),
+            qty_step=Decimal(str(d.get("qty_step", fallback.qty_step))),
+            default_spread_bps=Decimal(str(d.get("default_spread_bps", fallback.default_spread_bps))),
+            default_slippage_bps=Decimal(str(d.get("default_slippage_bps", fallback.default_slippage_bps))),
+            taker_fee_bps_per_side=Decimal(str(d.get("taker_fee_bps_per_side", fallback.taker_fee_bps_per_side))),
+            funding_interval_hours=int(d.get("funding_interval_hours", fallback.funding_interval_hours)),
+            spec_source=str(d.get("spec_source") or fallback.spec_source),
+        )
+    except Exception:
+        return fallback
+
+
+_NSE_EQUITY_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "NSE_EQUITY",
+    ContractSpec(
+        market="NSE_EQUITY",
+        tick_size=Decimal("0.05"),
+        lot_size=Decimal("1"),
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("5.0"),
+        taker_fee_bps_per_side=Decimal("0.0"),  # covered by statutory trade_costs.py
+        funding_interval_hours=0,
+    ),
 )
 
-_CRYPTO_SPOT_SPEC = ContractSpec(
-    market="CRYPTO_SPOT",
-    tick_size=Decimal("0.01"),
-    lot_size=Decimal("0.0001"),
-    qty_step=Decimal("0.0001"),
-    default_spread_bps=Decimal("4.0"),
-    default_slippage_bps=Decimal("5.0"),
-    taker_fee_bps_per_side=Decimal("10.0"),  # ~0.10% typical spot taker
-    funding_interval_hours=0,
+_CRYPTO_SPOT_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "CRYPTO_SPOT",
+    ContractSpec(
+        market="CRYPTO_SPOT",
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("0.0001"),
+        qty_step=Decimal("0.0001"),
+        default_spread_bps=Decimal("4.0"),
+        default_slippage_bps=Decimal("5.0"),
+        taker_fee_bps_per_side=Decimal("10.0"),  # ~0.10% typical spot taker
+        funding_interval_hours=0,
+    ),
 )
 
-_CRYPTO_PERP_SPEC = ContractSpec(
-    market="CRYPTO_PERP",
-    tick_size=Decimal("0.10"),
-    lot_size=Decimal("0.001"),
-    qty_step=Decimal("0.001"),
-    default_spread_bps=Decimal("3.0"),
-    default_slippage_bps=Decimal("5.0"),
-    taker_fee_bps_per_side=Decimal("5.0"),  # ~0.05% typical perp taker
-    funding_interval_hours=8,
+_CRYPTO_PERP_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "CRYPTO_PERP",
+    ContractSpec(
+        market="CRYPTO_PERP",
+        tick_size=Decimal("0.10"),
+        lot_size=Decimal("0.001"),
+        qty_step=Decimal("0.001"),
+        default_spread_bps=Decimal("3.0"),
+        default_slippage_bps=Decimal("5.0"),
+        taker_fee_bps_per_side=Decimal("5.0"),  # ~0.05% typical perp taker
+        funding_interval_hours=8,
+    ),
 )
 
-_FOREX_MAJOR_SPEC = ContractSpec(
-    market="FOREX",
-    tick_size=Decimal("0.0001"),
-    lot_size=Decimal("1000"),  # micro-lot reference
-    qty_step=Decimal("1"),
-    default_spread_bps=Decimal("1.5"),
-    default_slippage_bps=Decimal("1.0"),
-    taker_fee_bps_per_side=Decimal("0.5"),
-    funding_interval_hours=24,
+_FOREX_MAJOR_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "FOREX",
+    ContractSpec(
+        market="FOREX",
+        tick_size=Decimal("0.0001"),
+        lot_size=Decimal("1000"),  # micro-lot reference
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("1.5"),
+        default_slippage_bps=Decimal("1.0"),
+        taker_fee_bps_per_side=Decimal("0.5"),
+        funding_interval_hours=24,
+    ),
 )
 
-_FOREX_JPY_SPEC = ContractSpec(
-    market="FOREX_JPY",
-    tick_size=Decimal("0.01"),
-    lot_size=Decimal("1000"),
-    qty_step=Decimal("1"),
-    default_spread_bps=Decimal("1.5"),
-    default_slippage_bps=Decimal("1.0"),
-    taker_fee_bps_per_side=Decimal("0.5"),
-    funding_interval_hours=24,
+_FOREX_JPY_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "FOREX_JPY",
+    ContractSpec(
+        market="FOREX_JPY",
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("1000"),
+        qty_step=Decimal("1"),
+        default_spread_bps=Decimal("1.5"),
+        default_slippage_bps=Decimal("1.0"),
+        taker_fee_bps_per_side=Decimal("0.5"),
+        funding_interval_hours=24,
+    ),
 )
 
 _INDEX_FUTURES_SPECS: Dict[str, ContractSpec] = {
-    "NIFTY": ContractSpec(
-        market="NSE_FUTURES",
-        tick_size=Decimal("0.05"),
-        lot_size=Decimal("75"),
-        qty_step=Decimal("75"),
-        default_spread_bps=Decimal("1.5"),
-        default_slippage_bps=Decimal("2.5"),
-        taker_fee_bps_per_side=Decimal("2.0"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    "NIFTY": _spec_from_yaml(
+        "index_futures_specs",
+        "NIFTY",
+        ContractSpec(
+            market="NSE_FUTURES",
+            tick_size=Decimal("0.05"),
+            lot_size=Decimal("75"),
+            qty_step=Decimal("75"),
+            default_spread_bps=Decimal("1.5"),
+            default_slippage_bps=Decimal("2.5"),
+            taker_fee_bps_per_side=Decimal("2.0"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
     ),
-    "BANKNIFTY": ContractSpec(
-        market="NSE_FUTURES",
-        tick_size=Decimal("0.05"),
-        lot_size=Decimal("30"),
-        qty_step=Decimal("30"),
-        default_spread_bps=Decimal("2.0"),
-        default_slippage_bps=Decimal("3.0"),
-        taker_fee_bps_per_side=Decimal("2.0"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    "BANKNIFTY": _spec_from_yaml(
+        "index_futures_specs",
+        "BANKNIFTY",
+        ContractSpec(
+            market="NSE_FUTURES",
+            tick_size=Decimal("0.05"),
+            lot_size=Decimal("30"),
+            qty_step=Decimal("30"),
+            default_spread_bps=Decimal("2.0"),
+            default_slippage_bps=Decimal("3.0"),
+            taker_fee_bps_per_side=Decimal("2.0"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
     ),
-    "FINNIFTY": ContractSpec(
-        market="NSE_FUTURES",
-        tick_size=Decimal("0.05"),
-        lot_size=Decimal("65"),
-        qty_step=Decimal("65"),
-        default_spread_bps=Decimal("2.5"),
-        default_slippage_bps=Decimal("3.5"),
-        taker_fee_bps_per_side=Decimal("2.0"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    "FINNIFTY": _spec_from_yaml(
+        "index_futures_specs",
+        "FINNIFTY",
+        ContractSpec(
+            market="NSE_FUTURES",
+            tick_size=Decimal("0.05"),
+            lot_size=Decimal("65"),
+            qty_step=Decimal("65"),
+            default_spread_bps=Decimal("2.5"),
+            default_slippage_bps=Decimal("3.5"),
+            taker_fee_bps_per_side=Decimal("2.0"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
     ),
 }
 
 
-_COMMODITY_DEFAULT_SPEC = ContractSpec(
-    market="COMMODITY",
-    tick_size=Decimal("0.01"),
-    lot_size=Decimal("1"),
-    qty_step=Decimal("1"),
-    default_spread_bps=Decimal("3.0"),
-    default_slippage_bps=Decimal("4.0"),
-    taker_fee_bps_per_side=Decimal("2.5"),  # estimated reference incl. brokerage/CTT proxy
-    funding_interval_hours=0,
-    spec_source="STATIC_REFERENCE_LOT_SPEC",
-)
-
-_COMMODITY_SPECS: Dict[str, ContractSpec] = {
-    "GOLD": ContractSpec(
-        market="COMMODITY",
-        tick_size=Decimal("0.10"),
-        lot_size=Decimal("10"),  # GOLDM reference (100g = 10 × 10g quotes)
-        qty_step=Decimal("1"),
-        default_spread_bps=Decimal("2.0"),
-        default_slippage_bps=Decimal("3.0"),
-        taker_fee_bps_per_side=Decimal("2.0"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
-    ),
-    "SILVER": ContractSpec(
-        market="COMMODITY",
-        tick_size=Decimal("0.005"),
-        lot_size=Decimal("5"),  # SILVERM reference (5kg)
-        qty_step=Decimal("1"),
-        default_spread_bps=Decimal("3.0"),
-        default_slippage_bps=Decimal("4.0"),
-        taker_fee_bps_per_side=Decimal("2.5"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
-    ),
-    "CRUDEOIL": ContractSpec(
-        market="COMMODITY",
-        tick_size=Decimal("0.01"),
-        lot_size=Decimal("10"),  # CRUDEOILM reference (10 bbl)
-        qty_step=Decimal("1"),
-        default_spread_bps=Decimal("3.0"),
-        default_slippage_bps=Decimal("4.0"),
-        taker_fee_bps_per_side=Decimal("2.5"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
-    ),
-    "BRENT": ContractSpec(
+_COMMODITY_DEFAULT_SPEC = _spec_from_yaml(
+    "contract_specs",
+    "COMMODITY_DEFAULT",
+    ContractSpec(
         market="COMMODITY",
         tick_size=Decimal("0.01"),
         lot_size=Decimal("1"),
         qty_step=Decimal("1"),
         default_spread_bps=Decimal("3.0"),
         default_slippage_bps=Decimal("4.0"),
-        taker_fee_bps_per_side=Decimal("2.5"),
+        taker_fee_bps_per_side=Decimal("2.5"),  # estimated reference incl. brokerage/CTT proxy
         funding_interval_hours=0,
         spec_source="STATIC_REFERENCE_LOT_SPEC",
     ),
-    "NATURALGAS": ContractSpec(
-        market="COMMODITY",
-        tick_size=Decimal("0.001"),
-        lot_size=Decimal("1250"),
-        qty_step=Decimal("1"),
-        default_spread_bps=Decimal("5.0"),
-        default_slippage_bps=Decimal("6.0"),
-        taker_fee_bps_per_side=Decimal("3.0"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
+)
+
+_COMMODITY_SPECS: Dict[str, ContractSpec] = {
+    "GOLD": _spec_from_yaml(
+        "commodity_specs",
+        "GOLD",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.10"),
+            lot_size=Decimal("10"),  # GOLDM reference (100g = 10 × 10g quotes)
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("2.0"),
+            default_slippage_bps=Decimal("3.0"),
+            taker_fee_bps_per_side=Decimal("2.0"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
     ),
-    "COPPER": ContractSpec(
-        market="COMMODITY",
-        tick_size=Decimal("0.0005"),
-        lot_size=Decimal("2500"),
-        qty_step=Decimal("1"),
-        default_spread_bps=Decimal("3.0"),
-        default_slippage_bps=Decimal("4.0"),
-        taker_fee_bps_per_side=Decimal("2.5"),
-        funding_interval_hours=0,
-        spec_source="STATIC_REFERENCE_LOT_SPEC",
+    "SILVER": _spec_from_yaml(
+        "commodity_specs",
+        "SILVER",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.005"),
+            lot_size=Decimal("5"),  # SILVERM reference (5kg)
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("3.0"),
+            default_slippage_bps=Decimal("4.0"),
+            taker_fee_bps_per_side=Decimal("2.5"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
+    ),
+    "CRUDEOIL": _spec_from_yaml(
+        "commodity_specs",
+        "CRUDEOIL",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.01"),
+            lot_size=Decimal("10"),  # CRUDEOILM reference (10 bbl)
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("3.0"),
+            default_slippage_bps=Decimal("4.0"),
+            taker_fee_bps_per_side=Decimal("2.5"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
+    ),
+    "BRENT": _spec_from_yaml(
+        "commodity_specs",
+        "BRENT",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.01"),
+            lot_size=Decimal("1"),
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("3.0"),
+            default_slippage_bps=Decimal("4.0"),
+            taker_fee_bps_per_side=Decimal("2.5"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
+    ),
+    "NATURALGAS": _spec_from_yaml(
+        "commodity_specs",
+        "NATURALGAS",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.001"),
+            lot_size=Decimal("1250"),
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("5.0"),
+            default_slippage_bps=Decimal("6.0"),
+            taker_fee_bps_per_side=Decimal("3.0"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
+    ),
+    "COPPER": _spec_from_yaml(
+        "commodity_specs",
+        "COPPER",
+        ContractSpec(
+            market="COMMODITY",
+            tick_size=Decimal("0.0005"),
+            lot_size=Decimal("2500"),
+            qty_step=Decimal("1"),
+            default_spread_bps=Decimal("3.0"),
+            default_slippage_bps=Decimal("4.0"),
+            taker_fee_bps_per_side=Decimal("2.5"),
+            funding_interval_hours=0,
+            spec_source="STATIC_REFERENCE_LOT_SPEC",
+        ),
     ),
 }
 _COMMODITY_SPECS["GOLDM"] = _COMMODITY_SPECS["GOLD"]

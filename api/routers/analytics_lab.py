@@ -106,12 +106,24 @@ async def get_shadow_replay_route(response: Response):
 
         alerts = []
         try:
-            p_res = list_paper_alerts(limit=50)
+            p_res = list_paper_alerts(limit=200)
             alerts = list(p_res.get("alerts") or []) if isinstance(p_res, dict) else []
         except Exception as exc:
             logger.debug("[AnalyticsLab] Paper alerts read skipped: %s", exc)
 
-        return build_shadow_replay_report(journal_entries=j_entries, paper_alerts=alerts)
+        closed_trades = []
+        try:
+            from agents.execution.paper_trading import PaperTradingEngine
+
+            closed_trades = list(PaperTradingEngine().get_history(limit=200) or [])
+        except Exception as exc:
+            logger.debug("[AnalyticsLab] Closed ledger trades read skipped: %s", exc)
+
+        return build_shadow_replay_report(
+            journal_entries=j_entries,
+            paper_alerts=alerts,
+            closed_trades=closed_trades,
+        )
 
     return await asyncio.to_thread(_compute)
 

@@ -616,17 +616,23 @@ async def get_latest_backtest_results_route(response: Response):
     report_path = Path(__file__).resolve().parents[2] / "reports" / "signal_edge_latest.json"
     if report_path.exists():
         try:
+            from agents.analytics.run_card import build_run_card_from_benchmark
+
             data = json.loads(report_path.read_text(encoding="utf-8"))
             response.headers["Cache-Control"] = "public, max-age=120"
-            return {"status": "OK", "storage": "file", "legacy_exec_model": "close_flat_bps", **data}
+            rc = build_run_card_from_benchmark(data, storage="file")
+            return {"status": "OK", "storage": "file", "legacy_exec_model": "close_flat_bps", "run_card": rc, **data}
         except Exception as exc:
             logger.debug("[BacktestAPI] file read failed: %s", exc)
 
     try:
+        from agents.analytics.run_card import build_run_card_from_benchmark
+
         stored = await asyncio.to_thread(get_runtime_state, "backtest_results:v1")
         if isinstance(stored, dict) and isinstance(stored.get("markets"), dict) and stored["markets"]:
             response.headers["Cache-Control"] = "public, max-age=120"
-            return {"status": "OK", "storage": "runtime_state", "legacy_exec_model": "close_flat_bps", **stored}
+            rc = build_run_card_from_benchmark(stored, storage="runtime_state")
+            return {"status": "OK", "storage": "runtime_state", "legacy_exec_model": "close_flat_bps", "run_card": rc, **stored}
     except Exception as exc:
         logger.debug("[BacktestAPI] runtime_state read failed: %s", exc)
 
@@ -767,7 +773,9 @@ async def get_backtest_run_route(
     data = await asyncio.to_thread(get_backtest_run, run_id, include_trades=True, variant=variant, offset=offset, limit=limit)
     if not data:
         raise HTTPException(status_code=404, detail={"status": "NOT_FOUND", "message": f"Run '{run_id}' not found."})
-    return data
+    from agents.analytics.run_card import build_run_card_from_backtest_run
+
+    return {**data, "run_card": build_run_card_from_backtest_run(data)}
 
 
 @router.get("/api/intelligence/backtest/compare")

@@ -1,0 +1,53 @@
+name: Weekly Signal Edge Benchmark
+
+on:
+  schedule:
+    # Every Sunday 01:30 UTC (07:00 IST) — independent of ML training workflow
+    - cron: '30 1 * * 0'
+  workflow_dispatch:
+    inputs:
+      bars:
+        description: 'Historical bars per symbol (max 1000 default)'
+        required: false
+        default: '1000'
+        type: string
+      markets:
+        description: 'Comma-separated markets to benchmark'
+        required: false
+        default: 'crypto,crypto15m,nse,forex,commodity,indices'
+        type: string
+
+jobs:
+  benchmark-and-publish:
+    name: Run Signal Edge Benchmark & Persist to Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Evaluate Signal Edge & Publish runtime_state['backtest_results:v1']
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INPUT_BARS: ${{ github.event.inputs.bars }}
+          INPUT_MARKETS: ${{ github.event.inputs.markets }}
+        run: |
+          BARS="${INPUT_BARS:-1000}"
+          MARKETS="${INPUT_MARKETS:-crypto,crypto15m,nse,forex,commodity,indices}"
+          python scripts/evaluate_signal_edge.py \
+            --markets "$MARKETS" \
+            --bars "$BARS" \
+            --out reports/signal_edge_latest.json \
+            --persist-db
