@@ -453,3 +453,53 @@ def test_b4_b5_cron_deadline_and_no_double_retry(monkeypatch):
     assert enq_calls == []
 
 
+def test_chart_snapshot_out_of_window_anchor_exit_ts_and_delayed_replay_label():
+    from agents.notifications import chart_snapshot as cs
+    from agents.notifications import telegram_alerts as tg_alerts
+
+    # Bars span 30 Dec 22:00 UTC -> 31 Dec 00:00 UTC
+    t0 = int(datetime(2026, 12, 30, 22, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    bars = [
+        {"t": t0 + i * 900_000, "o": 50000, "h": 50100, "l": 49900, "c": 50050}
+        for i in range(10)
+    ]
+    stale_alert = {
+        "id": "609d09239a",
+        "symbol": "BTCUSDT",
+        "market": "CRYPTO",
+        "direction": "SHORT",
+        "timeframe": "15m",
+        "status": "SL_HIT",
+        "entry": 47923.61,
+        "original_sl": 48526.97,
+        "current_sl": 48526.97,
+        "tp1": 46928.33,
+        "tp2": 46716.89,
+        "created_at": "2026-12-30T04:00:00+00:00",
+        "events": [{"type": "SL_HIT", "price": 48526.97, "timestamp": "2026-12-30T05:15:00+00:00"}],
+    }
+    ix, out_of_win = cs._resolve_entry_anchor(bars, stale_alert)
+    assert ix == 0 and out_of_win is True
+
+    exit_sec = cs._resolve_exit_ts_sec(stale_alert)
+    expected_sec = datetime(2026, 12, 30, 5, 15, tzinfo=timezone.utc).timestamp()
+    assert exit_sec == expected_sec
+    assert cs._resolve_exit_ts_sec({**stale_alert, "status": "ACTIVE"}) is None
+
+    # Render PNG successfully with out-of-window honest banner (no crash)
+    png = cs.render_trade_snapshot_png(stale_alert, bars, event_type="SL_HIT", focus_price=48526.97)
+    assert png.startswith(b"\x89PNG")
+
+    # Delayed replay label appears when event is >2h old, omitted when fresh
+    old_card = tg_alerts.format_lifecycle_event_html(stale_alert, stale_alert["events"][0])
+    assert "(Delayed replay)" in old_card
+
+    fresh_ts = datetime.now(timezone.utc).isoformat()
+    fresh_card = tg_alerts.format_lifecycle_event_html(
+        {**stale_alert, "events": [{"type": "SL_HIT", "price": 48526.97, "timestamp": fresh_ts}]},
+        {"type": "SL_HIT", "price": 48526.97, "timestamp": fresh_ts},
+    )
+    assert "(Delayed replay)" not in fresh_card
+
+
+

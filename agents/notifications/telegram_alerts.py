@@ -357,9 +357,20 @@ def format_lifecycle_event_html(alert: dict, ev: Optional[dict] = None) -> str:
         lines.append(f"⚠️ <i>High cost drag: {warn_cost_r:.2f}R{html.escape(bps_txt)}{html.escape(sl_txt)}</i>")
 
     aid_short = str(alert.get("id") or "").strip()[:10]
-    ts_str = _fmt_event_ist(ev.get("timestamp") or alert.get("updated_at") or alert.get("created_at"))
+    ev_ts_raw = ev.get("timestamp") or alert.get("updated_at") or alert.get("created_at")
+    ts_str = _fmt_event_ist(ev_ts_raw)
+    delayed_tag = ""
+    if ev_type in _LIFECYCLE_EVENTS and ev_ts_raw:
+        try:
+            ev_dt = datetime.fromisoformat(str(ev_ts_raw).strip().replace("Z", "+00:00"))
+            if ev_dt.tzinfo is None:
+                ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - ev_dt.astimezone(timezone.utc)).total_seconds() > 7200:
+                delayed_tag = " (Delayed replay)"
+        except Exception:
+            pass
     id_part = f" · <code>#{html.escape(aid_short)}</code>" if aid_short else ""
-    lines.append(f"🕐 {html.escape(ts_str)}{id_part}")
+    lines.append(f"🕐 {html.escape(ts_str + delayed_tag)}{id_part}")
     lines.append("<i>TradeAI PRO · Paper only (not financial advice)</i>")
     return "\n".join(lines)
 

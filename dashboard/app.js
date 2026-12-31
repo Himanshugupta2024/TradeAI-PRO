@@ -3038,17 +3038,17 @@ function renderAutonomousFeedUI(rawFeed, { isCached = false } = {}) {
         const scorePill = item.qs_score > 0 ? `<span style="font-size:11px;color:#38bdf8;background:rgba(56,189,248,0.1);padding:1px 4px;border-radius:3px;">QS ${item.qs_score}</span>` : '';
 
         return `
-            <div class="decision-feed-row" style="display:flex;align-items:center;justify-content:space-between;border-radius:6px;padding:6px 10px;font-size:12px;">
-                <div style="display:flex;align-items:center;gap:8px;">
+            <div class="decision-feed-row" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;border-radius:6px;padding:6px 10px;font-size:12px;min-width:0;max-width:100%;box-sizing:border-box;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;max-width:100%;">
                     <span style="font-family:monospace;font-size:11px;color:var(--text-muted,#94a3b8);">${timeStr}</span>
-                    <span style="background:${bgBadge};color:${badgeColor};border:1px solid ${badgeColor}33;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">${escapeHtml(item.action)}</span>
-                    <strong style="color:var(--text-primary,#f8fafc);">${escapeHtml(item.symbol)}</strong>
+                    <span style="background:${bgBadge};color:${badgeColor};border:1px solid ${badgeColor}33;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;max-width:100%;overflow-wrap:anywhere;">${escapeHtml(item.action)}</span>
+                    <strong style="color:var(--text-primary,#f8fafc);overflow-wrap:anywhere;">${escapeHtml(item.symbol)}</strong>
                     ${item.direction && item.direction !== 'HOLD' && item.direction !== 'NEUTRAL' ? `<span style="color:${item.direction === 'LONG' ? '#10b981' : '#f43f5e'};font-weight:600;font-size:11px;">${escapeHtml(item.direction)}</span>` : ''}
                     ${priceText ? `<span style="font-family:monospace;font-size:11px;color:var(--text-muted,#94a3b8);">${priceText}</span>` : ''}
                     ${scorePill}
                     ${pnlText}
                 </div>
-                <div style="color:var(--text-muted,#94a3b8);font-size:11px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.reason || '')}">
+                <div style="color:var(--text-muted,#94a3b8);font-size:11px;flex:1 1 160px;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.reason || '')}">
                     ${escapeHtml(item.reason || '')}
                 </div>
             </div>
@@ -27255,10 +27255,21 @@ function applyMarketFocusToDashboard(config) {
         btcSlot.style.display = cryptoOn ? "" : "none";
     }
 
-    // 4. Section 6A Badge text update
+    // 4. Section 6A Heading & Badge text update (never show "NSE Focus Mode" when NSE is OFF)
+    const heading = document.getElementById("marketControlHeading");
+    if (heading) {
+        if (!nseOn && cryptoOn && !forexOn) heading.textContent = "Crypto Focus Mode";
+        else if (!nseOn && forexOn && !cryptoOn) heading.textContent = "Forex Focus Mode";
+        else if (nseOn && !cryptoOn && !forexOn) heading.textContent = "NSE Focus Mode";
+        else heading.textContent = "Market Focus";
+    }
     const badge = document.getElementById("marketControlModeBadge");
     if (badge) {
-        if (focus === 'crypto') {
+        if (!nseOn && cryptoOn && !forexOn) {
+            badge.textContent = "Crypto 24/7";
+            badge.style.background = "rgba(245, 158, 11, 0.2)";
+            badge.style.color = "#f59e0b";
+        } else if (focus === 'crypto') {
             badge.textContent = "Focus: Crypto 24/7";
             badge.style.background = "rgba(245, 158, 11, 0.2)";
             badge.style.color = "#f59e0b";

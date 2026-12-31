@@ -710,22 +710,24 @@ async def get_edge_macro_heatmap(
             )
             heatmap = dict(results)
 
+            has_fresh_data = any(v.get("status") in ("LIVE", "CACHED") for v in heatmap.values())
+            prev_ts = raw_cached.get("timestamp") if isinstance(raw_cached, dict) else None
             payload = {
                 "heatmap": heatmap,
                 "force_refresh": force_refresh,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "real_data": any(v.get("status") in ("LIVE", "CACHED", "DURABLE_FALLBACK") for v in heatmap.values()),
+                "timestamp": datetime.now(timezone.utc).isoformat() if has_fresh_data else (prev_ts or None),
+                "real_data": has_fresh_data,
+                "stale_fallback": not has_fresh_data and bool(durable_cached),
             }
 
-            if payload["real_data"]:
+            if has_fresh_data:
                 _MACRO_HEATMAP_CACHE["ts"] = time.monotonic()
                 _MACRO_HEATMAP_CACHE["payload"] = payload
-
-            # Persist to durable state
-            try:
-                await asyncio.to_thread(set_runtime_state, "latest_macro_heatmap", payload)
-            except Exception:
-                pass
+                # Only persist fresh snapshots so stale durable fallbacks never mask feed age.
+                try:
+                    await asyncio.to_thread(set_runtime_state, "latest_macro_heatmap", payload)
+                except Exception:
+                    pass
 
             if _is_lightweight_mode():
                 svc._force_free_memory()

@@ -4442,8 +4442,8 @@
 
         <!-- Section 6A: NSE Focus Mode & Crypto/Forex Operator Switch -->
         <div class="market-control-card" id="marketControlCard">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.35rem;">
-                <span class="market-control-heading">NSE Focus Mode</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.35rem; gap: 0.35rem;">
+                <span class="market-control-heading" id="marketControlHeading">Market Focus</span>
                 <span id="marketControlModeBadge" class="market-control-mode-badge">Active</span>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -4739,7 +4739,7 @@
 
                 </div>
 
-                <div id="autonomousDecisionFeedList" style="max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.25rem;">
+                <div id="autonomousDecisionFeedList" style="max-height: 180px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.25rem; min-width: 0; max-width: 100%; box-sizing: border-box;">
 
                     <div style="color: var(--text-muted, #94a3b8); font-size: 12px; padding: 0.5rem;">Autonomous engine initialized. Monitoring 5m/1d candles for high-conviction entries...</div>
 
@@ -9868,7 +9868,7 @@
     <script src="/static/tradeflow_helper.js"></script>
 
     <script src="/static/performance_intelligence.js?v=4"></script>
-    <script src="/static/app.js?v=mw_60"></script>
+    <script src="/static/app.js?v=mw_61"></script>
 
     <script src="/static/orderblock.js?v=6"></script>
 

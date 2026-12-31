@@ -995,14 +995,19 @@ def _simulate_ablation_variant(
     return trades
 
 
-def _fetch_binance(symbol: str, interval: str = "1h", limit: int = 500) -> Optional[Dict[str, List[Any]]]:
+def _fetch_binance(
+    symbol: str,
+    interval: str = "1h",
+    limit: int = 500,
+    end_time_ms: Optional[int] = None,
+) -> Optional[Dict[str, List[Any]]]:
     """Fetch up to `limit` completed Binance spot klines (paginates automatically past 1000)."""
     target = max(60, int(limit or 500))
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     for base in BINANCE_MIRRORS:
         try:
             collected: List[List[Any]] = []
-            end_time: Optional[int] = None
+            end_time: Optional[int] = int(end_time_ms) if end_time_ms else None
             seen_ts: set[int] = set()
             while len(collected) < target:
                 batch_lim = min(1000, target - len(collected))

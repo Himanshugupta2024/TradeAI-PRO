@@ -214,10 +214,11 @@ def detect_order_block_zones(candles: Sequence[Dict[str, Any]], lookback: int = 
     return zones[:2]
 
 
-def _resolve_entry_index(slice_bars: Sequence[Dict[str, Any]], alert: Dict[str, Any]) -> int:
+def _resolve_entry_anchor(slice_bars: Sequence[Dict[str, Any]], alert: Dict[str, Any]) -> Tuple[int, bool]:
+    """Return (bar_index, out_of_window). Never silently anchors stale trades onto recent bars."""
     n = len(slice_bars)
     if n < 4:
-        return 0
+        return 0, False
     # Prefer ENTRY_TRIGGERED event timestamp, else created_at
     anchor_sec: Optional[float] = None
     for ev in reversed(list(alert.get("events") or [])):
@@ -228,15 +229,31 @@ def _resolve_entry_index(slice_bars: Sequence[Dict[str, Any]], alert: Dict[str, 
     if anchor_sec is None:
         anchor_sec = _parse_ts_sec(alert.get("created_at"))
     if anchor_sec is None:
-        return max(0, n - 10)
+        return max(0, n - 10), False
     bar_secs = [_parse_ts_sec(b.get("t")) for b in slice_bars]
     valid = [(i, ts) for i, ts in enumerate(bar_secs) if ts is not None]
     if not valid:
-        return max(0, n - 10)
+        return max(0, n - 10), False
     if anchor_sec < valid[0][1]:
-        return max(0, n - 14)
+        return 0, True
     best_i = min(valid, key=lambda pair: abs(pair[1] - anchor_sec))[0]
-    return max(0, min(n - 2, best_i))
+    return max(0, min(n - 2, best_i)), False
+
+
+def _resolve_entry_index(slice_bars: Sequence[Dict[str, Any]], alert: Dict[str, Any]) -> int:
+    idx, _ = _resolve_entry_anchor(slice_bars, alert)
+    return idx
+
+
+def _resolve_exit_ts_sec(alert: Dict[str, Any]) -> Optional[float]:
+    if str(alert.get("status") or "").upper() not in _CLOSED_STATUSES:
+        return None
+    for ev in reversed(list(alert.get("events") or [])):
+        if str((ev or {}).get("type") or "").upper() in _CLOSED_STATUSES:
+            sec = _parse_ts_sec(ev.get("timestamp"))
+            if sec is not None:
+                return sec
+    return _parse_ts_sec(alert.get("updated_at"))
 
 
 def _resolve_countdown_str(last_bar_ts: Any, tf: str, status: str) -> str:
@@ -483,32 +500,41 @@ def _render_with_pillow(
             od.text((tx_ob, max(plot_y0 + 2, zy_hi + 2)), tag_lbl, font=fonts["xs"], fill=(*zcol, 225))
 
         # 2. TradingView-style dual-tone R:R Position Box anchored at actual entry bar
-        en_ix = _resolve_entry_index(slice_bars, alert)
+        en_ix, anchor_out_of_window = _resolve_entry_anchor(slice_bars, alert)
         box_x0 = bar_cx(en_ix)
         box_x1 = min(plot_x1 - 16, max(box_x0 + 170, bar_cx(n - 1) + slot * 7))
 
-        if entry > 0 and sl > 0:
-            y_en, y_sl = py(entry), py(sl)
-            od.rectangle([box_x0, min(y_en, y_sl), box_x1, max(y_en, y_sl)], fill=(*_BEAR, 46), outline=(*_BEAR, 130), width=1)
-        if entry > 0 and tp2 > 0:
-            y_en, y_tp2 = py(entry), py(tp2)
-            od.rectangle([box_x0, min(y_en, y_tp2), box_x1, max(y_en, y_tp2)], fill=(*_BULL, 28), outline=(*_BULL, 120), width=1)
-        if entry > 0 and tp1 > 0:
-            y_en, y_tp1 = py(entry), py(tp1)
-            od.rectangle([box_x0, min(y_en, y_tp1), box_x1, max(y_en, y_tp1)], fill=(*_BULL, 42))
+        if not anchor_out_of_window:
+            if entry > 0 and sl > 0:
+                y_en, y_sl = py(entry), py(sl)
+                od.rectangle([box_x0, min(y_en, y_sl), box_x1, max(y_en, y_sl)], fill=(*_BEAR, 46), outline=(*_BEAR, 130), width=1)
+            if entry > 0 and tp2 > 0:
+                y_en, y_tp2 = py(entry), py(tp2)
+                od.rectangle([box_x0, min(y_en, y_tp2), box_x1, max(y_en, y_tp2)], fill=(*_BULL, 28), outline=(*_BULL, 120), width=1)
+            if entry > 0 and tp1 > 0:
+                y_en, y_tp1 = py(entry), py(tp1)
+                od.rectangle([box_x0, min(y_en, y_tp1), box_x1, max(y_en, y_tp1)], fill=(*_BULL, 42))
 
-        # 3. Inner filled progress box + diagonal dotted Entry->Current/Exit path!
-        last_close = float(slice_bars[-1]["c"])
-        target_px = float(focus_price) if (focus_price is not None and focus_price > 0) else last_close
-        target_cx = bar_cx(n - 1)
-        if entry > 0 and target_px > 0 and en_ix < n - 1:
-            fav = (target_px >= entry) if direction == "LONG" else (target_px <= entry)
-            pcol = _BULL if fav else _BEAR
-            od.rectangle(
-                [box_x0, min(py(entry), py(target_px)), target_cx, max(py(entry), py(target_px))],
-                fill=(*pcol, 48),
+            # 3. Inner filled progress box + diagonal dotted Entry->Current/Exit path!
+            last_close = float(slice_bars[-1]["c"])
+            target_px = float(focus_price) if (focus_price is not None and focus_price > 0) else last_close
+            target_cx = bar_cx(n - 1)
+            if entry > 0 and target_px > 0 and en_ix < n - 1:
+                fav = (target_px >= entry) if direction == "LONG" else (target_px <= entry)
+                pcol = _BULL if fav else _BEAR
+                od.rectangle(
+                    [box_x0, min(py(entry), py(target_px)), target_cx, max(py(entry), py(target_px))],
+                    fill=(*pcol, 48),
+                )
+                _draw_dashed_line_pil(od, box_x0, py(entry), target_cx, py(target_px), (*_MUTED, 220), width=1, dash=5, gap=4)
+        else:
+            last_close = float(slice_bars[-1]["c"])
+            od.text(
+                (plot_x0 + 4, plot_y0 + 20),
+                "Historical entry older than snapshot window — see levels on right axis",
+                font=fonts["xs"],
+                fill=(*_WARN, 235),
             )
-            _draw_dashed_line_pil(od, box_x0, py(entry), target_cx, py(target_px), (*_MUTED, 220), width=1, dash=5, gap=4)
 
         # 4. EMA 50 (coral-red) & EMA 200 (royal-blue) smooth lines
         full_closes = [float(b["c"]) for b in all_bars]
@@ -771,7 +797,9 @@ def fetch_candles_for_snapshot(alert: Dict[str, Any], max_bars: int = 80) -> Tup
             if not b_sym.endswith("USDT"):
                 b_sym = f"{b_sym}USDT"
             b_tf = tf if tf in ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d") else "1h"
-            bars = _fetch_binance(b_sym, b_tf, fetch_lim)
+            exit_sec = _resolve_exit_ts_sec(alert)
+            end_ms = int((exit_sec + 10 * _tf_seconds(b_tf)) * 1000) if exit_sec else None
+            bars = _fetch_binance(b_sym, b_tf, fetch_lim, end_time_ms=end_ms)
             src = "BINANCE_SPOT"
         elif mkt == "FOREX" or "/" in sym:
             c = sym.replace("/", "").replace("_", "")
