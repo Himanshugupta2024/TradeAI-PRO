@@ -16,9 +16,26 @@ from server import app
 
 @pytest.fixture(autouse=True)
 def _clean_lifecycle(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dst
+
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda k, v: None)
+    # Isolate legacy geometry/replay/warning-flow unit fixtures from the newly
+    # enforced production defaults (real production defaults are asserted in test_entry_gate.py).
+    _orig_rules = _dst.get_rule_switches
+
+    def _fixture_rules(overrides=None):
+        merged = dict(_orig_rules(None))
+        merged["cost_filter_enabled"] = False
+        merged["disable_15m_signals"] = False
+        if isinstance(overrides, dict):
+            for k, v in overrides.items():
+                if v is not None:
+                    merged[k] = v
+        return merged
+
+    monkeypatch.setattr(_dst, "get_rule_switches", _fixture_rules)
 
 
 def test_geometry_and_min_rr_validation():
@@ -461,7 +478,7 @@ def test_fill_rr_gate_blocks_boundary_slippage_and_respects_rule_switch(monkeypa
     # Explicitly disabling enforce_fill_rr_gate via rule switches preserves override contract
     monkeypatch.setattr(
         "agents.execution.dynamic_sl_tp.get_rule_switches",
-        lambda overrides=None: {"enforce_fill_rr_gate": False, "min_fill_rr": 1.5},
+        lambda overrides=None: {"enforce_fill_rr_gate": False, "cost_filter_enabled": False, "min_fill_rr": 1.5},
     )
     bypassed = track_paper_signal({
         "symbol": "BTCUSDT",

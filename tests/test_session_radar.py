@@ -61,7 +61,7 @@ def test_admin_disables_nse_removes_nse_everywhere(monkeypatch):
         return {
             "updated_at": dt.isoformat(),
             "top_setups": [
-                {"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1270, "tp1": 1360, "rr_ratio": 2.0, "composite_score": 80}
+                {"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1250, "tp1": 1400, "rr_ratio": 2.0, "composite_score": 80}
             ]
         }
 
@@ -667,13 +667,13 @@ def test_tp2_propagated_across_all_normalizers():
     nse_top, _ = sr._normalize_nse_rows(
         {
             "updated_at": datetime.now(timezone.utc).isoformat(),
-            "top_setups": [{"symbol": "INFY", "direction": "LONG", "entry": 1500, "sl": 1480, "tp1": 1540, "tp2": 1560, "rr_ratio": 2.0, "composite_score": 78}],
+            "top_setups": [{"symbol": "INFY", "direction": "LONG", "entry": 1500, "sl": 1440, "tp1": 1620, "tp2": 1680, "rr_ratio": 2.0, "composite_score": 78}],
         },
         mkt_open,
     )
     assert fx_top[0]["tp2"] == 1.095
     assert mtf_top[0]["tp2"] == 53000.0
-    assert nse_top[0]["tp2"] == 1560.0
+    assert nse_top[0]["tp2"] == 1680.0
 
 
 def test_dispatch_side_effects_respects_gates_caps_and_dedup(monkeypatch):

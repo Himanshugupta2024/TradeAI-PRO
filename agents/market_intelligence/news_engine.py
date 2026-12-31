@@ -305,11 +305,13 @@ def get_market_news_intelligence(
                         "symbol": sym_u,
                     })
             if to_archive:
+                from agents.market_intelligence import news_archive as _na_mod
                 arch_res = append_news_snapshot(
                     to_archive,
                     market=mkt_u,
                     symbol=sym_u,
                     fetched_at_utc=now_fetch,
+                    archive_path=_na_mod.DEFAULT_ARCHIVE_PATH,
                 )
                 archive_status = str(arch_res.get("status") or "OK")
         except Exception:

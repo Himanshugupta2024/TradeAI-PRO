@@ -30,7 +30,7 @@ def _isolated_state(monkeypatch):
     [
         ("FOREX", "EUR/USD", 1.0800, 1.0750, 1.0900, 1.0950),
         ("COMMODITY", "GOLD", 3500.0, 3450.0, 3600.0, 3650.0),
-        ("NSE", "RELIANCE", 1300.0, 1270.0, 1360.0, 1390.0),
+        ("NSE", "RELIANCE", 1300.0, 1250.0, 1400.0, 1450.0),
     ],
 )
 def test_fix1_non_crypto_timestamped_candle_replay_skips_pre_creation_and_replays_missed(
@@ -125,7 +125,7 @@ def test_fix2_stale_nse_snapshot_blocked_during_market_hours(monkeypatch):
         commodity_enabled=False,
         nse_provider=lambda: {
             "updated_at": stale_ts,
-            "top_setups": [{"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1270, "tp1": 1360, "rr_ratio": 2.0, "composite_score": 82}],
+            "top_setups": [{"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1250, "tp1": 1400, "rr_ratio": 2.0, "composite_score": 82}],
         },
         risk_state_provider=lambda: {},
         ignore_cooldown=True,
@@ -148,7 +148,7 @@ def test_fix2_stale_nse_snapshot_blocked_during_market_hours(monkeypatch):
         commodity_enabled=False,
         nse_provider=lambda: {
             "updated_at": fresh_ts,
-            "top_setups": [{"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1270, "tp1": 1360, "rr_ratio": 2.0, "composite_score": 82}],
+            "top_setups": [{"symbol": "RELIANCE", "direction": "LONG", "entry": 1300, "sl": 1250, "tp1": 1400, "rr_ratio": 2.0, "composite_score": 82}],
         },
         risk_state_provider=lambda: {},
         ignore_cooldown=True,
