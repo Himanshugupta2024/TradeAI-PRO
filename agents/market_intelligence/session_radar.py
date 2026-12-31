@@ -1485,7 +1485,13 @@ def _normalize_nse_rows(
         tp1_n = _safe_float(s.get("tp1") or s.get("target") or s.get("target_price"))
         tp2_n = _safe_float(s.get("tp2") or s.get("target_2"))
         dir_n = str(s.get("direction") or s.get("signal") or "LONG").upper()
-        is_approved = is_open and (not is_stale) and (not ev_blackout) and rr is not None and rr >= MIN_RR_GATE
+        cost_info = (
+            _evaluate_row_cost_gate("NSE", sym, dir_n, entry_n, sl_n, tp1_n, tp2_n)
+            if (entry_n is not None and sl_n is not None and tp1_n is not None and entry_n > 0 and sl_n > 0 and tp1_n > 0)
+            else {"cost_status": "OK", "cost_warnings": [], "cost_ok": True}
+        )
+        cost_ok = bool(cost_info.get("cost_ok", str(cost_info.get("cost_status") or "OK").upper() == "OK"))
+        is_approved = is_open and (not is_stale) and (not ev_blackout) and cost_ok and rr is not None and rr >= MIN_RR_GATE
         if is_approved:
             reasons: List[str] = []
         elif not is_open:
@@ -1494,6 +1500,8 @@ def _normalize_nse_rows(
             reasons = [stale_reason]
         elif ev_blackout:
             reasons = [f"EVENT_BLACKOUT: {ev_risk.get('title') or 'CRITICAL macro event'}"]
+        elif not cost_ok:
+            reasons = [str((cost_info.get("cost_warnings") or [cost_info.get("cost_status") or "HIGH_COST"])[0])]
         else:
             reasons = [f"R:R {rr if rr is not None else '—'} < {MIN_RR_GATE}x"]
         nse_badges: List[str] = []
@@ -2224,7 +2232,12 @@ def dispatch_session_radar_side_effects(
                     result["skipped_track"].append(f"{sym}:{blk_msg[:96]}")
                     continue
                 tf_raw = str(row.get("timeframe") or "1h").lower().split("/")[0]
-                if tf_raw not in ("15m", "30m", "1h", "4h", "1d"):
+                from agents.execution.dynamic_sl_tp import get_rule_switches
+
+                if tf_raw == "15m" and bool(get_rule_switches().get("disable_15m_signals", True)):
+                    result["skipped_track"].append(f"{sym}:TIMEFRAME_15M_DISABLED")
+                    continue
+                if tf_raw not in ("30m", "1h", "4h", "1d"):
                     tf_raw = "1h"
                 strat_ver = str(row.get("strategy_version") or STRATEGY_VERSION)
                 bar_ts = str(row.get("data_source_ts") or scanned_at_utc or "")

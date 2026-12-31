@@ -22,6 +22,7 @@ def test_approved_well_calibrated_model_passes_gate():
         "brier_score": 0.215,
         "log_loss": 0.62,
         "expected_calibration_error": 0.035,
+        "brier_skill_score": 0.08,
         "oos_net_expectancy_r": 0.18,
         "meta_degenerate": False,
         "calibrator_degenerate": False,

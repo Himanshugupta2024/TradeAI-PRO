@@ -1702,6 +1702,56 @@ async def run_single_autonomous_cycle(
                     except Exception:
                         _p_cal, _p_src = None, "calibrator_unavailable"
                     try:
+                        from agents.execution.entry_gate import evaluate_entry_gate
+                        from agents.execution.signal_lifecycle import compute_cost_assessment
+
+                        _sym_u = str(cand.get("symbol") or "").upper()
+                        _mkt_g = "CRYPTO" if ("USDT" in _sym_u or "/" in _sym_u) else "NSE_EQUITY"
+                        _tf_g = str(cand.get("timeframe") or "1h").strip().lower()
+                        _cost_g = None
+                        try:
+                            _cost_g = compute_cost_assessment(
+                                symbol=_sym_u,
+                                market=_mkt_g,
+                                direction=str(cand.get("direction") or "LONG"),
+                                entry=float(cand["entry"]),
+                                sl=float(cand["stop_loss"]),
+                                tp1=float(cand["target"]),
+                            )
+                        except Exception:
+                            _cost_g = None
+                        _gate_res = evaluate_entry_gate(
+                            symbol=_sym_u,
+                            market=_mkt_g,
+                            direction=str(cand.get("direction") or "LONG"),
+                            timeframe=_tf_g,
+                            entry=float(cand["entry"]),
+                            sl=float(cand["stop_loss"]),
+                            tp1=float(cand["target"]),
+                            strategy=str(cand.get("strategy") or ""),
+                            regime=str(cand.get("regime") or "UNKNOWN"),
+                            cost_assessment=_cost_g,
+                            rr_at_fill=float(cand.get("risk_reward")) if cand.get("risk_reward") is not None else None,
+                            open_positions_count=len(getattr(engine_inst, "open_trades", []) or []),
+                            max_open_positions=int(getattr(engine_inst, "max_positions", 5) or 5),
+                            consecutive_losses=int(getattr(engine_inst, "_consecutive_losses", 0) or 0),
+                            max_consecutive_losses=int(getattr(engine_inst, "max_consecutive_losses", 3) or 3),
+                        )
+                        if not _gate_res["allowed"]:
+                            _bump_skip(skip_reasons, _gate_res["code"])
+                            logger.info("[EntryGate] BLOCKED %s %s: %s", cand["direction"], cand["symbol"], _gate_res["reason"])
+                            _record_skipped_candidate(
+                                cand,
+                                sig_prefix="entrygate",
+                                run_id=run_id,
+                                today_str=today_str,
+                                reason=_gate_res["reason"],
+                                posture=posture,
+                                daemon=daemon,
+                                engine_inst=engine_inst,
+                                summary=summary,
+                            )
+                            continue
                         trade = engine_inst.execute(
                             symbol=cand["symbol"],
                             direction=cand["direction"],

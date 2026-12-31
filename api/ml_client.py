@@ -248,7 +248,11 @@ def _parse_infer_response(symbol: str, resp: httpx.Response) -> tuple[Optional[D
     if resp.status_code == 200:
         data = resp.json()
         if isinstance(data, dict):
-            data["source"] = "ML_SIDECAR"
+            model_source = str(data.get("model_source") or data.get("source") or "UNKNOWN")
+            data["model_source"] = model_source
+            data["worker_source"] = "ML_SIDECAR"
+            if model_source not in ("STATISTICAL_ML_GATED", "STATISTICAL_FALLBACK", "FALLBACK", "UNAVAILABLE"):
+                data["source"] = "ML_SIDECAR"
             _record_sidecar_success()
             return data, False
     if resp.status_code in (502, 503):

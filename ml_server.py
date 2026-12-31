@@ -227,7 +227,13 @@ def infer(
         offline=req.offline,
         force_refresh=req.force_refresh,
     )
-    res["source"] = "ML_SIDECAR"
+    if isinstance(res, dict):
+        model_source = str(res.get("source") or "UNKNOWN")
+        res["model_source"] = model_source
+        res["worker_source"] = "ML_SIDECAR"
+        # Never mask gated/fallback output as active ML inference.
+        if model_source not in ("STATISTICAL_ML_GATED", "STATISTICAL_FALLBACK", "FALLBACK", "UNAVAILABLE"):
+            res["source"] = "ML_SIDECAR"
     return res
 
 

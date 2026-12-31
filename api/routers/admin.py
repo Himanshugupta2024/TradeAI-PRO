@@ -1066,19 +1066,18 @@ async def ensemble_status():
     except Exception as e:
         status["xgboost"]["error"] = str(e)
 
-    # LSTM status
+    # LSTM status — only active when PyTorch is installed, enabled, and legacy checkpoint is actually wired.
     try:
+        import importlib.util
+        from config import settings as _cfg
         lstm_path = "models/best_model.pt"
-        meta_path = "models/model_meta.json"
-        if os.path.exists(lstm_path) and os.path.exists(meta_path):
-            with open(meta_path) as f:
-                lstm_meta = json.load(f)
+        pt_enabled = bool(getattr(_cfg, "ENABLE_PYTORCH_MODELS", False))
+        has_torch = importlib.util.find_spec("torch") is not None
+        if os.path.exists(lstm_path):
             status["lstm"] = {
-                "active": True,
+                "active": bool(pt_enabled and has_torch),
                 "model_path": lstm_path,
-                "val_accuracy": lstm_meta.get("val_accuracy"),
-                "input_size": lstm_meta.get("input_size"),
-                "trained_at": lstm_meta.get("trained_at"),
+                "reason": "active" if (pt_enabled and has_torch) else ("torch_not_installed" if not has_torch else "ENABLE_PYTORCH_MODELS=false"),
             }
     except Exception as e:
         status["lstm"]["error"] = str(e)

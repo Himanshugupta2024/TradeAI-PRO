@@ -44,7 +44,46 @@ from agents.execution.position_sizing import (
 from agents.execution.trade_costs import estimate_trade_costs
 
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "risk_profiles.json"
+_CHART_EDGE_PATH = Path(__file__).resolve().parents[2] / "config" / "chart_edge_stats.json"
 DEFAULT_TAX_FY = "FY2025-26"
+
+
+def _load_chart_edge_stats() -> Dict[str, Any]:
+    try:
+        data = json.loads(_CHART_EDGE_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("buckets"), dict):
+            return data
+    except Exception:
+        pass
+    return {"version": "missing", "min_sample_for_veto": 30, "buckets": {}}
+
+
+_CHART_EDGE_CFG = _load_chart_edge_stats()
+
+
+def get_chart_backtest_edge(
+    market: str,
+    timeframe: str,
+    strategy: str = "TRENDLINE_BREAKOUT",
+) -> Optional[Dict[str, Any]]:
+    """Return verified chart-parity backtest stats for (market, timeframe, strategy)."""
+    mkt_u = normalize_market(market)
+    tf_c = str(timeframe or "").strip().lower()
+    strat_u = str(strategy or "TRENDLINE_BREAKOUT").strip().upper()
+    buckets = (_CHART_EDGE_CFG or {}).get("buckets") or {}
+    row = buckets.get(f"{mkt_u}:{tf_c}")
+    if not isinstance(row, dict):
+        return None
+    if str(row.get("strategy") or "TRENDLINE_BREAKOUT").strip().upper() != strat_u:
+        return None
+    min_n = int((_CHART_EDGE_CFG or {}).get("min_sample_for_veto") or 30)
+    n_val = int(row.get("n") or 0)
+    exp_r = row.get("expectancy_r")
+    veto = bool(n_val >= min_n and exp_r is not None and float(exp_r) < 0.0)
+    out = dict(row)
+    out["min_sample_for_veto"] = min_n
+    out["veto_no_trade"] = veto
+    return out
 
 
 def _load_risk_config() -> Dict[str, Any]:
@@ -610,6 +649,9 @@ def build_dynamic_sl_tp_plan(
     require_retest: bool = False,
     actual_fill_price: Optional[float] = None,
     execution_mode: str = "TAKER",
+    strategy: Optional[str] = None,
+    enforce_backtest_edge_veto: bool = True,
+    require_news_feed: bool = False,
     rules_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a complete auditable SL/TP, sizing, tax-BE%, news-risk, and quality plan."""
@@ -686,12 +728,22 @@ def build_dynamic_sl_tp_plan(
         }
 
     # News & Economic Event Risk context (never widens SL, never boosts size)
+    ev_obj = (news_context or {}).get("event_risk") if isinstance(news_context, dict) else None
     ev_action = str(
-        (news_context or {}).get("event_risk", {}).get("action")
-        if isinstance(news_context, dict) and isinstance((news_context or {}).get("event_risk"), dict)
+        ev_obj.get("action")
+        if isinstance(ev_obj, dict)
         else (event_risk or "")
     ).strip().upper() or "DATA_UNAVAILABLE"
+    cal_source = str(ev_obj.get("calendar_source") or "").strip().upper() if isinstance(ev_obj, dict) else ""
+    news_status = str((news_context or {}).get("status") or "DATA_UNAVAILABLE").strip().upper() if isinstance(news_context, dict) else "DATA_UNAVAILABLE"
     news_sent = str((news_context or {}).get("sentiment") or "UNKNOWN").strip().upper() if isinstance(news_context, dict) else "UNKNOWN"
+    news_feed_missing = (
+        (not isinstance(news_context, dict))
+        or news_status == "DATA_UNAVAILABLE"
+        or ev_action == "DATA_UNAVAILABLE"
+        or cal_source == "DATA_UNAVAILABLE"
+    )
+    news_feed_blocked = False
     if ev_action == "EVENT_BLACKOUT":
         blockers.append("EVENT_BLACKOUT: High-impact/critical event window active — stand aside.")
     elif ev_action == "NO_NEW_TRADE":
@@ -700,8 +752,24 @@ def build_dynamic_sl_tp_plan(
         blockers.append("HIGH_RISK_EVENT: High-impact event active — stand aside.")
     elif ev_action == "REDUCED_RISK":
         warnings.append("Event risk is REDUCED_RISK: risk budget halved (SL never widened).")
+    elif require_news_feed and news_feed_missing:
+        news_feed_blocked = True
+        blockers.append("NEWS_FEED_UNAVAILABLE: News/event calendar feed failed to load — trade blocked (fail-closed).")
     elif ev_action == "DATA_UNAVAILABLE" and news_context is not None:
         warnings.append("News/event feed unavailable; continuing on validated price structure only.")
+
+    # Verified chart-parity backtest edge gate (veto negative expectancy setups with N >= 30)
+    strat_u = str(strategy or "").strip().upper()
+    backtest_edge = get_chart_backtest_edge(mkt, tf_clean, strat_u) if strat_u else None
+    backtest_edge_blocked = False
+    if enforce_backtest_edge_veto and backtest_edge and backtest_edge.get("veto_no_trade"):
+        backtest_edge_blocked = True
+        blockers.append(
+            f"NEGATIVE_BACKTEST_EDGE: {mkt} {tf_clean.upper()} {strat_u} replay "
+            f"ExpR {float(backtest_edge['expectancy_r']):+.3f}R (N={backtest_edge['n']}, "
+            f"PF {backtest_edge.get('profit_factor')}, {backtest_edge.get('total_cost_bps_rt')} bps RT, "
+            f"{backtest_edge.get('period')}) — NO_TRADE."
+        )
 
     atr = float(atr_override) if (atr_override is not None and float(atr_override) > 0) else calc_atr14(highs, lows, closes, 14)
     if not math.isfinite(atr) or atr <= 0:
@@ -1193,6 +1261,10 @@ def build_dynamic_sl_tp_plan(
             block_reason = "FUTURES_ONLY"
         elif ev_action in ("EVENT_BLACKOUT", "NO_NEW_TRADE", "HIGH_RISK_EVENT"):
             block_reason = f"NEWS_{ev_action}"
+        elif backtest_edge_blocked:
+            block_reason = "NEGATIVE_BACKTEST_EDGE"
+        elif news_feed_blocked:
+            block_reason = "NEWS_FEED_UNAVAILABLE"
         elif regime == "CHOPPY":
             block_reason = "CHOPPY_MARKET"
         elif stop_too_large:
@@ -1322,9 +1394,12 @@ def build_dynamic_sl_tp_plan(
         },
         "news_context": {
             "event_risk_action": ev_action,
+            "calendar_source": cal_source or "DATA_UNAVAILABLE",
             "sentiment": news_sent,
-            "status": (news_context or {}).get("status", "DATA_UNAVAILABLE") if isinstance(news_context, dict) else "DATA_UNAVAILABLE",
+            "status": news_status,
+            "fail_closed_required": bool(require_news_feed),
         },
+        "backtest_edge": backtest_edge,
         "quality_score": quality,
         "tax_notes": tax_notes,
         "profile": asdict(profile),

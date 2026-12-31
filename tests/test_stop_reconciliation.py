@@ -279,3 +279,75 @@ def test_paper_engine_blocks_inverted_geometry_and_quarantines_legacy(monkeypatc
     engine._load_from_payload(payload)
     assert all(t.data_quality == "LEGACY_EXCLUDED" for t in engine.trades)
     assert engine.get_stats()["total_trades"] == 0
+
+
+def test_reconcile_open_trades_books_partial_tp1_and_labels_trail_exit(tmp_path, monkeypatch):
+    """Startup replay must mirror live partial TP1 booking and label trailed stops honestly."""
+    from agents.execution import paper_trading as pt_mod
+
+    monkeypatch.setattr(pt_mod, "set_runtime_state", lambda *a, **kw: None)
+    monkeypatch.setattr(pt_mod, "get_runtime_state", lambda *a, **kw: None)
+    eng = PaperTradingEngine(initial_capital=100_000.0, log_file=str(tmp_path / "rec_tp1.json"))
+    eng.trades = []
+    eng.open_trades = []
+    eng.capital = 100_000.0
+    eng.initial_capital = 100_000.0
+
+    trade = eng.execute("BTC/USDT", "LONG", 50_000.0, 49_000.0, 54_000.0, atr=500.0)
+    assert trade is not None
+    trade.entry_time = "2026-12-30T10:00:00+00:00"
+    trade.partial_target = 52_000.0
+    trade.quantity = 2.0
+    trade.initial_quantity = 2.0
+    trade.quote_currency = "USDT"
+    trade.fx_rate_entry = 84.0
+    orig_qty = trade.quantity
+
+    bars = [
+        # Bar 1: hits partial TP1 (52,000), does not hit SL (49,000) or final TP (54,000)
+        {"timestamp": "2026-12-30T10:01:00+00:00", "open": 51_500.0, "high": 52_200.0, "low": 51_400.0, "close": 52_100.0},
+        # Bar 2: pulls back to raised stop (at/above entry -> CLOSED_TRAIL, NOT CLOSED_SL!)
+        {"timestamp": "2026-12-30T10:02:00+00:00", "open": 51_900.0, "high": 51_950.0, "low": 49_900.0, "close": 50_100.0},
+    ]
+    closed = eng.reconcile_open_trades({"BTC/USDT": bars})
+    assert len(closed) == 1
+    assert closed[0].partial_taken is True
+    assert closed[0].partial_closed_qty > 0
+    assert closed[0].partial_closed_qty < orig_qty
+    assert closed[0].status == "CLOSED_TRAIL"
+
+
+def test_fetch_crypto_completed_bars_paginates_and_dedupes(monkeypatch):
+    """Forward start_ms pagination merges pages, deduplicates open_ms, and skips forming bars."""
+    import time
+    from agents.execution.paper_trading import fetch_crypto_completed_bars
+    import agents.data_ingestion.binance_http as bn_http
+
+    now_ms = int(time.time() * 1000)
+    t0 = now_ms - 2000 * 1000
+    calls = []
+
+    def _fake_fetch(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            # 1000 rows forces second page; include overlapping boundary row on page 2
+            return [
+                [t0 + i * 1000, "100", "101", "99", "100.5", "10", t0 + i * 1000 + 999]
+                for i in range(1000)
+            ]
+        return [
+            # Duplicate last row from page 1
+            [t0 + 999 * 1000, "100", "101", "99", "100.5", "10", t0 + 999 * 1000 + 999],
+            # Completed newer bar
+            [t0 + 1000 * 1000, "101", "102", "100", "101.5", "12", t0 + 1000 * 1000 + 999],
+            # Still-forming future-close bar (must be dropped!)
+            [now_ms, "102", "103", "101", "102.5", "5", now_ms + 60_000],
+        ]
+
+    monkeypatch.setattr(bn_http, "fetch_binance_spot_json", _fake_fetch)
+    bars = fetch_crypto_completed_bars("BTC/USDT", "1m", limit=1000, start_ms=t0, max_pages=3)
+    assert len(calls) == 2
+    assert "interval=1m" in calls[0] and f"startTime={t0}" in calls[0]
+    assert len(bars) == 1001  # 1000 + 1 deduped, forming bar dropped
+    assert bars[0]["open"] == 100.0
+    assert bars[-1]["close"] == 101.5

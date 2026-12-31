@@ -4299,7 +4299,7 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 
 <script src="/static/config.js"></script>
 <script src="/static/command-palette.js?v=1" defer></script>
-<script src="/static/breakout_overlay.js?v=21"></script>
+<script src="/static/breakout_overlay.js?v=22"></script>
 <script src="/static/chart_engine.js?v=9"></script>
 <script src="/static/crypto_pro_tools.js?v=4"></script>
 <script>
@@ -9358,7 +9358,8 @@ async function loadCryptoMtfSetups(forceRefresh) {
   if (!grid) return;
   grid.innerHTML = `<div class="cockpit-empty">Evaluating 1D / 4H / 15m structures + 7-Step Gate for ${escapeHtml(_mtfSymbols.join(', '))}…</div>`;
   try {
-    const url = `${API}/api/crypto/mtf-setups?symbols=${encodeURIComponent(_mtfSymbols.join(','))}&mode=${encodeURIComponent(_mtfMode)}&force_refresh=${forceRefresh ? 'true' : 'false'}`;
+    const _mtfReqTf = ['15m', '1h', '4h'].includes(String(signalTimeframe || '').toLowerCase()) ? String(signalTimeframe).toLowerCase() : '15m';
+    const url = `${API}/api/crypto/mtf-setups?symbols=${encodeURIComponent(_mtfSymbols.join(','))}&mode=${encodeURIComponent(_mtfMode)}&exec_tf=${encodeURIComponent(_mtfReqTf)}&force_refresh=${forceRefresh ? 'true' : 'false'}`;
     const res = await fetch(url, { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -10587,6 +10588,80 @@ const _htfBiasCache = new Map();
 const _HTF_BIAS_TTL_MS = 60000;
 const _htfBiasInflight = new Map();
 
+const _newsGateCache = new Map();
+const _NEWS_GATE_TTL_MS = 300000;
+const _newsGateInflight = new Map();
+let _newsGateDebounceTimer = null;
+let _chartEdgeHydrated = false;
+
+function _hydrateChartEdgeOnce() {
+  if (_chartEdgeHydrated) return;
+  _chartEdgeHydrated = true;
+  fetch(`${API}/api/intelligence/chart-edge`, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json().catch(() => null) : null))
+    .then((cfg) => {
+      const bo = window.TradeAIBreakout;
+      if (cfg && bo && typeof bo.setChartEdgeStats === 'function') {
+        bo.setChartEdgeStats(cfg);
+        _lastCardSig = '';
+        if (typeof renderTvSignalCard === 'function' && _lastTradeBox) {
+          renderTvSignalCard(selectedCoinSymbol, signalTimeframe, _lastTradeBox, _lastTrendline);
+        }
+      }
+    })
+    .catch(() => { /* bundled snapshot mirrors config/chart_edge_stats.json */ });
+}
+
+function _evalNewsGateSnapshot(entry) {
+  if (!entry) {
+    return { ready: false, allowed: false, state: 'LOADING', sentiment: 'loading...', action: 'CHECKING', calendarSource: '', reason: 'Checking live news & economic calendar feed (fail-closed)...' };
+  }
+  if (entry.error || !entry.data || String(entry.data.status || '').toUpperCase() === 'DATA_UNAVAILABLE') {
+    return { ready: true, allowed: false, state: 'UNAVAILABLE', sentiment: 'UNAVAILABLE', action: 'DATA_UNAVAILABLE', calendarSource: 'DATA_UNAVAILABLE', reason: 'NEWS_FEED_UNAVAILABLE: News/event feed failed to load — trade blocked (fail-closed).' };
+  }
+  const d = entry.data;
+  const er = (d && typeof d.event_risk === 'object' && d.event_risk) ? d.event_risk : {};
+  const action = String(er.action || 'DATA_UNAVAILABLE').toUpperCase();
+  const calSrc = String(er.calendar_source || 'DATA_UNAVAILABLE').toUpperCase();
+  const sent = String(d.sentiment || 'UNKNOWN').toUpperCase();
+  if (action === 'DATA_UNAVAILABLE' || calSrc === 'DATA_UNAVAILABLE') {
+    return { ready: true, allowed: false, state: 'UNAVAILABLE', sentiment: sent, action: 'DATA_UNAVAILABLE', calendarSource: calSrc, reason: 'NEWS_FEED_UNAVAILABLE: Calendar/event feed unavailable — trade blocked (fail-closed).' };
+  }
+  if (['EVENT_BLACKOUT', 'NO_NEW_TRADE', 'HIGH_RISK_EVENT'].includes(action)) {
+    return { ready: true, allowed: false, state: 'BLOCKED', sentiment: sent, action, calendarSource: calSrc, reason: `NEWS_${action}: Event risk window active — stand aside.` };
+  }
+  return { ready: true, allowed: true, state: action === 'REDUCED_RISK' ? 'REDUCED' : 'CLEAR', sentiment: sent, action, calendarSource: calSrc, reason: '' };
+}
+
+function _syncSignalTicketNewsGate(sym) {
+  if (!sym) return;
+  const key = String(sym).toUpperCase();
+  const cached = _newsGateCache.get(key);
+  if (cached && (Date.now() - cached.ts) < _NEWS_GATE_TTL_MS) return;
+  if (_newsGateDebounceTimer) clearTimeout(_newsGateDebounceTimer);
+  _newsGateDebounceTimer = setTimeout(() => {
+    if (_newsGateInflight.has(key)) return;
+    const req = fetch(`${API}/api/intelligence/news?market=CRYPTO&symbol=${encodeURIComponent(key)}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((data) => {
+        _newsGateCache.set(key, data ? { ts: Date.now(), data } : { ts: Date.now(), error: true });
+        if (String(selectedCoinSymbol || '').toUpperCase() === key && typeof renderTvSignalCard === 'function') {
+          _lastCardSig = '';
+          renderTvSignalCard(selectedCoinSymbol, signalTimeframe, _lastTradeBox, _lastTrendline);
+        }
+      })
+      .catch(() => {
+        _newsGateCache.set(key, { ts: Date.now(), error: true });
+        if (String(selectedCoinSymbol || '').toUpperCase() === key && typeof renderTvSignalCard === 'function') {
+          _lastCardSig = '';
+          renderTvSignalCard(selectedCoinSymbol, signalTimeframe, _lastTradeBox, _lastTrendline);
+        }
+      })
+      .finally(() => { _newsGateInflight.delete(key); });
+    _newsGateInflight.set(key, req);
+  }, 150);
+}
+
 function _renderHtfBiasBadge(hostEl, bias, ticketDir) {
   if (!hostEl) return;
   const b = String(bias || '').toUpperCase();
@@ -10666,9 +10741,29 @@ function renderTvSignalCard(sym, tf, box, tl) {
   }
   const wlDir = (wlSig && (wlSig.label === 'LONG' || wlSig.label === 'SHORT')) ? wlSig.label : '';
   const tlDir = tl ? `${tl.direction || ''}:${Boolean(tl.broken)}` : '';
-  const sig = `${sym}|${tf}|${_slTpPrefs.mode}|${_slTpPrefs.trailMode}|${_slTpPrefs.riskPct}|${_slTpPrefs.capitalInr}|${_slTpPrefs.leverage}|${box ? `${box.source}:${box.sourceTf || ''}:${box.alertStatus || ''}:${box.rrAtFill != null ? box.rrAtFill : ''}:${box.signalId || ''}:${box.direction}:${boxDec}:${box.entry}:${box.sl}:${box.tp1}:${box.tp3 || ''}:${box.blockReason || ''}` : 'NONE'}|${tlDir}|${wlDir}|${q ? q.status : ''}|${_liveUsdInrRate || 0}|${missedKey}`;
+  _hydrateChartEdgeOnce();
+  _syncSignalTicketNewsGate(sym);
+  const _ngCached = _newsGateCache.get(String(sym || '').toUpperCase());
+  const newsGate = _evalNewsGateSnapshot(_ngCached && (Date.now() - _ngCached.ts) < _NEWS_GATE_TTL_MS ? _ngCached : null);
+  const btEdge = (box && box.backtestEdge) || (bo && typeof bo.getChartBacktestEdge === 'function' ? bo.getChartBacktestEdge('CRYPTO', (box && box.sourceTf) || tf, 'TRENDLINE_BREAKOUT') : null);
+  const btVeto = Boolean(btEdge && btEdge.veto_no_trade && box && box.source === 'TRENDLINE_BREAKOUT');
+  const sig = `${sym}|${tf}|${_slTpPrefs.mode}|${_slTpPrefs.trailMode}|${_slTpPrefs.riskPct}|${_slTpPrefs.capitalInr}|${_slTpPrefs.leverage}|${box ? `${box.source}:${box.sourceTf || ''}:${box.alertStatus || ''}:${box.rrAtFill != null ? box.rrAtFill : ''}:${box.signalId || ''}:${box.direction}:${boxDec}:${box.entry}:${box.sl}:${box.tp1}:${box.tp3 || ''}:${box.blockReason || ''}` : 'NONE'}|${tlDir}|${wlDir}|${q ? q.status : ''}|${_liveUsdInrRate || 0}|${missedKey}|${newsGate.state}:${newsGate.action}:${newsGate.sentiment}|${btEdge ? `${btEdge.n}:${btEdge.expectancy_r}` : ''}`;
   if (sig === _lastCardSig) return;
   _lastCardSig = sig;
+  const _uiKey = `${String(sym || '').toUpperCase()}:${String(tf || '').toLowerCase()}`;
+  const _uiSt = (window._tvTicketUiState = window._tvTicketUiState || { key: '', openStates: [], planHtml: '', planKey: '', lastTl: null });
+  if (tl != null) _uiSt.lastTl = tl;
+  const _prevOpenStates = (_uiSt.key === _uiKey) ? Array.from(el.querySelectorAll('details')).map((d) => d.open) : [];
+  const _restoreTicketUi = () => {
+    _uiSt.key = _uiKey;
+    if (_prevOpenStates.length) {
+      el.querySelectorAll('details').forEach((d, idx) => { if (_prevOpenStates[idx]) d.open = true; });
+    }
+    if (_uiSt.planKey === _uiKey && _uiSt.planHtml) {
+      const pEl = el.querySelector('#cxServerPlanOut');
+      if (pEl) pEl.innerHTML = _uiSt.planHtml;
+    }
+  };
   if (!bo || !box) {
     _lastCardText = '';
     const isBlocked = tl && tl.broken && q && q.status === 'FILTER_BLOCKED';
@@ -10734,7 +10829,8 @@ function renderTvSignalCard(sym, tf, box, tl) {
     : null;
   const levVal = Number(_slTpPrefs.leverage || 1);
   const liqBlocked = Boolean(sz && levVal > 1 && sz.liqStatus === 'LIQ_BEFORE_SL');
-  const trackBlocked = isInactive || liqBlocked;
+  const newsBlocked = !newsGate.allowed;
+  const trackBlocked = isInactive || liqBlocked || btVeto || newsBlocked;
   if (!_liveUsdInrRate) _ensureLiveUsdInr();
   const riskUnit = Math.abs(Number(box.entry) - Number(box.sl));
   const slPct = box.slPct != null ? box.slPct : (Number(box.entry) > 0 && riskUnit > 0 ? Number(((riskUnit / Number(box.entry)) * 100).toFixed(2)) : null);
@@ -10755,8 +10851,8 @@ function renderTvSignalCard(sym, tf, box, tl) {
     : (tlOpposesBox ? `Opposing TL (${tl.direction}) ignored` : (tl && tl.broken ? `TL ${tl.direction} aligned` : srcLabel));
   const entryConfirmTxt = box.source === 'LOCKED_ALERT' ? 'Locked alert' : (box.source === 'OB_SETUP' ? 'Server OB/MTF' : (boxDec === 'WAIT_FOR_PULLBACK' ? `Extended (${box.entryExtensionAtr || '>1'} ATR)` : (boxDec === 'WAIT_FOR_RETEST' ? 'Awaiting retest' : 'Candle close')));
   const qualScoreTxt = (boxQ && boxQ.score != null) ? `${boxQ.score}/100 (not validated)` : 'not validated';
-  const newsTxt = (box.newsContext && box.newsContext.sentiment) ? box.newsContext.sentiment : ((boxQ && boxQ.newsSentiment) ? boxQ.newsSentiment : 'not loaded');
-  const eventTxt = (box.newsContext && box.newsContext.event_risk_action) ? box.newsContext.event_risk_action : 'UNAVAILABLE';
+  const newsTxt = (box.newsContext && box.newsContext.sentiment) ? box.newsContext.sentiment : (newsGate.sentiment || 'not loaded');
+  const eventTxt = (box.newsContext && box.newsContext.event_risk_action) ? box.newsContext.event_risk_action : (newsGate.action || 'DATA_UNAVAILABLE');
   const feeDragTxt = box.feeDragR != null ? `${Number(box.feeDragR).toFixed(2)}R` : '—';
   const sigShort = box.signalId ? String(box.signalId) : '—';
   const provBadge = box.source === 'LOCKED_ALERT' ? 'LOCKED' : (box.source === 'OB_SETUP' ? 'SERVER OB' : 'PREVIEW');
@@ -10869,6 +10965,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
     ${wlConflict ? `<div class="cx-conflict-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:3px 6px;margin-bottom:.28rem;">⚠ CONFLICT: Watchlist says <strong>${escapeHtml(wlDir)}</strong> while Ticket shows <strong>${escapeHtml(box.direction)}</strong> (different model/TF)</div>` : ''}
     ${tlOpposesBox ? `<div style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">OPPOSING TL (${escapeHtml(tl.direction)}) IGNORED · Owner: ${escapeHtml(srcLabel)}</div>` : ''}
     ${isInactive && blockList.length ? `<div style="font-size:.61rem;color:var(--bear-text,#f87171);background:var(--bear-soft,rgba(239,68,68,0.12));border:1px solid rgba(239,68,68,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${escapeHtml(blockList.join(' · '))}</div>` : ''}
+    ${!newsGate.allowed ? `<div class="cx-news-gate-warn" style="font-size:.61rem;color:${newsGate.state === 'LOADING' ? 'var(--text-2)' : 'var(--bear-text,#f87171)'};background:${newsGate.state === 'LOADING' ? 'var(--surface-2)' : 'var(--bear-soft,rgba(239,68,68,0.12))'};border:1px solid ${newsGate.state === 'LOADING' ? 'var(--border-subtle)' : 'rgba(239,68,68,0.32)'};border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">${newsGate.state === 'LOADING' ? '⏳ ' : '⛔ '}${escapeHtml(newsGate.reason)}</div>` : ''}
     ${isFomoExtended ? `<div class="cx-fomo-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.32);border-radius:4px;padding:2px 5px;margin-bottom:.28rem;">⚠ FOMO / CHASE RISK: ${ema50DistAtr >= 0 ? '+' : ''}${ema50DistAtr.toFixed(2)} ATR from EMA50 — wait for cleaner R:R (info only)</div>` : ''}
     ${missedInfo && missedInfo.missed ? `<div class="cx-missed-warn" style="font-size:.61rem;color:var(--warn-text,#fbbf24);background:var(--warn-soft,rgba(245,158,11,0.12));border:1px solid rgba(245,158,11,0.38);border-radius:4px;padding:4px 6px;margin-bottom:.28rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;"><span>⏳ <strong>${missedInfo.status === 'TP1_REACHED' ? 'TP1 ALREADY HIT' : (missedInfo.status === 'TP1_TESTED' ? 'TP1 ALREADY TESTED' : 'MISSED ENTRY')}</strong> (${missedInfo.movePctOfTp1}% to TP1) — do not chase · Rem R:R TP1: <strong>1:${missedInfo.remRrTp1.toFixed(2)}</strong>${missedInfo.remRrTp2 != null ? ` / TP2: <strong>1:${missedInfo.remRrTp2.toFixed(2)}</strong>` : ''}</span><button type="button" class="cx-ca-fix-btn" onclick="setPullbackWatch('${escapeHtml(sym)}','${escapeHtml(box.sourceTf || tf)}','${missedInfo.watchDir}',${Number(missedInfo.watchPrice)})">Watch @ ${escapeHtml(bo.fmtPrice(missedInfo.watchPrice))}</button></div>` : ''}
     <div style="display:grid;gap:4px;font-size:.64rem;margin-bottom:.28rem;">
@@ -10879,7 +10976,12 @@ function renderTvSignalCard(sym, tf, box, tl) {
           <div>Regime: <strong style="color:var(--text-1);">${escapeHtml((boxQ && boxQ.regime) || 'UNKNOWN')}</strong></div>
           <div>Confirm: <strong style="color:var(--text-1);">${escapeHtml(entryConfirmTxt)}</strong></div>
           <div>Align: <strong style="color:var(--text-1);">${escapeHtml(alignTxt)}</strong></div>
-          <div style="grid-column:1/-1;">Quality / News: <strong style="color:var(--text-1);">${escapeHtml(qualScoreTxt)}</strong> · ${escapeHtml(newsTxt)} · Gate: <strong style="color:${eventTxt === 'CLEAR' ? 'var(--bull-text,#4ade80)' : (eventTxt.includes('BLACKOUT') || eventTxt.includes('HIGH') || eventTxt === 'NO_NEW_TRADE' ? 'var(--bear-text,#f87171)' : 'var(--text-2)')};">${escapeHtml(eventTxt)}</strong></div>
+          <div style="grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;" class="cx-separate-statuses">
+            <span class="mtf-pill ${eventTxt === 'CLEAR' || eventTxt === 'NORMAL_RISK' ? 'ok' : (eventTxt.includes('BLACKOUT') || eventTxt.includes('HIGH') || eventTxt === 'NO_NEW_TRADE' ? 'no' : 'warn')}" style="font-size:.55rem;">News: ${escapeHtml(box.newsContext && box.newsContext.status ? box.newsContext.status : (newsTxt !== 'not loaded' ? 'OK' : 'UNAVAILABLE'))} · ${escapeHtml(newsTxt)} · ${escapeHtml(eventTxt)}</span>
+            <span class="mtf-pill ${omValid ? 'ok' : 'warn'}" style="font-size:.55rem;">ML: ${escapeHtml(omValid ? 'VALIDATED' : 'GATED')}</span>
+            <span class="mtf-pill ${btEdge ? (btEdge.veto_no_trade ? 'no' : (btEdge.sample_tier === 'INSUFFICIENT_SAMPLE' ? 'warn' : 'warn')) : 'warn'}" style="font-size:.55rem;">Backtest: ${escapeHtml(btEdge ? (btEdge.veto_no_trade ? 'NO_EDGE' : (btEdge.sample_tier || 'UNTESTED')) : 'UNTESTED')}</span>
+          </div>
+          <div style="grid-column:1/-1;">Quality: <strong style="color:var(--text-1);">${escapeHtml(qualScoreTxt)}</strong> · Gate: <strong style="color:${eventTxt === 'CLEAR' || eventTxt === 'NORMAL_RISK' ? 'var(--bull-text,#4ade80)' : (eventTxt.includes('BLACKOUT') || eventTxt.includes('HIGH') || eventTxt === 'NO_NEW_TRADE' ? 'var(--bear-text,#f87171)' : 'var(--text-2)')};">${escapeHtml(eventTxt)}</strong></div>
         </div>
         ${_renderQualityChips(boxQ)}
       </div>
@@ -10896,6 +10998,17 @@ function renderTvSignalCard(sym, tf, box, tl) {
           <div style="grid-column:1/-1;font-family:var(--font-sans);">Diagnosis: <strong style="color:${diagCol};">${escapeHtml(diagTxt)}</strong>${omValid ? '' : ' · Model probabilities withheld until OOS skill > 0'}</div>
         </div>
       </div>
+      ${btEdge ? `<div style="border:1px solid ${btEdge.veto_no_trade ? 'rgba(239,68,68,0.38)' : 'var(--border-subtle)'};border-radius:5px;padding:4px 6px;background:var(--surface-1);">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">
+          <span>Backtest Edge · ${escapeHtml(String(btEdge.timeframe || boxTf).toUpperCase())} TL</span>
+          <span style="color:${btEdge.veto_no_trade ? 'var(--bear-text,#f87171)' : 'var(--warn-text,#fbbf24)'};">${btEdge.veto_no_trade ? 'NO_TRADE VETO' : escapeHtml(btEdge.sample_tier || 'LOW_CONFIDENCE')}</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:1px 8px;color:var(--text-2);" class="mtf-num">
+          <div>ExpR: <strong style="color:${Number(btEdge.expectancy_r) >= 0 ? 'var(--bull-text,#4ade80)' : 'var(--bear-text,#f87171)'};">${Number(btEdge.expectancy_r) >= 0 ? '+' : ''}${Number(btEdge.expectancy_r).toFixed(3)}R</strong></div>
+          <div>N / PF: <strong style="color:var(--text-1);">${btEdge.n} / ${btEdge.profit_factor ?? '—'}</strong></div>
+          <div style="grid-column:1/-1;font-family:var(--font-sans);font-size:.56rem;color:var(--text-3);">${escapeHtml(btEdge.period || '')} · ${btEdge.total_cost_bps_rt} bps RT (fee ${btEdge.fees_bps_rt ?? 20}+sp ${btEdge.spread_bps_rt ?? 4}+slip ${btEdge.slippage_bps_rt ?? 10})${btEdge.vol_ge_125 ? ` · Vol≥1.25x: ${Number(btEdge.vol_ge_125.expectancy_r) >= 0 ? '+' : ''}${Number(btEdge.vol_ge_125.expectancy_r).toFixed(3)}R (N=${btEdge.vol_ge_125.n}, adv)` : ''}</div>
+        </div>
+      </div>` : ''}
       <div style="border:1px solid var(--border-subtle);border-radius:5px;padding:4px 6px;background:var(--surface-1);">
         <div style="font-size:.57rem;font-weight:700;letter-spacing:.06em;color:var(--text-2);text-transform:uppercase;margin-bottom:2px;">Stop Loss Analysis</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:1px 8px;color:var(--text-2);" class="mtf-num">
@@ -10971,9 +11084,10 @@ function renderTvSignalCard(sym, tf, box, tl) {
     <div class="tv-sig-actions">
       <button type="button" class="mtf-btn" onclick="copyTvSignalCard()">Copy card</button>
       <button type="button" class="mtf-btn" onclick="downloadChartSnapshot()">Snapshot</button>
-      <button type="button" class="mtf-btn${trackBlocked ? '' : ' active'}" ${trackBlocked ? `disabled title="${liqBlocked ? 'LIQ_BEFORE_SL: reduce leverage before tracking' : 'Blocked/invalid/stopped setups cannot be tracked'}"` : ''} onclick="trackCurrentSignalCard()">Track setup</button>
+      <button type="button" class="mtf-btn${trackBlocked ? '' : ' active'}" ${trackBlocked ? `disabled title="${escapeHtml(liqBlocked ? 'LIQ_BEFORE_SL: reduce leverage before tracking' : (btVeto ? 'NEGATIVE_BACKTEST_EDGE: negative replay expectancy veto' : (newsBlocked ? (newsGate.reason || 'NEWS_FEED_UNAVAILABLE') : 'Blocked/invalid/stopped setups cannot be tracked')))}"` : ''} onclick="trackCurrentSignalCard()">Track setup</button>
       <button type="button" class="mtf-btn" onclick="sendLatestAlertTelegram()">Telegram</button>
     </div>`;
+  _restoreTicketUi();
   _syncSignalTicketHtfBias(sym, tf, box.direction);
 }
 
@@ -11009,12 +11123,17 @@ async function validateSignalWithServer() {
         trail_mode: _slTpPrefs.trailMode,
         execution_mode: _slTpPrefs.executionMode || 'TAKER',
         include_live_news: true,
+        require_news_feed: true,
+        strategy: _lastTradeBox.source === 'OB_SETUP' ? 'OB_SETUP' : 'TRENDLINE_BREAKOUT',
+        enforce_backtest_edge_veto: true,
       }),
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
     const q = d.quality_score || {};
     const nc = d.news_context || {};
+    const _uiSt = (window._tvTicketUiState = window._tvTicketUiState || { key: '', openStates: [], planHtml: '', planKey: '', lastTl: null });
+    const _planKey = `${String(selectedCoinSymbol || '').toUpperCase()}:${String(signalTimeframe || '').toLowerCase()}`;
     const tc = d.trend_context || {};
     const ec = d.execution_cost_comparison || {};
     const dec = d.signal_decision || d.verdict || 'NO_TRADE';
@@ -11031,9 +11150,24 @@ async function validateSignalWithServer() {
     const warnHtml = keyWarns.length
       ? `<div style="margin-top:2px;color:var(--warn-text,#fbbf24);">⚠ ${keyWarns.map((w) => escapeHtml(w)).join(' · ')}</div>`
       : '';
-    out.innerHTML = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong> · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}${trendTxt}${feeCompTxt}<br>${escapeHtml(d.explanation || '')}${warnHtml}`;
+    const beInfo = d.backtest_edge
+      ? ` · Edge: <strong>${d.backtest_edge.expectancy_r >= 0 ? '+' : ''}${Number(d.backtest_edge.expectancy_r).toFixed(3)}R</strong> (N=${d.backtest_edge.n}${d.backtest_edge.veto_no_trade ? ' VETO' : ''})`
+      : '';
+    const planHtml = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong> · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}${beInfo}${trendTxt}${feeCompTxt}<br>${escapeHtml(d.explanation || '')}${warnHtml}`;
+    _uiSt.planKey = _planKey;
+    _uiSt.planHtml = planHtml;
+    if (_lastTradeBox && nc && Object.keys(nc).length) {
+      _lastTradeBox.newsContext = nc;
+      _lastCardSig = '';
+      if (typeof renderTvSignalCard === 'function') {
+        try { renderTvSignalCard(selectedCoinSymbol, signalTimeframe, _lastTradeBox, _uiSt.lastTl); } catch (_) {}
+      }
+    }
+    const freshOut = document.getElementById('cxServerPlanOut') || out;
+    freshOut.innerHTML = planHtml;
   } catch (err) {
-    out.textContent = `Server validation unavailable: ${err.message}`;
+    const errOut = document.getElementById('cxServerPlanOut') || out;
+    errOut.textContent = `Server validation unavailable: ${err.message}`;
   }
 }
 
@@ -11071,6 +11205,16 @@ async function copyTvSignalCard() {
 async function trackCurrentSignalCard() {
   if (!_lastTradeBox) return;
   const bo = window.TradeAIBreakout;
+  if (_lastTradeBox.backtestEdge && _lastTradeBox.backtestEdge.veto_no_trade && _lastTradeBox.source === 'TRENDLINE_BREAKOUT') {
+    if (typeof showToast === 'function') showToast('Cannot track: NEGATIVE_BACKTEST_EDGE veto on this timeframe.', 'error');
+    return;
+  }
+  const _ngNow = _newsGateCache.get(String(selectedCoinSymbol || '').toUpperCase());
+  const _ngEval = _evalNewsGateSnapshot(_ngNow && (Date.now() - _ngNow.ts) < _NEWS_GATE_TTL_MS ? _ngNow : null);
+  if (!_ngEval.allowed) {
+    if (typeof showToast === 'function') showToast(`Cannot track (fail-closed): ${_ngEval.reason}`, 'error');
+    return;
+  }
   const kd = detailChartLastKd || {};
   const closes = Array.isArray(kd.closes) ? kd.closes : [];
   const livePx = closes.length ? Number(closes[closes.length - 1]) : null;

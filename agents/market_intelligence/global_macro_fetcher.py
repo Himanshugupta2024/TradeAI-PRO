@@ -160,6 +160,7 @@ class GlobalMacroFetcher:
         symbols = [item[0] for item in self.TICKERS.values()]
         quotes: Dict[str, CommodityQuote] = {}
 
+        used_default_quotes = False
         try:
             df = yf.download(symbols, period="5d", interval="1d", progress=False, timeout=7.0)
             if not df.empty and "Close" in df.columns:
@@ -176,8 +177,10 @@ class GlobalMacroFetcher:
                             chg_pct = 0.0
                         else:
                             curr_price, chg_pct = self._default_val(key)
+                            used_default_quotes = True
                     else:
                         curr_price, chg_pct = self._default_val(key)
+                        used_default_quotes = True
 
                     status = self._evaluate_ticker_status(key, chg_pct, curr_price)
                     quotes[key] = CommodityQuote(
@@ -190,12 +193,16 @@ class GlobalMacroFetcher:
                         status_scope="INDIA_EQUITIES_IMPACT",
                         impact_note=self._describe_india_impact(key, status),
                     )
+            else:
+                used_default_quotes = True
         except Exception as ex:
+            used_default_quotes = True
             logger.warning("yfinance macro download failed: %s — using defaults", ex)
 
         # Fill any missing quotes with defaults
         for key, (sym, name, unit) in self.TICKERS.items():
             if key not in quotes:
+                used_default_quotes = True
                 curr_price, chg_pct = self._default_val(key)
                 quotes[key] = CommodityQuote(
                     symbol=sym,
@@ -209,7 +216,7 @@ class GlobalMacroFetcher:
                 )
 
         # 2. Fetch targeted news streams
-        news_items = self._fetch_macro_news()
+        news_items, used_default_news = self._fetch_macro_news_with_status()
 
         # 3. Macro regime and cue calculation
         brent_chg = quotes["brent"].change_pct
@@ -257,6 +264,7 @@ class GlobalMacroFetcher:
             regime = "NEUTRAL"
             summary = f"Global macro balanced (Brent ${quotes['brent'].price}/bbl, US 10Y {quotes['yield_10y'].price}%) — Domestic price action dominant"
 
+        is_fallback = used_default_quotes or used_default_news
         return GlobalMacroIntelligence(
             timestamp=datetime.now(timezone.utc).isoformat(),
             brent_crude=quotes["brent"],
@@ -270,7 +278,7 @@ class GlobalMacroFetcher:
             macro_cue_summary=summary,
             active_sector_alerts=alerts,
             breaking_news=news_items,
-            feed_source="LIVE",
+            feed_source="FALLBACK" if is_fallback else "LIVE",
         )
 
     def _fetch_one_rss(self, cat: str, query: str) -> List[MacroNewsItem]:
@@ -308,8 +316,8 @@ class GlobalMacroFetcher:
             logger.debug("Failed to fetch RSS news for %s: %s", cat, e)
         return items
 
-    def _fetch_macro_news(self) -> List[MacroNewsItem]:
-        """Fetch targeted headlines from Google News RSS concurrently."""
+    def _fetch_macro_news_with_status(self) -> Tuple[List[MacroNewsItem], bool]:
+        """Fetch targeted headlines from Google News RSS concurrently, returning (items, used_fallback)."""
         items: List[MacroNewsItem] = []
         import concurrent.futures
         try:
@@ -326,13 +334,18 @@ class GlobalMacroFetcher:
         except Exception as e:
             logger.debug("Concurrent RSS fetch error: %s", e)
 
-        # Fallback if news failed
         if not items:
             items = [
                 MacroNewsItem("CRUDE", "Brent Crude trades near $74-$76 range as market balances demand with supply", "Global Energy", "", "NEUTRAL", 0.0),
                 MacroNewsItem("US_FED", "Federal Reserve interest rate decisions remain data dependent", "Macro Wire", "", "NEUTRAL", 0.0),
                 MacroNewsItem("INDIA_MACRO", "RBI keeps focus on inflation targeting while supporting durable growth", "Economic Bureau", "", "BULLISH", 0.25),
             ]
+            return items, True
+        return items, False
+
+    def _fetch_macro_news(self) -> List[MacroNewsItem]:
+        """Backward-compatible wrapper returning headline list only."""
+        items, _ = self._fetch_macro_news_with_status()
         return items
 
     def _compute_headline_polarity(self, text: str) -> Tuple[float, str]:

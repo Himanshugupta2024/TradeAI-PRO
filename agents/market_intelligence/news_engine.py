@@ -109,7 +109,26 @@ def normalize_and_verify_news(
             default_symbol=sym_u,
             default_market=mkt_u,
         )
-        sym_matched = (not sym_u) or (sym_u in mapped["assets"]) or any(sym_u.startswith(a[:3]) for a in mapped["assets"] if len(a) >= 3)
+        _ALIAS_GROUPS = {
+            "GC=F": {"GOLD", "GC=F", "XAUUSDT"},
+            "SI=F": {"SILVER", "SI=F", "XAGUSDT"},
+            "CL=F": {"CRUDEOIL", "CL=F", "CLUSDT"},
+            "BZ=F": {"BRENT", "CRUDEOIL", "BZ=F", "BZUSDT"},
+            "NG=F": {"NATURALGAS", "NG=F", "NATGASUSDT"},
+            "HG=F": {"COPPER", "HG=F", "COPPERUSDT"},
+            "^NSEI": {"NIFTY", "^NSEI"},
+            "^NSEBANK": {"BANKNIFTY", "NIFTY", "^NSEBANK"},
+        }
+        mapped_assets = set(mapped["assets"])
+        sym_aliases = set(_ALIAS_GROUPS.get(sym_u, ()))
+        if "/" in sym_u:
+            sym_aliases.update(p.strip() for p in sym_u.split("/") if len(p.strip()) >= 3)
+        sym_matched = (
+            (not sym_u)
+            or (sym_u in mapped_assets)
+            or bool(sym_aliases & mapped_assets)
+            or any(sym_u.startswith(a[:3]) for a in mapped_assets if len(a) >= 3 and a not in ("UNKNOWN", "CRYPTO_MARKET"))
+        )
         rel = float(row.get("source_reliability") or 0.70)
         scored = classify_news_item(
             headline,
@@ -139,6 +158,7 @@ def normalize_and_verify_news(
             "confidence": scored["confidence"],
             "verification_status": str(row.get("verification_status") or "UNVERIFIED").upper(),
             "is_stale": is_stale,
+            "symbol_matched": bool(sym_matched),
             "age_hours": round(age_hours, 1) if age_hours is not None else None,
             "reason": scored["reason"],
         })
@@ -151,9 +171,11 @@ def normalize_and_verify_news(
         )
     )
 
-    # Aggregate only fresh, relevant items using impact × relevance × freshness × reliability weighting
+    # Prefer symbol-matched fresh headlines for aggregation so unrelated coin/macro news does not dilute sentiment.
     fresh_items = [it for it in verified_items if not it["is_stale"]]
-    agg_source = fresh_items if fresh_items else []
+    matched_fresh = [it for it in fresh_items if it.get("symbol_matched")]
+    agg_source = matched_fresh if (sym_u and matched_fresh) else fresh_items
+    aggregation_scope = "SYMBOL_MATCHED" if (sym_u and matched_fresh) else ("MARKET_WIDE_FALLBACK" if fresh_items else "NONE")
     if not agg_source:
         agg_sentiment = "UNKNOWN"
         agg_score = 0.0
@@ -191,6 +213,8 @@ def normalize_and_verify_news(
         "items": verified_items,
         "count": len(verified_items),
         "fresh_count": len(fresh_items),
+        "symbol_matched_count": len(matched_fresh),
+        "aggregation_scope": aggregation_scope,
         "aggregate_sentiment": agg_sentiment,
         "aggregate_sentiment_score": agg_score,
         "aggregate_impact": agg_impact,
@@ -254,6 +278,43 @@ def get_market_news_intelligence(
         news_available=news_available and norm["fresh_count"] > 0,
     )
 
+    archive_status = "SKIPPED_OVERRIDE"
+    if raw_items_override is None and as_of_utc is None:
+        try:
+            from agents.market_intelligence.news_archive import append_news_snapshot
+
+            now_fetch = datetime.now(timezone.utc)
+            to_archive = list(norm["items"])
+            # Also archive upcoming/active calendar events with published + fetched UTC timestamps
+            for ev in (event_risk.get("upcoming_events") or event_risk.get("events") or []):
+                if not isinstance(ev, dict):
+                    continue
+                ev_title = str(ev.get("title") or ev.get("event") or "").strip()
+                ev_src = str(ev.get("source") or event_risk.get("calendar_source") or "CALENDAR").strip()
+                ev_url = str(ev.get("source_url") or ev.get("url") or f"calendar://{mkt_u}/{ev_title[:48]}").strip()
+                if ev_title:
+                    to_archive.append({
+                        "headline": ev_title,
+                        "source": ev_src,
+                        "source_url": ev_url,
+                        "published_at_utc": str(ev.get("event_time_utc") or ev.get("published_at_utc") or now_fetch.isoformat()),
+                        "event_type": "CALENDAR_EVENT",
+                        "impact": str(ev.get("impact") or "HIGH").upper(),
+                        "sentiment": "NEUTRAL",
+                        "market": mkt_u,
+                        "symbol": sym_u,
+                    })
+            if to_archive:
+                arch_res = append_news_snapshot(
+                    to_archive,
+                    market=mkt_u,
+                    symbol=sym_u,
+                    fetched_at_utc=now_fetch,
+                )
+                archive_status = str(arch_res.get("status") or "OK")
+        except Exception:
+            archive_status = "ARCHIVE_ERROR"
+
     payload = {
         "status": "OK" if (news_available or event_risk["calendar_source"] != "DATA_UNAVAILABLE") else "DATA_UNAVAILABLE",
         "market": mkt_u,
@@ -261,15 +322,18 @@ def get_market_news_intelligence(
         "source_health": source_health,
         "sentiment": norm["aggregate_sentiment"],
         "sentiment_score": norm["aggregate_sentiment_score"],
+        "aggregation_scope": norm["aggregation_scope"],
         "impact": norm["aggregate_impact"],
         "event_risk": event_risk,
         "items": norm["items"][:20],
         "stats": {
             "total_verified": norm["count"],
             "fresh_count": norm["fresh_count"],
+            "symbol_matched_count": norm["symbol_matched_count"],
             "dedup_skipped": norm["dedup_skipped"],
             "invalid_skipped": norm["invalid_skipped"],
             "future_leak_blocked": norm["future_leak_blocked"],
+            "archive_status": archive_status,
         },
         "as_of_utc": norm["as_of_utc"],
         "disclaimer": "Deterministic keyword/rule classification on public RSS; not probability of trade success.",

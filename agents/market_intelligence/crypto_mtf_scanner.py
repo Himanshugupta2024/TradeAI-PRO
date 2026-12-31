@@ -278,10 +278,10 @@ def evaluate_crypto_mtf_symbol(
             return spot_fetcher(path, 6.0)
         return fetch_binance_spot_json(path, timeout=6.0, log=logger, context_label="mtf")
 
-    kl_1d = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1d&limit=100")
-    kl_4h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=4h&limit=100")
-    kl_1h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1h&limit=100")
-    kl_15m = _spot_get(f"/api/v3/klines?symbol={sym}&interval=15m&limit=100") if tf_clean == "15m" else []
+    kl_1d = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1d&limit=220")
+    kl_4h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=4h&limit=220")
+    kl_1h = _spot_get(f"/api/v3/klines?symbol={sym}&interval=1h&limit=220")
+    kl_15m = _spot_get(f"/api/v3/klines?symbol={sym}&interval=15m&limit=220") if tf_clean == "15m" else []
 
     df_1d = _klines_to_completed_df(kl_1d, drop_last_forming=True)
     df_4h = _klines_to_completed_df(kl_4h, drop_last_forming=True)
@@ -541,6 +541,80 @@ def evaluate_crypto_mtf_symbol(
         c_rs["suggested_qty_fractional"] = 0.0
         c_rs["suggested_qty_note"] = "Withheld (NO_TRADE — see theoretical_qty_fractional for audit)"
 
+    # Rule 9: Emit independent News, ML, and Backtest statuses (never one blended label).
+    ev_obj = (news_ctx or {}).get("event_risk") or {}
+    if not news_ctx:
+        news_status_obj = {"status": "UNAVAILABLE", "sentiment": "UNKNOWN", "event_risk_action": "DATA_UNAVAILABLE", "fresh_count": 0, "aggregation_scope": "NONE"}
+    elif str(news_ctx.get("status") or "").upper() == "OK":
+        n_fresh = int((news_ctx.get("stats") or {}).get("fresh_count") or 0)
+        news_status_obj = {
+            "status": "LIVE" if n_fresh > 0 else "STALE",
+            "sentiment": str(news_ctx.get("sentiment") or "UNKNOWN"),
+            "event_risk_action": str(ev_obj.get("action") or "DATA_UNAVAILABLE"),
+            "fresh_count": n_fresh,
+            "aggregation_scope": str(news_ctx.get("aggregation_scope") or "UNKNOWN"),
+        }
+    else:
+        news_status_obj = {
+            "status": "DATA_UNAVAILABLE",
+            "sentiment": "UNKNOWN",
+            "event_risk_action": str(ev_obj.get("action") or "DATA_UNAVAILABLE"),
+            "fresh_count": 0,
+            "aggregation_scope": "NONE",
+        }
+    try:
+        from agents.ai_engine.ml_promotion_gate import load_active_crypto_ml_gate
+        _c_gate = load_active_crypto_ml_gate()
+        ml_status_obj = {
+            "status": "VALIDATED" if _c_gate.get("approved") else "GATED",
+            "badge": _c_gate.get("badge") or "ML Gated",
+            "reasons": list(_c_gate.get("reasons") or []),
+            "brier_skill_score": (_c_gate.get("metrics") or {}).get("brier_skill_score"),
+            "brier_score": (_c_gate.get("metrics") or {}).get("brier_score"),
+            "ece": (_c_gate.get("metrics") or {}).get("expected_calibration_error"),
+        }
+    except Exception:
+        ml_status_obj = {"status": "FAILED", "badge": "ML Gate Error", "reasons": ["gate_load_failed"]}
+    backtest_status_obj = {"status": "UNTESTED", "timeframe": tf_clean, "news_gate_status": "UNTESTED", "note": "See /api/intelligence/backtest-results for OOS stats"}
+    try:
+        from db.runtime_state import get_runtime_state as _get_rs
+        _bt_raw = _get_rs("backtest_results:v1")
+        if isinstance(_bt_raw, dict):
+            _mk_key = f"crypto_{tf_clean}"
+            _mk = (_bt_raw.get("markets") or {}).get(_mk_key)
+            _ncov = float(_bt_raw.get("news_coverage_pct") or 0.0)
+            if isinstance(_mk, dict):
+                _res = (_mk.get("results") or {}).get("CURRENT_TL") or {}
+                _n_tr = int(_res.get("trades") or 0)
+                _dsr = _res.get("dsr")
+                _exp_r = _res.get("expectancy_r")
+                if _n_tr < 30:
+                    _bt_st = "INSUFFICIENT_SAMPLE"
+                elif (_exp_r is not None and float(_exp_r) <= 0.0) or (_dsr is not None and float(_dsr) < 0.5):
+                    _bt_st = "NO_EDGE"
+                else:
+                    _bt_st = "VALIDATED"
+                backtest_status_obj = {
+                    "status": _bt_st,
+                    "market_key": _mk_key,
+                    "timeframe": tf_clean,
+                    "trades": _n_tr,
+                    "expectancy_r": _exp_r,
+                    "dsr": _dsr,
+                    "news_coverage_pct": _ncov,
+                    "news_gate_status": "UNTESTED" if _ncov <= 0.0 else "TESTED",
+                }
+            else:
+                backtest_status_obj = {
+                    "status": "UNAVAILABLE",
+                    "market_key": _mk_key,
+                    "timeframe": tf_clean,
+                    "news_coverage_pct": _ncov,
+                    "news_gate_status": "UNTESTED" if _ncov <= 0.0 else "TESTED",
+                }
+    except Exception:
+        pass
+
     return {
         "symbol": sym,
         "mode": m_clean,
@@ -553,6 +627,16 @@ def evaluate_crypto_mtf_symbol(
         "mtf_conflict": mtf_conflict,
         "regime_unified": regime_unified,
         "orderflow": orderflow_snap,
+        "news_context": {
+            "status": news_status_obj["status"],
+            "sentiment": news_status_obj["sentiment"],
+            "event_risk_action": news_status_obj["event_risk_action"],
+            "fresh_count": news_status_obj["fresh_count"],
+            "aggregation_scope": news_status_obj["aggregation_scope"],
+        },
+        "news_status": news_status_obj,
+        "ml_status": ml_status_obj,
+        "backtest_status": backtest_status_obj,
         "ltf_15m": {
             "market_structure": ob.get("market_structure"),
             "last_structure_event": last_ev or None,

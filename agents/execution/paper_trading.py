@@ -131,11 +131,14 @@ def fetch_crypto_completed_bars(
     interval: str = "1d",
     limit: int = 40,
     *,
+    start_ms: Optional[int] = None,
+    max_pages: int = 3,
     timeout: float = 8.0,
 ) -> list[dict]:
     """Fetch completed Binance Spot OHLCV bars via keyless REST, dropping the forming bar.
 
-    Returns [] on non-crypto symbols, geo-blocks, or HTTP errors (never fabricates bars).
+    Supports forward pagination via `start_ms` so restart reconciliation replays every
+    completed `1m`/`5m` candle missed while the process slept. Returns [] on errors.
     """
     bsym = _to_binance_spot_symbol(symbol)
     if not bsym:
@@ -143,58 +146,88 @@ def fetch_crypto_completed_bars(
     tf = str(interval or "1d").strip().lower()
     if tf not in _VALID_BINANCE_KLINE_INTERVALS:
         tf = "1d"
-    req_limit = min(max(int(limit) + 1, 2), 1000)
 
     from agents.data_ingestion.binance_http import fetch_binance_spot_json
 
+    now_ms = int(time.time() * 1000)
+    seen_open: set[int] = set()
+    bars: list[dict] = []
+
+    def _parse_chunk(rows: Any) -> int:
+        last_open = 0
+        if not isinstance(rows, list):
+            return last_open
+        for row in rows:
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                continue
+            if len(row) > 6 and row[6] is not None:
+                try:
+                    if int(row[6]) > now_ms:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            try:
+                open_ms = int(row[0])
+                o = float(row[1])
+                h = float(row[2])
+                l = float(row[3])
+                c = float(row[4])
+                v = float(row[5])
+            except (TypeError, ValueError):
+                continue
+            if open_ms > last_open:
+                last_open = open_ms
+            if open_ms in seen_open:
+                continue
+            if not (
+                math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)
+                and o > 0 and h > 0 and l > 0 and c > 0 and l <= h
+            ):
+                continue
+            seen_open.add(open_ms)
+            bars.append({
+                "timestamp": datetime.fromtimestamp(open_ms / 1000.0, tz=timezone.utc).isoformat(),
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": v if math.isfinite(v) and v >= 0 else 0.0,
+            })
+        return last_open
+
     try:
-        raw = fetch_binance_spot_json(
-            f"/api/v3/klines?symbol={bsym}&interval={tf}&limit={req_limit}",
-            timeout=timeout,
-            log=log,
-            context_label=f"crypto_bars:{bsym}",
-        )
+        if start_ms is not None and int(start_ms) > 0:
+            cursor = int(start_ms)
+            pages = max(1, min(int(max_pages or 3), 6))
+            for _ in range(pages):
+                raw = fetch_binance_spot_json(
+                    f"/api/v3/klines?symbol={bsym}&interval={tf}&startTime={cursor}&limit=1000",
+                    timeout=timeout,
+                    log=log,
+                    context_label=f"crypto_bars:{bsym}:{tf}",
+                )
+                if not isinstance(raw, list) or not raw:
+                    break
+                last_open = _parse_chunk(raw)
+                if len(raw) < 1000 or last_open < cursor:
+                    break
+                cursor = last_open + 1
+                if cursor > now_ms:
+                    break
+        else:
+            req_limit = min(max(int(limit) + 1, 2), 1000)
+            raw = fetch_binance_spot_json(
+                f"/api/v3/klines?symbol={bsym}&interval={tf}&limit={req_limit}",
+                timeout=timeout,
+                log=log,
+                context_label=f"crypto_bars:{bsym}",
+            )
+            if not isinstance(raw, list) or len(raw) < 2:
+                return []
+            _parse_chunk(raw[:-1])  # always drop the trailing forming candle
     except Exception as exc:
         log.debug("Binance Spot kline fetch failed for %s: %s", bsym, exc)
         return []
-
-    if not isinstance(raw, list) or len(raw) < 2:
-        return []
-
-    now_ms = int(time.time() * 1000)
-    closed = raw[:-1]  # always drop the trailing forming candle
-    bars: list[dict] = []
-    for row in closed:
-        if not isinstance(row, (list, tuple)) or len(row) < 6:
-            continue
-        if len(row) > 6 and row[6] is not None:
-            try:
-                if int(row[6]) > now_ms:
-                    continue
-            except (TypeError, ValueError):
-                continue
-        try:
-            open_ms = int(row[0])
-            o = float(row[1])
-            h = float(row[2])
-            l = float(row[3])
-            c = float(row[4])
-            v = float(row[5])
-        except (TypeError, ValueError):
-            continue
-        if not (
-            math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)
-            and o > 0 and h > 0 and l > 0 and c > 0 and l <= h
-        ):
-            continue
-        bars.append({
-            "timestamp": datetime.fromtimestamp(open_ms / 1000.0, tz=timezone.utc).isoformat(),
-            "open": o,
-            "high": h,
-            "low": l,
-            "close": c,
-            "volume": v if math.isfinite(v) and v >= 0 else 0.0,
-        })
 
     bars.sort(key=lambda b: b["timestamp"])
     return bars
@@ -349,6 +382,8 @@ class PaperTrade:
     estimated_costs: float = 0.0
     cost_profile: str = ""
     net_pnl: float = 0.0
+    fees_posted_to_capital: bool = False
+    fx_rate_partial: float = 0.0
     # ── MFE / MAE Extreme Tracking ────────────────────────────────────────
     mfe_price: float = 0.0
     mae_price: float = 0.0
@@ -440,8 +475,9 @@ class PaperTradingEngine:
         self._atr_history: dict[str, deque] = {}
         self._atr_last_bar_ts: dict[str, str] = {}
 
-        # Equity history for performance tracking
+        # Equity history & capital events ledger for performance tracking
         self.equity_history: list[dict] = []
+        self.capital_events: list[dict] = []
 
         # Thread synchronization & cross-process DB sync cooldown tracking
         self._state_lock = threading.RLock()
@@ -1092,7 +1128,7 @@ class PaperTradingEngine:
                     closed.append(trade)
                 else:
                     # Optional scale-out: book partial at mid-target and trail remainder.
-                    partial_changed = self._maybe_take_partial_profit(trade, high=high, low=low, atr=atr)
+                    partial_changed = self._maybe_take_partial_profit(trade, high=high, low=low, atr=atr, bar_open=bar_open)
                     if partial_changed:
                         state_changed = True
                     # Check TP
@@ -1109,7 +1145,7 @@ class PaperTradingEngine:
                     self._close_trade(trade, fill, exit_reason)
                     closed.append(trade)
                 else:
-                    partial_changed = self._maybe_take_partial_profit(trade, high=high, low=low, atr=atr)
+                    partial_changed = self._maybe_take_partial_profit(trade, high=high, low=low, atr=atr, bar_open=bar_open)
                     if partial_changed:
                         state_changed = True
                     if low <= trade.target:
@@ -1209,14 +1245,30 @@ class PaperTradingEngine:
                 )
                 if hit_stop:
                     fill = self._stop_fill_price(trade.direction, trade.stop_loss, bar_open)
-                    log.warning(
-                        "🩹 Reconciliation: %s %s #%d breached SL %.2f on bar %s — closing at %.2f",
-                        trade.direction, trade.symbol, trade.id, trade.stop_loss, bar_ts, fill,
+                    at_or_beyond_be = (
+                        (is_long and trade.stop_loss >= trade.entry_price - 1e-9)
+                        or (is_short and trade.stop_loss <= trade.entry_price + 1e-9)
                     )
-                    self._close_trade(trade, fill, "CLOSED_SL", exit_time=bar_ts)
+                    if at_or_beyond_be:
+                        exit_reason = (
+                            "CLOSED_TRAIL"
+                            if (getattr(trade, "partial_taken", False) or int(getattr(trade, "trail_count", 0) or 0) > 0)
+                            else "CLOSED_BE"
+                        )
+                    else:
+                        exit_reason = "CLOSED_SL"
+                    log.warning(
+                        "🩹 Reconciliation: %s %s #%d breached SL %.2f (%s) on bar %s — closing at %.2f",
+                        trade.direction, trade.symbol, trade.id, trade.stop_loss, exit_reason, bar_ts, fill,
+                    )
+                    self._close_trade(trade, fill, exit_reason, exit_time=bar_ts)
                     closed.append(trade)
                     state_changed = True
                     break
+
+                # Partial TP1 check (parity with update_prices; SL-first ordering preserved above).
+                if self._maybe_take_partial_profit(trade, high=high, low=low, atr=0.0, bar_open=bar_open):
+                    state_changed = True
 
                 hit_target = (is_long and high >= trade.target) or (
                     is_short and low <= trade.target
@@ -1462,15 +1514,31 @@ class PaperTradingEngine:
             else:
                 cur_price = trade.entry_price
 
+            from agents.execution.currency import FXRateService, to_decimal, quantize_inr
+
             is_long = trade.direction in ("LONG", "BUY")
             qty = trade.quantity
             mult = 1.0 if is_long else -1.0
-            unrealized = (cur_price - trade.entry_price) * qty * mult
+            unrealized_native = (cur_price - trade.entry_price) * qty * mult
+            qc = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
+            if qc == "INR":
+                fx_rate = 1.0
+            elif unrealized_native == 0.0:
+                fx_rate = float(getattr(trade, "fx_rate_entry", 1.0) or 1.0)
+            else:
+                try:
+                    fx_rec = FXRateService.get_instance().get_fx_rate(qc, "INR")
+                    fx_rate = float(fx_rec.rate)
+                except Exception:
+                    fx_rate = float(getattr(trade, "fx_rate_entry", 1.0) or 1.0)
+            unrealized_inr = float(quantize_inr(to_decimal(unrealized_native) * to_decimal(fx_rate)))
             unrealized_pct = ((cur_price - trade.entry_price) / trade.entry_price * 100.0 * mult) if trade.entry_price > 0 else 0.0
 
-            td["current_price"] = round(cur_price, 2)
-            td["unrealized_pnl"] = round(unrealized, 2)
+            td["current_price"] = round(cur_price, 8 if abs(cur_price) < 0.001 else (5 if abs(cur_price) < 0.1 else (4 if abs(cur_price) < 10.0 else 2)))
+            td["unrealized_pnl_native"] = round(unrealized_native, 4)
+            td["unrealized_pnl"] = unrealized_inr
             td["unrealized_pnl_pct"] = round(unrealized_pct, 2)
+            td["fx_rate_mtm"] = fx_rate
             results.append(td)
         return results
 
@@ -1574,13 +1642,28 @@ class PaperTradingEngine:
     @_with_state_lock
     def reset_account(self, new_capital: float = 100000.0, clear_trades: bool = False) -> dict:
         """Reset or reconfigure self-learning paper capital."""
+        prev_cap = float(self.capital)
+        prev_init = float(self.initial_capital)
+        now_ts = _now_ist_isoformat()
         if new_capital > 0:
             self.initial_capital = float(new_capital)
             self.capital = float(new_capital)
         if clear_trades:
             self.trades.clear()
             self._daily_pnl.clear()
-            self.equity_history = [{"timestamp": _now_ist_isoformat(), "equity": self.capital}]
+            self.capital_events = []
+            self.equity_history = [{"timestamp": now_ts, "equity": self.capital}]
+        elif new_capital > 0 and (abs(self.capital - prev_cap) > 1e-6 or abs(self.initial_capital - prev_init) > 1e-6):
+            self.capital_events.append({
+                "type": "RESET_REBASE",
+                "timestamp": now_ts,
+                "amount": round(self.capital - prev_cap, 2),
+                "prev_capital": round(prev_cap, 2),
+                "new_capital": round(self.capital, 2),
+                "prev_initial_capital": round(prev_init, 2),
+                "new_initial_capital": round(self.initial_capital, 2),
+                "note": "reset_account(clear_trades=False)",
+            })
         self._circuit_breaker_active = False
         self._circuit_breaker_reason = ""
         self._consecutive_losses = 0
@@ -1683,6 +1766,7 @@ class PaperTradingEngine:
         )
         recon = reconcile_equity_state(
             ledger=ledger,
+            closed_trades=closed,
             persisted_capital=self.capital,
             persisted_equity_history=self.equity_history,
             persisted_daily_pnl=self._daily_pnl,
@@ -1840,8 +1924,18 @@ class PaperTradingEngine:
     def reset_circuit_breaker(self, rebase_capital: bool = False) -> dict:
         """Manual risk reset; can optionally rebase initial capital to current capital."""
         if rebase_capital and self.capital > 0:
+            prev_init = float(self.initial_capital)
+            now_ts = _now_ist_isoformat()
+            self.capital_events.append({
+                "type": "REBASE",
+                "timestamp": now_ts,
+                "amount": 0.0,
+                "prev_initial_capital": round(prev_init, 2),
+                "new_initial_capital": round(float(self.capital), 2),
+                "note": "reset_circuit_breaker(rebase_capital=True)",
+            })
             self.initial_capital = self.capital
-            self.equity_history = [{"timestamp": _now_ist_isoformat(), "equity": self.capital}]
+            self.equity_history = [{"timestamp": now_ts, "equity": self.capital}]
 
         self._circuit_breaker_active = False
         self._circuit_breaker_reason = ""
@@ -2064,7 +2158,7 @@ class PaperTradingEngine:
         mean = sum(history) / len(history)
         return float(mean) if math.isfinite(mean) and mean > 0 else 0.0
 
-    def _maybe_take_partial_profit(self, trade: PaperTrade, *, high: float, low: float, atr: float) -> bool:
+    def _maybe_take_partial_profit(self, trade: PaperTrade, *, high: float, low: float, atr: float, bar_open=None) -> bool:
         """Take partial profit once and keep remainder running with tighter protection. Returns True if taken."""
         if not getattr(settings, "PARTIAL_TP_ENABLED", True):
             return False
@@ -2079,10 +2173,12 @@ class PaperTradingEngine:
 
         if trade.direction in ("LONG", "BUY"):
             hit = high >= trigger
-            pnl_per_unit = trigger - trade.entry_price
+            fill_px = self._target_fill_price(trade.direction, trigger, bar_open) if hit else trigger
+            pnl_per_unit = fill_px - trade.entry_price
         else:
             hit = low <= trigger
-            pnl_per_unit = trade.entry_price - trigger
+            fill_px = self._target_fill_price(trade.direction, trigger, bar_open) if hit else trigger
+            pnl_per_unit = trade.entry_price - fill_px
         if not hit:
             return False
 
@@ -2094,7 +2190,7 @@ class PaperTradingEngine:
 
         realized_native = pnl_per_unit * close_qty
         trade.partial_taken = True
-        trade.partial_exit_price = trigger
+        trade.partial_exit_price = fill_px
         trade.partial_exit_time = _now_ist_isoformat()
         trade.partial_closed_qty = close_qty
         trade.realized_pnl_native = float(getattr(trade, "realized_pnl_native", 0.0) or 0.0) + realized_native
@@ -2111,6 +2207,7 @@ class PaperTradingEngine:
             fx_rate_partial = float(getattr(trade, "fx_rate_entry", 1.0) or 1.0)
 
         realized_base = float(quantize_inr(to_decimal(realized_native) * to_decimal(fx_rate_partial)))
+        trade.fx_rate_partial = float(fx_rate_partial)
         trade.realized_pnl = float(getattr(trade, "realized_pnl", 0.0) or 0.0) + realized_base
         trade.total_pnl = trade.realized_pnl
         trade.quantity = max(0.0, trade.quantity - close_qty)
@@ -2177,7 +2274,6 @@ class PaperTradingEngine:
 
         remaining_qty = max(float(trade.quantity), 0.0)
         remaining_leg_pnl = leg_pnl_per_unit * remaining_qty
-        trade.total_pnl = float(getattr(trade, "realized_pnl", 0.0) or 0.0) + remaining_leg_pnl
 
         from agents.execution.currency import FXRateService, to_decimal, quantize_inr
         try:
@@ -2200,9 +2296,11 @@ class PaperTradingEngine:
         total_pnl_native = float(getattr(trade, "realized_pnl_native", 0.0) or 0.0) + remaining_leg_pnl
         trade.total_pnl_native = round(total_pnl_native, 6)
 
-        # Base currency INR amounts using Decimal quantization
-        total_pnl_base = float(quantize_inr(to_decimal(total_pnl_native) * to_decimal(fx_rate_exit)))
-        remaining_leg_pnl_base = float(quantize_inr(to_decimal(remaining_leg_pnl) * to_decimal(fx_rate_exit)))
+        # Preserve prior partial-exit INR leg at its own FX rate instead of re-valuing at exit FX.
+        prior_realized_base = quantize_inr(to_decimal(getattr(trade, "realized_pnl", 0.0) or 0.0))
+        remaining_leg_pnl_base_dec = quantize_inr(to_decimal(remaining_leg_pnl) * to_decimal(fx_rate_exit))
+        remaining_leg_pnl_base = float(remaining_leg_pnl_base_dec)
+        total_pnl_base = float(quantize_inr(prior_realized_base + remaining_leg_pnl_base_dec))
         trade.total_pnl = total_pnl_base
 
         initial_qty = max(float(getattr(trade, "initial_quantity", 0.0) or 0.0), 1e-9)
@@ -2210,26 +2308,56 @@ class PaperTradingEngine:
         trade.pnl = trade.total_pnl / initial_qty
         trade.pnl_pct = round((total_pnl_native / (trade.entry_price * initial_qty)) * 100, 3)
 
-        # Cost-aware accounting: total_pnl stays gross so existing capital and
-        # equity maths do not move; net_pnl is the honest, tradeable number.
+        # Cost-aware accounting: total_pnl stays gross; estimated_costs are costed
+        # per exit leg (so partial exits aren't mis-costed at final exit_price).
+        # Future closes deduct estimated_costs from self.capital exactly once and
+        # set fees_posted_to_capital=True (legacy trades keep False — never rewritten).
         try:
             from agents.execution.trade_costs import estimate_trade_costs
 
-            cost_est = estimate_trade_costs(
-                entry_price=float(trade.entry_price),
-                exit_price=float(exit_price),
-                quantity=float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0),
-                symbol=str(trade.symbol),
-                signal_type=str(getattr(trade, "signal_type", "") or ""),
-                include_crypto_ref=True,
-            )
-            cost_total_native = float(cost_est["total_cost"])
             qc_up = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
-            if qc_up != "INR" and fx_rate_exit > 0 and cost_total_native > 0:
-                trade.estimated_costs = float(quantize_inr(to_decimal(cost_total_native) * to_decimal(fx_rate_exit)))
+            partial_qty = float(getattr(trade, "partial_closed_qty", 0.0) or 0.0)
+            partial_px = float(getattr(trade, "partial_exit_price", 0.0) or 0.0)
+            if getattr(trade, "partial_taken", False) and partial_qty > 0 and partial_px > 0:
+                fx_part = float(getattr(trade, "fx_rate_partial", 0.0) or fx_rate_exit or 1.0)
+                cost_leg1 = estimate_trade_costs(
+                    entry_price=float(trade.entry_price),
+                    exit_price=partial_px,
+                    quantity=partial_qty,
+                    symbol=str(trade.symbol),
+                    signal_type=str(getattr(trade, "signal_type", "") or ""),
+                    include_crypto_ref=True,
+                )
+                cost_leg2 = estimate_trade_costs(
+                    entry_price=float(trade.entry_price),
+                    exit_price=float(exit_price),
+                    quantity=max(0.0, float(remaining_qty)),
+                    symbol=str(trade.symbol),
+                    signal_type=str(getattr(trade, "signal_type", "") or ""),
+                    include_crypto_ref=True,
+                )
+                if qc_up != "INR":
+                    c1 = quantize_inr(to_decimal(float(cost_leg1["total_cost"])) * to_decimal(fx_part))
+                    c2 = quantize_inr(to_decimal(float(cost_leg2["total_cost"])) * to_decimal(fx_rate_exit))
+                    trade.estimated_costs = float(quantize_inr(c1 + c2))
+                else:
+                    trade.estimated_costs = round(float(cost_leg1["total_cost"]) + float(cost_leg2["total_cost"]), 2)
+                trade.cost_profile = str(cost_leg2["profile"])
             else:
-                trade.estimated_costs = round(cost_total_native, 2)
-            trade.cost_profile = str(cost_est["profile"])
+                cost_est = estimate_trade_costs(
+                    entry_price=float(trade.entry_price),
+                    exit_price=float(exit_price),
+                    quantity=float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0),
+                    symbol=str(trade.symbol),
+                    signal_type=str(getattr(trade, "signal_type", "") or ""),
+                    include_crypto_ref=True,
+                )
+                cost_total_native = float(cost_est["total_cost"])
+                if qc_up != "INR" and fx_rate_exit > 0 and cost_total_native > 0:
+                    trade.estimated_costs = float(quantize_inr(to_decimal(cost_total_native) * to_decimal(fx_rate_exit)))
+                else:
+                    trade.estimated_costs = round(cost_total_native, 2)
+                trade.cost_profile = str(cost_est["profile"])
             trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
         except Exception as cost_err:
             log.debug("Cost estimate failed for trade #%s: %s", trade.id, cost_err)
@@ -2238,7 +2366,7 @@ class PaperTradingEngine:
             trade.net_pnl = float(trade.total_pnl)
 
         # Compute MFE / MAE metrics using initial risk per unit (before breakeven/trailing stops)
-        init_sl = float(getattr(trade, "stop_raw", 0.0) or 0.0)
+        init_sl = float(getattr(trade, "stop_raw", 0.0) or getattr(trade, "initial_stop_loss", 0.0) or 0.0)
         if init_sl > 0 and abs(float(trade.entry_price) - init_sl) > 1e-6:
             risk_per_unit = abs(float(trade.entry_price) - init_sl)
         elif abs(float(trade.entry_price) - float(trade.stop_loss)) > 1e-6:
@@ -2264,8 +2392,11 @@ class PaperTradingEngine:
         trade.mfe_r = round(mfe_delta / risk_per_unit, 3)
         trade.mae_r = round(mae_delta / risk_per_unit, 3)
 
-        # Capital & Daily PnL updated in base currency INR
-        self.capital += remaining_leg_pnl_base
+        # Capital & Daily PnL updated in base currency INR (deduct modeled costs once on new closes)
+        posted_fee = float(quantize_inr(to_decimal(trade.estimated_costs))) if float(trade.estimated_costs or 0.0) > 0 else 0.0
+        trade.fees_posted_to_capital = bool(posted_fee > 0 or str(trade.cost_profile or "") not in ("", "UNAVAILABLE", "NONE"))
+        cash_delta_close = float(quantize_inr(to_decimal(remaining_leg_pnl_base) - to_decimal(posted_fee)))
+        self.capital = float(quantize_inr(to_decimal(self.capital) + to_decimal(cash_delta_close)))
         if trade in self.open_trades:
             self.open_trades.remove(trade)
 
@@ -2283,9 +2414,9 @@ class PaperTradingEngine:
             self._cooldowns.pop(norm_cd_sym, None)
             self._cooldown_until.pop(norm_cd_sym, None)
 
-        # Track daily PnL (keyed by IST date)
+        # Track daily PnL (keyed by IST date, net of posted close costs)
         today = _today_ist()
-        self._daily_pnl[today] = self._daily_pnl.get(today, 0.0) + remaining_leg_pnl_base
+        self._daily_pnl[today] = self._daily_pnl.get(today, 0.0) + cash_delta_close
 
         # Track equity history
         self.equity_history.append({
@@ -2439,6 +2570,7 @@ class PaperTradingEngine:
             "cooldowns": self._cooldowns,
             "cooldown_until": self._cooldown_until,
             "equity_history": self.equity_history[-500:],  # Keep last 500 points
+            "capital_events": self.capital_events[-200:],
             "trades": [asdict(t) for t in self.trades],
             "circuit_breaker_active": self._circuit_breaker_active,
             "circuit_breaker_reason": self._circuit_breaker_reason,
@@ -2467,6 +2599,8 @@ class PaperTradingEngine:
         self._circuit_breaker_active = bool(data.get("circuit_breaker_active", False))
         self._circuit_breaker_reason = str(data.get("circuit_breaker_reason", ""))
         self.equity_history = data.get("equity_history", [])
+        raw_cap_events = data.get("capital_events", [])
+        self.capital_events = list(raw_cap_events) if isinstance(raw_cap_events, list) else []
         self.trades = []
         self.open_trades = []
 

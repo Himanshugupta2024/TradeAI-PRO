@@ -944,3 +944,125 @@ def test_persistence_restart_recovery_and_duplicate_event_guard(monkeypatch):
     assert reloaded["alerts"][0]["exit_price"] == 49000.0
     assert reloaded["stats"]["sl_hit"] == 1
     assert reloaded["stats"]["net_r_booked"] == -1.0
+
+
+def test_task2_crypto_1m_replay_open_gap_fill_and_tf_selection(monkeypatch):
+    """Crypto replay must use 1m bars, carry `open` for gap fills, preserve setup ATR, and pick 5m/alert_tf on long gaps."""
+    from datetime import datetime, timedelta, timezone
+    from agents.execution import signal_lifecycle as sl_mod
+    import agents.data_ingestion.binance_http as bn_http
+
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    calls = []
+
+    def _fake_binance(path, **kwargs):
+        calls.append(path)
+        t_start = now_ms - 10 * 60_000
+        return [
+            # Bar 0: normal bar
+            [t_start, "50000", "50200", "49900", "50100", "10", t_start + 59_999],
+            # Bar 1: gap-down open 48500 (below SL 49000!) AND high 50000 — must fill at 48500 [gap], not 49000!
+            [t_start + 60_000, "48500", "50000", "48400", "48600", "12", t_start + 119_999],
+            # Forming bar (must be ignored)
+            [now_ms, "48600", "49000", "48500", "48700", "5", now_ms + 59_999],
+        ]
+
+    monkeypatch.setattr(bn_http, "fetch_binance_spot_json", _fake_binance)
+
+    # 1. Direct fetcher includes `open` and drops forming bar
+    bars, tf_used, truncated = sl_mod.fetch_crypto_replay_bars_since(
+        "BTCUSDT", start_ms=now_ms - 10 * 60_000, alert_timeframe="1h"
+    )
+    assert tf_used == "1m"
+    assert truncated is False
+    assert "interval=1m" in calls[0]
+    assert len(bars) == 2
+    assert bars[1]["open"] == 48500.0
+
+    # 2. Long gap selection: 5d -> 5m, 15d -> alert_timeframe (4h)
+    calls.clear()
+    _, tf_5d, _ = sl_mod.fetch_crypto_replay_bars_since("BTCUSDT", start_ms=now_ms - 5 * 86_400_000, alert_timeframe="4h")
+    assert tf_5d == "5m"
+    _, tf_15d, _ = sl_mod.fetch_crypto_replay_bars_since("BTCUSDT", start_ms=now_ms - 15 * 86_400_000, alert_timeframe="4h")
+    assert tf_15d == "4h"
+
+    # 3. End-to-end check_paper_alert consumes 1m bars with `open` -> fills SL at 48500 [gap] (-1500 pts = -1.5R)
+    monkeypatch.setattr(bn_http, "fetch_binance_spot_json", _fake_binance)
+    al = track_paper_signal({
+        "symbol": "BTCUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 50000.0, "sl": 49000.0, "tp1": 52000.0, "tp2": 53000.0,
+        "atr": 500.0, "trigger_immediately": True,
+    })
+    # Backdate ENTRY_TRIGGERED & created_at to 12m ago so both 1m bars are eligible
+    anchor = (now_dt - timedelta(minutes=12)).isoformat()
+    with sl_mod._LOCK:
+        rows = sl_mod._load_alerts()
+        for r in rows:
+            if r["id"] == al["id"]:
+                r["created_at"] = anchor
+                for ev in r["events"]:
+                    if ev["type"] == "ENTRY_TRIGGERED":
+                        ev["timestamp"] = anchor
+        sl_mod._save_alerts(rows)
+
+    upd, evs = sl_mod.check_paper_alert(al["id"])
+    assert upd["status"] == "SL_HIT"
+    assert upd["replay_mode"] == "BINANCE_1M_REPLAY_V3"
+    assert upd["replay_tf_used"] == "1m"
+    assert upd["points_booked"] == -1500.0
+    assert evs[-1]["price"] == 48500.0
+    assert "[gap]" in evs[-1]["message"]
+    assert upd["atr"] == 500.0  # setup-TF ATR preserved
+
+
+def test_task2_bar_override_5_tuple_gap_fill():
+    from agents.execution import signal_lifecycle as sl_mod
+
+    al = track_paper_signal({
+        "symbol": "ETHUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 2000.0, "sl": 1950.0, "tp1": 2100.0, "tp2": 2200.0,
+        "trigger_immediately": True,
+    })
+    upd, evs = sl_mod.check_paper_alert(al["id"], bar_override=(1960.0, 1900.0, 1930.0, 10.0, 1920.0))
+    assert upd["status"] == "SL_HIT"
+    assert upd["points_booked"] == -80.0
+    assert evs[-1]["price"] == 1920.0
+    assert "[gap]" in evs[-1]["message"]
+
+
+def test_task2_crypto_1m_replay_sl_first_and_preserves_setup_atr_on_tp1_trail():
+    """Verify SL-first ordering on 1m collision and that 1m ATR does not over-tighten a 1h trail."""
+    from datetime import datetime, timedelta, timezone
+    from agents.execution import signal_lifecycle as sl_mod
+
+    now_dt = datetime.now(timezone.utc)
+    t0 = int((now_dt - timedelta(minutes=5)).timestamp() * 1000)
+
+    al = track_paper_signal({
+        "symbol": "SOLUSDT", "direction": "LONG", "timeframe": "1h",
+        "entry": 100.0, "sl": 95.0, "tp1": 110.0, "tp2": 125.0,
+        "atr": 10.0, "sl_mode": "ATR", "scaled_out_pct": 50,
+        "trigger_immediately": True,
+    })
+    anchor = (now_dt - timedelta(minutes=10)).isoformat()
+    with sl_mod._LOCK:
+        rows = sl_mod._load_alerts()
+        for r in rows:
+            if r["id"] == al["id"]:
+                r["created_at"] = anchor
+                for ev in r["events"]:
+                    if ev["type"] == "ENTRY_TRIGGERED":
+                        ev["timestamp"] = anchor
+        sl_mod._save_alerts(rows)
+
+    # Bar 1 hits TP1 (110), Bar 2 carries tiny 1m ATR=0.2 (must NOT raise SL to ~110.6; 1h ATR=10 -> 2*10=20 below 111 is below BE!)
+    bars = [
+        {"open_ms": t0, "close_ms": t0 + 59_999, "open": 102.0, "high": 111.0, "low": 101.0, "close": 110.5, "atr": 0.2, "timeframe": "1m"},
+        {"open_ms": t0 + 60_000, "close_ms": t0 + 119_999, "open": 110.5, "high": 111.0, "low": 110.0, "close": 110.6, "atr": 0.2, "timeframe": "1m"},
+    ]
+    upd, _ = sl_mod.check_paper_alert(al["id"], bars_override=bars)
+    assert upd["status"] == "TP1_HIT"
+    assert upd["replay_tf_used"] == "1m"
+    # SL sits near fee-adjusted BE (~100.x), NOT tightened to ~110.6 by tiny 1m ATR!
+    assert upd["current_sl"] < 102.0

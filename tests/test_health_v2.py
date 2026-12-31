@@ -375,3 +375,29 @@ def test_probe_write_is_throttled(monkeypatch):
     # Call 2 immediately within 300s -> throttled
     _build_market_response("RELIANCE", df, "5m")
     assert len(writes) == 1
+
+
+def test_health_v2_labels_nse_off_admin_cycle_fallback_honestly():
+    """When Admin turns NSE OFF and Crypto is active, CYCLE_FALLBACK must explain '03 Dec' is NSE-only."""
+    now_utc = datetime(2026, 12, 31, 6, 0, 0, tzinfo=timezone.utc)
+    dec03_utc = datetime(2026, 12, 3, 10, 0, 0, tzinfo=timezone.utc)
+
+    feed = {
+        "market_snapshot_health": "STALE",
+        "worker_health": "NO_RECENT_RUN",
+        "age_seconds": (now_utc - dec03_utc).total_seconds(),
+        "last_update": dec03_utc.isoformat(),
+        "is_market_open": False,
+    }
+    res = evaluate_health_v2(
+        db_ok=True,
+        feed_status=feed,
+        worker_status=None,
+        now=now_utc,
+        nse_enabled=False,
+        active_focus="crypto",
+    )
+    assert "NSE OFF (Admin)" in res["data_age_human"]
+    assert "Crypto 24/7" in res["data_age_human"]
+    assert "03 Dec" in res["data_age_human"]
+    assert "NSE disabled by Admin" in res["health_reasons"]["freshness"]

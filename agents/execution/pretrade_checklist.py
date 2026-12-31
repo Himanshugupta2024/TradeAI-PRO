@@ -254,32 +254,46 @@ def evaluate_pretrade_checklist(payload: Dict[str, Any]) -> Dict[str, Any]:
     elif quote_fresh is None:
         exec_warns.append("Quote freshness not explicitly verified.")
 
+    _BLOCKING_EVENTS = {"EVENT_BLACKOUT", "NO_NEW_TRADE", "HIGH_RISK_EVENT", "EVENT_RISK_SKIP", "HIGH_RISK"}
+    _CLEAR_EVENTS = {"CLEAR", "NORMAL_RISK", "NORMAL", "LOW_RISK"}
+    ev_risk_norm = str(payload.get("event_risk") or "UNAVAILABLE").strip().upper()
+
     if market == "CRYPTO":
         funding_sig = str(payload.get("funding_signal") or "UNAVAILABLE").strip().upper()
         if funding_sig == "LONG_CROWDED_VETO" and direction == "LONG":
             exec_issues.append("Extreme positive funding rate (LONG_CROWDED_VETO) blocks blind LONG.")
         elif funding_sig == "UNAVAILABLE":
             exec_warns.append("Binance Futures funding/OI unavailable; spot-only analysis.")
+        if ev_risk_norm in _BLOCKING_EVENTS:
+            exec_issues.append(f"High-impact macro/breaking event active ({ev_risk_norm}) — stand aside.")
+        elif ev_risk_norm == "REDUCED_RISK":
+            exec_warns.append("Elevated macro event risk (REDUCED_RISK) — cut risk size or stand aside.")
+        elif ev_risk_norm not in _CLEAR_EVENTS:
+            exec_warns.append("Crypto news/event calendar unavailable; verify FOMC/CPI/regulatory headlines.")
     elif market == "FOREX":
-        ev_risk = str(payload.get("event_risk") or "UNAVAILABLE").strip().upper()
-        if ev_risk == "EVENT_RISK_SKIP":
-            exec_issues.append("Recent central-bank/CPI headline detected (EVENT_RISK_SKIP).")
-        elif ev_risk != "CLEAR":
+        if ev_risk_norm in _BLOCKING_EVENTS:
+            exec_issues.append(f"Recent central-bank/CPI event active ({ev_risk_norm}).")
+        elif ev_risk_norm == "REDUCED_RISK":
+            exec_warns.append("Elevated macro event risk (REDUCED_RISK) — cut risk size.")
+        elif ev_risk_norm not in _CLEAR_EVENTS:
             exec_warns.append("Live Forex macro RSS unavailable; verify FOMC/RBI/CPI manually (paper-only).")
     elif market == "COMMODITY":
-        ev_risk = str(payload.get("event_risk") or "UNAVAILABLE").strip().upper()
         oi_mode = str(payload.get("oi_mode") or "PRICE_VOLUME_ONLY").strip().upper()
-        if ev_risk == "EVENT_RISK_SKIP":
-            exec_issues.append("High-impact energy/Fed/CPI headline active (EVENT_RISK_SKIP).")
-        elif ev_risk != "CLEAR":
+        if ev_risk_norm in _BLOCKING_EVENTS:
+            exec_issues.append(f"High-impact energy/Fed/CPI event active ({ev_risk_norm}).")
+        elif ev_risk_norm == "REDUCED_RISK":
+            exec_warns.append("Elevated commodity event risk (REDUCED_RISK) — cut risk size.")
+        elif ev_risk_norm not in _CLEAR_EVENTS:
             exec_warns.append("Check EIA/OPEC/Fed/CPI schedule manually (COMEX/NYMEX proxy, paper-only).")
         if oi_mode != "LIVE_OI":
             exec_warns.append(f"OI mode is {oi_mode} (MCX live OI offline; no synthetic OI used).")
     else:  # FUTURES / NSE
-        ev_risk = str(payload.get("event_risk") or "NORMAL").strip().upper()
+        ev_risk_nse = str(payload.get("event_risk") or "NORMAL").strip().upper()
         oi_mode = str(payload.get("oi_mode") or "PRICE_VOLUME_ONLY").strip().upper()
-        if ev_risk == "HIGH_RISK":
-            exec_issues.append("HIGH_RISK corporate event active on symbol.")
+        if ev_risk_nse in _BLOCKING_EVENTS:
+            exec_issues.append(f"HIGH_RISK corporate/macro event active on symbol ({ev_risk_nse}).")
+        elif ev_risk_nse == "REDUCED_RISK":
+            exec_warns.append("Elevated corporate/macro event risk (REDUCED_RISK) — cut risk size.")
         if oi_mode != "LIVE_OI":
             exec_warns.append(f"OI mode is {oi_mode} (Box C live OI offline; no synthetic OI used).")
 

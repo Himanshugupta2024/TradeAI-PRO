@@ -116,7 +116,7 @@
 
     <link rel="stylesheet" href="/static/tokens.css?v=2">
 
-    <link rel="stylesheet" href="/static/styles.css?v=mw_20">
+    <link rel="stylesheet" href="/static/styles.css?v=mw_22">
 
     <link rel="stylesheet" href="/static/glass.css?v=3">
 
@@ -5997,13 +5997,45 @@
 
                         <h3 class="chart-title">Equity Curve</h3>
 
-                        <span class="perf-return-pill" id="perfReturnPill"></span>
+                        <div class="perf-header-pills">
+
+                            <span class="perf-cost-drag-pill" id="perfCostDragPill" hidden></span>
+
+                            <span class="perf-return-pill" id="perfReturnPill"></span>
+
+                        </div>
 
                     </div>
 
-                    <div class="chart-container">
+                    <div class="perf-eq-legend" id="perfEqLegend">
 
-                        <canvas id="equityChart"></canvas>
+                        <div class="perf-eq-legend-items">
+
+                            <span class="perf-eq-swatch-item"><i class="perf-eq-swatch net"></i>Net</span>
+
+                            <button type="button" class="perf-eq-toggle active" id="perfToggleGross" data-eq-toggle="gross" aria-pressed="true"><i class="perf-eq-swatch gross"></i>Gross</button>
+
+                            <span class="perf-eq-swatch-item perf-eq-drag-key" id="perfEqDragKey"><i class="perf-eq-swatch drag"></i>Cost Drag</span>
+
+                            <button type="button" class="perf-eq-toggle active" id="perfToggleDd" data-eq-toggle="dd" aria-pressed="true"><i class="perf-eq-swatch dd"></i>Drawdown</button>
+
+                        </div>
+
+                        <span class="perf-eq-meta-note" id="perfEqMetaNote">Close-based ledger</span>
+
+                    </div>
+
+                    <div class="chart-container perf-eq-wrap" id="perfEqWrap">
+
+                        <canvas id="equityChart" aria-label="Net and Gross Equity Curve"></canvas>
+
+                        <div class="perf-eq-dd-wrap" id="perfEqDdWrap">
+
+                            <canvas id="equityDrawdownChart" aria-label="Underwater Drawdown Percent"></canvas>
+
+                        </div>
+
+                        <div class="perf-eq-tooltip" id="perfEqTooltip" role="status" aria-live="polite" hidden></div>
 
                     </div>
 
@@ -6036,6 +6068,12 @@
                             <span id="perfWinPct">50%</span>
 
                             <span id="lossLabel">0 losses</span>
+
+                        </div>
+
+                        <div class="perf-ci-row">
+
+                            <span class="perf-ci-badge" id="perfWinCiBadge" title="Wilson 95% confidence interval for win rate">95% CI: —</span>
 
                         </div>
 
@@ -9829,11 +9867,11 @@
     <script src="/static/tradeflow_helper.js"></script>
 
     <script src="/static/performance_intelligence.js?v=4"></script>
-    <script src="/static/app.js?v=mw_57"></script>
+    <script src="/static/app.js?v=mw_59"></script>
 
     <script src="/static/orderblock.js?v=6"></script>
 
-    <script src="/static/breakout_overlay.js?v=21"></script>
+    <script src="/static/breakout_overlay.js?v=22"></script>
 <script src="/static/crypto_pro_tools.js?v=4"></script>
 <script src="/static/chart_engine.js?v=9"></script>
 <script src="/static/terminals.js?v=20"></script>

@@ -40,10 +40,12 @@ async def get_performance_reconciliation(response: Response) -> Dict[str, Any]:
     from agents.analytics.performance_reconciliation import reconcile_equity_state
 
     engine = await _get_default_engine()
-    stats = await asyncio.to_thread(engine.get_stats)
+    from api.routers.portfolio import get_portfolio
+
+    portfolio = await get_portfolio(account_id="default")
     closed_trades = engine.get_history(limit=1000)
     persisted_equity = engine.get_equity_curve()
-    unrealized_inr = float(stats.get("unrealized_pnl", 0.0) or 0.0)
+    unrealized_inr = float(portfolio.get("total_unrealized_pnl", 0.0) or 0.0)
 
     agg = aggregate_trades_pnl(closed_trades, open_unrealized_inr=unrealized_inr)
     ledger = build_equity_ledger(
@@ -68,6 +70,7 @@ async def get_performance_reconciliation(response: Response) -> Dict[str, Any]:
         persisted_daily_pnl=getattr(engine, "_daily_pnl", {}) or {},
         canonical_daily_pnl=agg["daily_pnl"],
         unmodeled_cost_trade_ids=agg["unmodeled_cost_trade_ids"],
+        closed_trades=closed_trades,
     )
 
     return {

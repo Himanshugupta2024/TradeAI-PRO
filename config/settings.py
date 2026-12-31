@@ -139,7 +139,7 @@ INTRADAY_MAX_BAR_AGE_MINUTES = int(os.getenv("INTRADAY_MAX_BAR_AGE_MINUTES", "12
 # Intraday risk controls (paper-first defaults).
 # These values shape signal sizing/filters for intraday scanner output.
 INTRADAY_VIRTUAL_CAPITAL = float(os.getenv("INTRADAY_VIRTUAL_CAPITAL", "100000"))
-INTRADAY_RISK_PER_TRADE_PCT = float(os.getenv("INTRADAY_RISK_PER_TRADE_PCT", "1.0"))
+INTRADAY_RISK_PER_TRADE_PCT = float(os.getenv("INTRADAY_RISK_PER_TRADE_PCT", "0.5"))
 INTRADAY_ATR_SL_MULTIPLIER = float(os.getenv("INTRADAY_ATR_SL_MULTIPLIER", "1.5"))
 INTRADAY_TARGET_ATR_MULTIPLIER = float(os.getenv("INTRADAY_TARGET_ATR_MULTIPLIER", "3.0"))
 INTRADAY_MIN_RISK_REWARD = float(os.getenv("INTRADAY_MIN_RISK_REWARD", "1.5"))
@@ -217,7 +217,7 @@ MFI_OVERSOLD = float(os.getenv("MFI_OVERSOLD", "20"))
 MFI_OVERBOUGHT = float(os.getenv("MFI_OVERBOUGHT", "80"))
 DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "3.0"))
 ATR_SL_MULTIPLIER = 2.0  # SL = Entry ± (2.0 * ATR) — wider to avoid fake stop-outs
-RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "1.25"))
+RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "0.5"))
 
 # Trailing Stop-Loss
 TRAILING_ATR_MULTIPLIER = float(os.getenv("TRAILING_ATR_MULTIPLIER", "2.0"))
@@ -552,7 +552,7 @@ KELLY_LOOKBACK_TRADES = int(os.getenv("KELLY_LOOKBACK_TRADES", "60"))
 # but never raise it, and never drops sizing to zero.
 KELLY_RISK_FLOOR_RATIO = float(os.getenv("KELLY_RISK_FLOOR_RATIO", "0.25"))
 # Hard ceiling after all scaling (regime ×1.25 and ATR ×2 can otherwise overshoot).
-MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "2.0"))
+MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.5"))
 # Rolling ATR history kept in-process when a caller cannot supply historical ATR.
 ATR_HISTORY_WINDOW = int(os.getenv("ATR_HISTORY_WINDOW", "60"))
 ATR_HISTORY_MIN_SAMPLES = int(os.getenv("ATR_HISTORY_MIN_SAMPLES", "10"))
@@ -642,7 +642,7 @@ SWING_MIN_RISK_REWARD = float(os.getenv("SWING_MIN_RISK_REWARD", "1.5"))
 # Virtual capital used for swing sizing calculations (scanner-side guidance).
 SWING_VIRTUAL_CAPITAL = float(os.getenv("SWING_VIRTUAL_CAPITAL", "100000"))
 # Fractional risk per trade. 0.015 = 1.5% capital risked per setup.
-SWING_RISK_PER_TRADE_PCT = float(os.getenv("SWING_RISK_PER_TRADE_PCT", "0.015"))
+SWING_RISK_PER_TRADE_PCT = float(os.getenv("SWING_RISK_PER_TRADE_PCT", "0.005"))
 # Canonical ATR multipliers for swing stop and first target.
 SWING_ATR_SL_MULTIPLIER = float(os.getenv("SWING_ATR_SL_MULTIPLIER", "2.0"))
 SWING_ATR_TARGET_MULTIPLIER = float(os.getenv("SWING_ATR_TARGET_MULTIPLIER", "3.0"))

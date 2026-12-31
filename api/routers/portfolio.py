@@ -962,7 +962,7 @@ async def get_portfolio(account_id: str = Depends(get_authenticated_account)):
     for t in open_trades:
         _, auto_quote, _ = resolve_instrument_identity(t.get("symbol", ""))
         quote_curr = str(t.get("quote_currency") or auto_quote or "INR").upper()
-        stored_fx = _safe_float(t.get("fx_rate_at_entry") or t.get("entry_fx_rate"), 0.0)
+        stored_fx = _safe_float(t.get("fx_rate_entry") or t.get("fx_rate_at_entry") or t.get("entry_fx_rate"), 0.0)
         if not math.isfinite(stored_fx):
             stored_fx = 0.0
         trade_quote_meta.append((quote_curr, stored_fx))
@@ -1490,9 +1490,10 @@ async def get_performance():
 
     engine = await _get_default_engine()
     stats = await asyncio.to_thread(engine.get_stats)
+    portfolio = await get_portfolio(account_id="default")
     closed_trades = engine.get_history(limit=1000)
     persisted_equity = engine.get_equity_curve()
-    unrealized_inr = float(stats.get("unrealized_pnl", 0.0) or 0.0)
+    unrealized_inr = float(portfolio.get("total_unrealized_pnl", stats.get("unrealized_pnl", 0.0)) or 0.0)
 
     agg = aggregate_trades_pnl(closed_trades, open_unrealized_inr=unrealized_inr)
     ledger = build_equity_ledger(
@@ -1517,6 +1518,7 @@ async def get_performance():
         persisted_daily_pnl=getattr(engine, "_daily_pnl", {}) or {},
         canonical_daily_pnl=agg["daily_pnl"],
         unmodeled_cost_trade_ids=agg["unmodeled_cost_trade_ids"],
+        closed_trades=closed_trades,
     )
 
     initial = ledger["initial_capital"]
@@ -1556,6 +1558,7 @@ async def get_performance():
             "max_drawdown_pct": dd_info["max_drawdown_pct"],
             "profit_factor": sq["profit_factor"],
             "capital": auth_equity,
+            "cash_capital": ledger["cash_equity"],
             "persisted_capital": round(float(engine.capital), 2),
             "initial_capital": initial,
             "daily_pnl": stats.get("daily_pnl", 0.0),
@@ -1674,14 +1677,36 @@ async def get_paper_desk(
                 return 0.0
             return float((to_decimal(inr_val) / fx_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
+        from agents.analytics.equity_ledger import build_equity_ledger
+        from agents.analytics.performance_calculator import aggregate_trades_pnl
+        from agents.analytics.performance_reconciliation import reconcile_equity_state
+
         stats_raw = engine.get_stats() if hasattr(engine, "get_stats") else {}
         risk_raw = engine.get_risk_state() if hasattr(engine, "get_risk_state") else {}
-
-        base_cap_d = quantize_inr(getattr(engine, "initial_capital", stats_raw.get("initial_capital", 100000.0)))
-        cash_cap_d = quantize_inr(getattr(engine, "capital", stats_raw.get("capital", 100000.0)))
-        total_eq_d = quantize_inr(portfolio.get("total_portfolio_value", cash_cap_d))
+        all_closed_for_ledger = engine.get_history(limit=1000) if hasattr(engine, "get_history") else []
         unrealized_d = quantize_inr(portfolio.get("total_unrealized_pnl", 0.0))
-        realized_d = quantize_inr(stats_raw.get("total_pnl", 0.0))
+        agg_desk = aggregate_trades_pnl(all_closed_for_ledger, open_unrealized_inr=float(unrealized_d))
+        ledger_desk = build_equity_ledger(
+            initial_capital=getattr(engine, "initial_capital", stats_raw.get("initial_capital", 100000.0)),
+            closed_trades=all_closed_for_ledger,
+            capital_events=getattr(engine, "capital_events", None),
+            unrealized_pnl=float(unrealized_d),
+        )
+        recon_desk = reconcile_equity_state(
+            ledger=ledger_desk,
+            persisted_capital=getattr(engine, "capital", 100000.0),
+            persisted_equity_history=engine.get_equity_curve() if hasattr(engine, "get_equity_curve") else [],
+            persisted_daily_pnl=getattr(engine, "_daily_pnl", {}) or {},
+            canonical_daily_pnl=agg_desk["daily_pnl"],
+            unmodeled_cost_trade_ids=agg_desk["unmodeled_cost_trade_ids"],
+            closed_trades=all_closed_for_ledger,
+        )
+
+        base_cap_d = quantize_inr(ledger_desk["initial_capital"])
+        cash_cap_d = quantize_inr(ledger_desk["cash_equity"])
+        total_eq_d = quantize_inr(ledger_desk["ledger_equity"])
+        realized_d = quantize_inr(ledger_desk["net_realized_pnl"])
+        persisted_cap_d = quantize_inr(getattr(engine, "capital", stats_raw.get("capital", 100000.0)))
         open_risk_d = quantize_inr(portfolio.get("total_open_risk", 0.0))
 
         heat_pct = 0.0
@@ -1767,15 +1792,22 @@ async def get_paper_desk(
             "equity": {
                 "initial_capital_inr": float(base_cap_d),
                 "cash_capital_inr": float(cash_cap_d),
+                "persisted_gross_capital_inr": float(persisted_cap_d),
                 "total_equity_inr": float(total_eq_d),
                 "unrealized_pnl_inr": float(unrealized_d),
                 "realized_pnl_inr": float(realized_d),
+                "deposits_inr": float(quantize_inr(ledger_desk["deposits"])),
+                "withdrawals_inr": float(quantize_inr(ledger_desk["withdrawals"])),
                 "open_risk_inr": float(open_risk_d),
                 "capital_usd": _usd(cash_cap_d),
                 "equity_usd": _usd(total_eq_d),
                 "unrealized_usd": _usd(unrealized_d),
                 "realized_usd": _usd(realized_d),
                 "open_risk_usd": _usd(open_risk_d),
+                "accounting_basis": "AUTHORITATIVE_NET_LEDGER",
+                "reconciliation_status": recon_desk["status"],
+                "reconciliation_delta_inr": recon_desk["cash_delta_inr"],
+                "other_cash_flows": recon_desk["other_cash_flows"],
             },
             "risk_state": {
                 "open_positions_count": len(open_trades_enriched),

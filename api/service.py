@@ -1332,12 +1332,41 @@ async def _reconcile_open_positions_on_startup() -> None:
         try:
             asset_class, _, _ = resolve_instrument_identity(trade.symbol)
             if asset_class == "CRYPTO":
+                from datetime import datetime as _dt, timezone as _tz
+                anchor_raw = str(getattr(trade, "last_checked_bar_ts", "") or getattr(trade, "entry_time", "") or "")
+                start_ms = None
+                tf_crypto = "1d"
+                if anchor_raw:
+                    try:
+                        ad = _dt.fromisoformat(anchor_raw.replace("Z", "+00:00"))
+                        if ad.tzinfo is None:
+                            ad = ad.replace(tzinfo=_tz.utc)
+                        start_ms = int(ad.timestamp() * 1000)
+                        gap_ms = max(0, int(_dt.now(_tz.utc).timestamp() * 1000) - start_ms)
+                        if gap_ms <= 3 * 1000 * 60_000:
+                            tf_crypto = "1m"
+                        elif gap_ms <= 3 * 1000 * 5 * 60_000:
+                            tf_crypto = "5m"
+                        else:
+                            tf_crypto = "1d"
+                    except Exception:
+                        start_ms = None
+                        tf_crypto = "1d"
                 bars = await asyncio.wait_for(
-                    asyncio.to_thread(fetch_crypto_completed_bars, trade.symbol, "1d", 40), timeout=25.0
+                    asyncio.to_thread(
+                        fetch_crypto_completed_bars,
+                        trade.symbol,
+                        tf_crypto,
+                        1000 if start_ms else 40,
+                        start_ms=start_ms if tf_crypto in ("1m", "5m") else None,
+                        max_pages=3,
+                    ),
+                    timeout=25.0,
                 )
                 if not bars:
-                    logger.warning("[Reconcile] %s returned no usable completed crypto bars — skipping replay", trade.symbol)
+                    logger.warning("[Reconcile] %s returned no usable completed %s crypto bars — skipping replay", trade.symbol, tf_crypto)
                     continue
+                logger.info("[Reconcile] %s loaded %d completed %s crypto bars for replay", trade.symbol, len(bars), tf_crypto)
                 bars_by_symbol[trade.symbol] = bars
                 continue
             if asset_class == "FOREX":

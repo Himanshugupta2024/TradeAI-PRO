@@ -40,6 +40,14 @@ _MACRO_EXCHANGE_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def _has_keyword(text_lower: str, kw: str) -> bool:
+    """Match keyword on word boundaries so 'eth'/'sol'/'aud'/'cad' do not match inside unrelated words."""
+    k = kw.strip().lower()
+    if not k:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", text_lower) is not None
+
+
 def map_headline_to_assets(text: str, *, default_symbol: str = "", default_market: str = "") -> Dict[str, List[str]]:
     """Map headline/summary text to markets and symbol identifiers deterministically."""
     t = f" {str(text or '').lower()} "
@@ -47,24 +55,24 @@ def map_headline_to_assets(text: str, *, default_symbol: str = "", default_marke
     assets: Set[str] = set()
 
     for sym, kws in _CRYPTO_KEYWORDS.items():
-        if any(kw in t for kw in kws):
+        if any(_has_keyword(t, kw) for kw in kws):
             markets.add("CRYPTO")
             assets.add(sym)
-    if any(kw in t for kw in _MACRO_EXCHANGE_KEYWORDS):
+    if any(_has_keyword(t, kw) for kw in _MACRO_EXCHANGE_KEYWORDS):
         markets.add("CRYPTO")
         assets.add("CRYPTO_MARKET")
 
     for sym, kws in _COMMODITY_KEYWORDS.items():
-        if any(kw in t for kw in kws):
+        if any(_has_keyword(t, kw) for kw in kws):
             markets.add("COMMODITY")
             assets.add(sym)
 
     for ccy, kws in _FOREX_KEYWORDS.items():
-        if any(kw in t for kw in kws):
+        if any(_has_keyword(t, kw) for kw in kws):
             markets.add("FOREX")
             assets.add(ccy)
 
-    if any(kw in t for kw in _INDEX_KEYWORDS):
+    if any(_has_keyword(t, kw) for kw in _INDEX_KEYWORDS):
         markets.add("INDEX_FUTURES")
         markets.add("NSE_EQUITY")
         assets.add("NIFTY")
@@ -72,7 +80,7 @@ def map_headline_to_assets(text: str, *, default_symbol: str = "", default_marke
     if default_symbol:
         ds = str(default_symbol).strip().upper().replace(".NS", "")
         bare = re.sub(r"(USDT|USD|INR|/|_|-)", "", ds)
-        if ds.lower() in t or (len(bare) >= 3 and f" {bare.lower()} " in t):
+        if _has_keyword(t, ds.lower()) or (len(bare) >= 3 and _has_keyword(t, bare.lower())):
             assets.add(ds)
             if default_market:
                 markets.add(default_market.upper())

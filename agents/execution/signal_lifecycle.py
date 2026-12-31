@@ -15,6 +15,7 @@ Hard safety contracts:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -539,20 +540,43 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not cp_guard["valid"]:
             raise ValueError(f"{cp_guard['status']}: {cp_guard['reason']}")
     from agents.execution.dynamic_sl_tp import get_rule_switches
+    from agents.execution.entry_gate import evaluate_entry_gate
 
     rules = get_rule_switches()
-    min_fill_rr = float(rules.get("min_fill_rr", float(MIN_RR_TP1)))
-    if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
-        raise ValueError(
-            f"FILL_RR_BELOW_MIN: R:R at simulated fill {_fmt_px(fill_px)} is {rr_at_fill:.2f}x (< {min_fill_rr:.2f}x minimum after slippage/spread)."
-        )
-    enforce_cost_gate = payload.get("enforce_cost_gate")
-    if enforce_cost_gate is None:
-        enforce_cost_gate = bool(rules.get("enforce_cost_r_gate", False))
-    else:
-        enforce_cost_gate = bool(enforce_cost_gate)
-    if enforce_cost_gate and cost_assess["cost_status"] != "OK":
-        raise ValueError(cost_assess["cost_warnings"][0] if cost_assess["cost_warnings"] else f"COST_GATE_BLOCKED: {cost_assess['cost_status']}")
+    # Build explicit rule overrides only when caller explicitly supplies a toggle
+    # (never defaults to disabling cost_filter_enabled!).
+    rule_overrides: Dict[str, Any] = {}
+    if payload.get("enforce_cost_gate") is not None:
+        rule_overrides["cost_filter_enabled"] = bool(payload["enforce_cost_gate"])
+    if payload.get("allow_15m") is True:
+        rule_overrides["disable_15m_signals"] = False
+    if payload.get("max_cost_r") is not None:
+        rule_overrides["max_cost_r"] = float(payload["max_cost_r"])
+    if payload.get("min_fill_rr") is not None:
+        rule_overrides["min_fill_rr"] = float(payload["min_fill_rr"])
+
+    gate = evaluate_entry_gate(
+        symbol=symbol,
+        market=market,
+        direction=direction,
+        timeframe=timeframe,
+        entry=entry,
+        sl=sl,
+        tp1=tp1,
+        tp2=float(t2_d),
+        strategy=str(payload.get("strategy") or strategy_variant),
+        regime=regime_at_entry,
+        risk_pct=(float(payload["risk_pct"]) if payload.get("risk_pct") not in (None, "") else None),
+        cost_assessment=cost_assess,
+        rr_at_fill=rr_at_fill,
+        news_status=payload.get("news_status") or payload.get("event_risk_action"),
+        news_available=payload.get("news_available"),
+        require_news_feed=bool(payload.get("require_news_feed", False)),
+        rule_overrides=rule_overrides or None,
+        record_shadow=payload.get("record_shadow"),
+    )
+    if not gate["allowed"]:
+        raise ValueError(gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED")
     tp3_val: Optional[float] = None
     if tp3_raw is not None and float(tp3_raw) > 0:
         cand_tp3 = float(tp3_raw)
@@ -609,6 +633,13 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "net_rr_at_entry": net_rr_at_entry if net_rr_at_entry is not None else cost_assess["expected_net_rr"],
         "cost_assessment": cost_assess,
         "cost_warnings": list(cost_assess["cost_warnings"]),
+        "entry_gate": {
+            "allowed": gate["allowed"],
+            "code": gate["code"],
+            "risk_pct_cap": gate["risk_pct_cap"],
+            "news_action": gate["news_action"],
+            "rules_snapshot": gate["rules_snapshot"],
+        },
         "auto_log_feedback": auto_log_feedback,
         "feedback_logged_id": None,
         "feedback_status": "PENDING_CLOSE",
@@ -786,6 +817,7 @@ def evaluate_alert_candle(
     ema20: Optional[float] = None,
     swing_stop: Optional[float] = None,
     current_price: Optional[float] = None,
+    bar_open: Optional[float] = None,
     expires_at: Optional[str] = None,
     ts_iso: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -839,6 +871,19 @@ def evaluate_alert_candle(
         total = w1 * to_decimal(alert["realized_tp1_pts"]) + w2 * to_decimal(_pts(runner_exit_px))
         return float(total.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
 
+    def _gap_sl_fill(sl_px: float) -> float:
+        if bar_open is None:
+            return sl_px
+        try:
+            op = float(bar_open)
+        except (TypeError, ValueError):
+            return sl_px
+        if not math.isfinite(op) or op <= 0:
+            return sl_px
+        if d == "LONG":
+            return op if op < sl_px else sl_px
+        return op if op > sl_px else sl_px
+
     entered_this_bar = False
     if st == "PENDING":
         if eff_low <= entry <= eff_high:
@@ -882,12 +927,14 @@ def evaluate_alert_candle(
                 alert["entry_bar_same_bar_exit"] = True
             _emit("LIQUIDATED", est_liq, f"{sym} LIQUIDATED @ approx {_fmt_px(est_liq)} ({alert.get('leverage', 1):g}x ISO, {alert['points_booked']:+} pts, paper)")
         elif sl_hit:
+            sl_fill = cur_sl if entered_this_bar else _gap_sl_fill(cur_sl)
             alert["status"] = "SL_HIT"
             alert["remaining_pct"] = 0
-            alert["points_booked"] = _pts(cur_sl)
+            alert["points_booked"] = _pts(sl_fill)
             if entered_this_bar:
                 alert["entry_bar_same_bar_exit"] = True
-            _emit("SL_HIT", cur_sl, f"{sym} SL hit @ {_fmt_px(cur_sl)} ({alert['points_booked']:+} pts, paper)")
+            gap_note = " [gap]" if sl_fill != cur_sl else ""
+            _emit("SL_HIT", sl_fill, f"{sym} SL hit @ {_fmt_px(sl_fill)}{gap_note} ({alert['points_booked']:+} pts, paper)")
         elif tp2_hit:
             alert["status"] = "TP2_HIT"
             alert["remaining_pct"] = 0
@@ -922,10 +969,12 @@ def evaluate_alert_candle(
         sl_hit = (eff_low <= cur_sl) if d == "LONG" else (eff_high >= cur_sl)
         tp2_hit = (eff_high >= tp2) if d == "LONG" else (eff_low <= tp2)
         if sl_hit:
+            sl_fill = _gap_sl_fill(cur_sl)
             alert["status"] = "BE_TRAIL_EXIT"
             alert["remaining_pct"] = 0
-            alert["points_booked"] = _blended_pts(cur_sl)
-            _emit("BE_TRAIL_EXIT", cur_sl, f"{sym} trailing/BE SL hit @ {_fmt_px(cur_sl)} ({alert['points_booked']:+} pts locked, paper)")
+            alert["points_booked"] = _blended_pts(sl_fill)
+            gap_note = " [gap]" if sl_fill != cur_sl else ""
+            _emit("BE_TRAIL_EXIT", sl_fill, f"{sym} trailing/BE SL hit @ {_fmt_px(sl_fill)}{gap_note} ({alert['points_booked']:+} pts locked, paper)")
         elif tp2_hit:
             alert["status"] = "TP2_HIT"
             alert["remaining_pct"] = 0
@@ -1563,10 +1612,14 @@ def fetch_crypto_completed_bars_for_replay(
     symbol: str,
     timeframe: str = "15m",
     limit: int = 100,
+    *,
+    start_ms: Optional[int] = None,
+    max_pages: int = 3,
 ) -> List[Dict[str, Any]]:
     """Fetch chronological COMPLETED Binance Spot bars for missed-bar replay (keyless).
 
-    Always drops the trailing still-forming candle and enforces `close_ms <= now_ms`.
+    Always drops any still-forming candle (`close_ms > now_ms`), includes `open` for
+    gap-through-stop fills, and paginates forward when `start_ms` is provided.
     Returns `[]` on error (never fabricates bars).
     """
     from agents.data_ingestion.binance_http import fetch_binance_spot_json
@@ -1577,50 +1630,140 @@ def fetch_crypto_completed_bars_for_replay(
     tf = str(timeframe or "15m").strip().lower()
     if tf not in ("1m", "5m", "15m", "30m", "1h", "4h", "1d"):
         tf = "15m"
-    req_limit = min(max(int(limit) + 1, 3), 200)
-    try:
-        raw = fetch_binance_spot_json(
-            f"/api/v3/klines?symbol={sym}&interval={tf}&limit={req_limit}",
-            timeout=6.0,
-            log=logger,
-            context_label="lifecycle_replay",
-        )
-        if not isinstance(raw, list) or len(raw) < 2:
-            return []
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        closed = raw[:-1]  # always drop trailing forming bar
-        parsed: List[Dict[str, Any]] = []
-        trs: List[float] = []
-        prev_c: Optional[float] = None
-        for row in closed:
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    def _parse_rows(raw_rows: Any, seen: set[int]) -> Tuple[List[Dict[str, Any]], int]:
+        out: List[Dict[str, Any]] = []
+        last_open = 0
+        if not isinstance(raw_rows, list):
+            return out, last_open
+        for row in raw_rows:
             if not isinstance(row, (list, tuple)) or len(row) < 7:
                 continue
             try:
                 open_ms = int(row[0])
+                op = float(row[1])
                 hi = float(row[2])
                 lo = float(row[3])
                 cl = float(row[4])
                 close_ms = int(row[6])
             except (TypeError, ValueError):
                 continue
-            if close_ms > now_ms or hi < lo or cl <= 0:
+            if open_ms > last_open:
+                last_open = open_ms
+            if open_ms in seen or close_ms > now_ms or hi < lo or cl <= 0 or op <= 0:
                 continue
-            if prev_c is not None:
-                trs.append(max(hi - lo, abs(hi - prev_c), abs(lo - prev_c)))
-            prev_c = cl
-            atr_val = (sum(trs[-14:]) / min(len(trs), 14)) if trs else 0.0
-            parsed.append({
+            seen.add(open_ms)
+            out.append({
                 "open_ms": open_ms,
                 "close_ms": close_ms,
+                "open": op,
                 "high": hi,
                 "low": lo,
                 "close": cl,
-                "atr": float(atr_val),
+                "atr": 0.0,
             })
+        return out, last_open
+
+    try:
+        parsed: List[Dict[str, Any]] = []
+        seen_open: set[int] = set()
+        if start_ms is not None and int(start_ms) > 0:
+            cursor = int(start_ms)
+            pages = max(1, min(int(max_pages or 3), 6))
+            for _ in range(pages):
+                raw = fetch_binance_spot_json(
+                    f"/api/v3/klines?symbol={sym}&interval={tf}&startTime={cursor}&limit=1000",
+                    timeout=6.0,
+                    log=logger,
+                    context_label=f"lifecycle_replay:{tf}",
+                )
+                if not isinstance(raw, list) or not raw:
+                    break
+                chunk, last_open = _parse_rows(raw, seen_open)
+                parsed.extend(chunk)
+                if len(raw) < 1000 or last_open < cursor:
+                    break
+                cursor = last_open + 1
+                if cursor > now_ms:
+                    break
+        else:
+            req_limit = min(max(int(limit) + 1, 3), 1000)
+            raw = fetch_binance_spot_json(
+                f"/api/v3/klines?symbol={sym}&interval={tf}&limit={req_limit}",
+                timeout=6.0,
+                log=logger,
+                context_label=f"lifecycle_replay:{tf}",
+            )
+            if not isinstance(raw, list) or len(raw) < 2:
+                return []
+            chunk, _ = _parse_rows(raw[:-1], seen_open)  # always drop trailing forming bar
+            parsed.extend(chunk)
+
+        parsed.sort(key=lambda b: int(b["open_ms"]))
+        trs: List[float] = []
+        prev_c: Optional[float] = None
+        for bar in parsed:
+            hi, lo, cl = float(bar["high"]), float(bar["low"]), float(bar["close"])
+            if prev_c is not None:
+                trs.append(max(hi - lo, abs(hi - prev_c), abs(lo - prev_c)))
+            prev_c = cl
+            bar["atr"] = float((sum(trs[-14:]) / min(len(trs), 14)) if trs else 0.0)
         return parsed
     except Exception as exc:
         logger.debug("[SignalLifecycle] Binance replay fetch failed for %s (%s): %s", sym, tf, exc)
         return []
+
+
+def fetch_crypto_replay_bars_since(
+    symbol: str,
+    *,
+    start_ms: int,
+    alert_timeframe: str = "15m",
+    max_pages: int = 3,
+) -> Tuple[List[Dict[str, Any]], str, bool]:
+    """Fetch completed Binance Spot bars since `start_ms`, preferring 1m granularity.
+
+    Falls back transparently to `5m` (>50h gaps, up to ~10.4d) or `alert_timeframe`/`1h`
+    for older gaps so sleep windows never silently miss SL/TP hits.
+    Returns `(bars, tf_used, truncated)`.
+    """
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    pages = max(1, min(int(max_pages or 3), 6))
+    gap_ms = max(0, now_ms - int(start_ms)) if int(start_ms or 0) > 0 else 0
+    cap_1m_ms = pages * 1000 * 60_000
+    cap_5m_ms = pages * 1000 * 5 * 60_000
+    if int(start_ms or 0) <= 0 or gap_ms <= cap_1m_ms:
+        tf_use = "1m"
+        tf_ms = 60_000
+    elif gap_ms <= cap_5m_ms:
+        tf_use = "5m"
+        tf_ms = 5 * 60_000
+    else:
+        atf = str(alert_timeframe or "15m").strip().lower()
+        tf_use = atf if atf in ("15m", "30m", "1h", "4h", "1d") else "1h"
+        tf_ms = _TF_MINUTES_MAP.get(tf_use, 60) * 60_000
+
+    try:
+        bars = fetch_crypto_completed_bars_for_replay(
+            symbol,
+            tf_use,
+            limit=200,
+            start_ms=int(start_ms) if int(start_ms or 0) > 0 else None,
+            max_pages=pages,
+        )
+    except TypeError:
+        # Backward compatibility with callers/tests stubbing the legacy 3-arg signature
+        bars = fetch_crypto_completed_bars_for_replay(symbol, tf_use, limit=200)
+    if not bars:
+        return [], tf_use, False
+    truncated = False
+    if int(start_ms or 0) > 0:
+        if int(bars[-1]["close_ms"]) < (now_ms - 2 * tf_ms) and len(bars) >= pages * 1000 - 2:
+            truncated = True
+        if int(bars[0]["open_ms"]) > int(start_ms) + 2 * tf_ms:
+            truncated = True
+    return bars, tf_use, truncated
 
 
 def fetch_market_completed_bars_for_replay(
@@ -1673,6 +1816,8 @@ def fetch_market_completed_bars_for_replay(
                 if close_ms > now_ms:
                     continue
                 hi, lo, cl = float(row["high"]), float(row["low"]), float(row["close"])
+                op_raw = row["open"] if "open" in df.columns else None
+                op_val = float(op_raw) if op_raw is not None else None
                 if hi < lo or cl <= 0:
                     continue
                 if prev_c is not None:
@@ -1682,6 +1827,7 @@ def fetch_market_completed_bars_for_replay(
                 parsed.append({
                     "open_ms": open_ms,
                     "close_ms": close_ms,
+                    "open": op_val if (op_val is not None and op_val > 0) else None,
                     "high": hi,
                     "low": lo,
                     "close": cl,
@@ -1720,7 +1866,8 @@ def fetch_market_completed_bars_for_replay(
             parsed = []
             trs = []
             prev_c = None
-            for ti, hi_v, lo_v, cl_v in zip(ts_raw, q.get("high", []), q.get("low", []), q.get("close", [])):
+            opens_raw = q.get("open", [])
+            for idx_b, (ti, hi_v, lo_v, cl_v) in enumerate(zip(ts_raw, q.get("high", []), q.get("low", []), q.get("close", []))):
                 if None in (ti, hi_v, lo_v, cl_v):
                     continue
                 open_ms = int(ti) * 1000
@@ -1728,6 +1875,8 @@ def fetch_market_completed_bars_for_replay(
                 if close_ms > now_ms:
                     continue
                 hi, lo, cl = float(hi_v), float(lo_v), float(cl_v)
+                op_raw = opens_raw[idx_b] if idx_b < len(opens_raw) else None
+                op_val = float(op_raw) if op_raw is not None else None
                 if hi < lo or cl <= 0:
                     continue
                 if prev_c is not None:
@@ -1737,6 +1886,7 @@ def fetch_market_completed_bars_for_replay(
                 parsed.append({
                     "open_ms": open_ms,
                     "close_ms": close_ms,
+                    "open": op_val if (op_val is not None and op_val > 0) else None,
                     "high": hi,
                     "low": lo,
                     "close": cl,
@@ -1914,6 +2064,8 @@ def classify_failure_tag(alert: Dict[str, Any]) -> str:
     if ev_risk == "EVENT_RISK_SKIP":
         return "EVENT_VOLATILITY_SHOCK"
     if st in ("SL_HIT", "LIQUIDATED"):
+        if alert.get("tp1_reached_after_sl") is True:
+            return "SL_STOP_TOO_TIGHT"
         if mfe_r >= 1.0:
             return "SL_STOP_TOO_TIGHT"
         if cost_r > 0.20:
@@ -2093,8 +2245,14 @@ def check_paper_alert(
         return alert, []
 
     if bar_override is not None:
-        h, l, c, atr = bar_override
-        updated, new_events = evaluate_alert_candle(alert, high=h, low=l, close=c, atr=atr)
+        if len(bar_override) >= 5:
+            h, l, c, atr, bar_open = bar_override[:5]
+        else:
+            h, l, c, atr = bar_override
+            bar_open = None
+        updated, new_events = evaluate_alert_candle(
+            alert, high=h, low=l, close=c, atr=atr, bar_open=bar_open
+        )
         if new_events:
             if updated.get("status") in terminal_statuses:
                 _maybe_log_closed_alert_to_feedback(updated)
@@ -2110,13 +2268,27 @@ def check_paper_alert(
         return updated, new_events
 
     bucket = normalize_market_bucket(alert.get("market"), symbol=alert.get("symbol", ""))
+    alert_tf = str(alert.get("timeframe") or ("15m" if bucket == "CRYPTO" else "1h")).strip().lower()
+    min_open_ms, min_close_ms_excl = _replay_start_cursor(alert)
+    replay_tf_used = alert_tf
+    replay_truncated = False
     replay_bars: Optional[List[Dict[str, Any]]] = None
     if bars_override is not None:
         replay_bars = list(bars_override)
+        first_tf = str((replay_bars[0].get("timeframe") if replay_bars else "") or "").strip().lower()
+        if first_tf:
+            replay_tf_used = first_tf
+    elif bucket == "CRYPTO":
+        replay_start_ms = (min_close_ms_excl + 1) if min_close_ms_excl > 0 else min_open_ms
+        replay_bars, replay_tf_used, replay_truncated = fetch_crypto_replay_bars_since(
+            alert.get("symbol", ""),
+            start_ms=replay_start_ms,
+            alert_timeframe=alert_tf,
+        )
     else:
         replay_bars = fetch_market_completed_bars_for_replay(
             alert.get("symbol", ""),
-            alert.get("timeframe", "1h" if bucket != "CRYPTO" else "15m"),
+            alert_tf,
             alert.get("market", "CRYPTO"),
             limit=100,
             source=alert.get("data_source"),
@@ -2125,7 +2297,6 @@ def check_paper_alert(
     if replay_bars is not None:
         if not replay_bars:
             return alert, []
-        min_open_ms, min_close_ms_excl = _replay_start_cursor(alert)
         ordered = sorted(replay_bars, key=lambda b: int(b.get("close_ms") or 0))
         pending_bars = [
             b for b in ordered
@@ -2137,6 +2308,8 @@ def check_paper_alert(
         updated = alert
         all_new_events: List[Dict[str, Any]] = []
         last_close_ms = int(alert.get("last_checked_bar_close_ms") or 0)
+        # Preserve setup-timeframe ATR when replaying finer 1m/5m candles so trailing SL does not over-tighten.
+        use_bar_atr = (replay_tf_used == alert_tf)
         for b in pending_bars:
             c_ms = int(b.get("close_ms") or 0)
             bar_ts_iso = datetime.fromtimestamp(c_ms / 1000.0, tz=timezone.utc).isoformat() if c_ms > 0 else None
@@ -2145,7 +2318,8 @@ def check_paper_alert(
                 high=float(b["high"]),
                 low=float(b["low"]),
                 close=float(b["close"]),
-                atr=float(b.get("atr") or 0.0),
+                atr=(float(b.get("atr") or 0.0) if use_bar_atr else 0.0),
+                bar_open=float(b["open"]) if b.get("open") is not None else None,
                 ts_iso=bar_ts_iso,
             )
             if c_ms > last_close_ms:
@@ -2156,7 +2330,11 @@ def check_paper_alert(
                 break
         if last_close_ms > int(alert.get("last_checked_bar_close_ms") or 0):
             updated["last_checked_bar_close_ms"] = last_close_ms
-            updated["replay_mode"] = "TIMESTAMPED_BARS_V2"
+            updated["replay_tf_used"] = replay_tf_used
+            updated["replay_truncated"] = bool(replay_truncated)
+            updated["replay_mode"] = (
+                f"BINANCE_{replay_tf_used.upper()}_REPLAY_V3" if bucket == "CRYPTO" else "TIMESTAMPED_BARS_V2"
+            )
         if all_new_events or updated.get("last_checked_bar_close_ms") != alert.get("last_checked_bar_close_ms"):
             if all_new_events and updated.get("status") in terminal_statuses:
                 _maybe_log_closed_alert_to_feedback(updated)

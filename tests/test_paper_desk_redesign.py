@@ -177,8 +177,25 @@ def test_paper_desk_endpoint_fx_multicurrency_and_auth_preserved(monkeypatch):
         async def _fake_trades(limit=50, include_legacy=True, account_id="default"):
             return [{"id": 1, "symbol": "EUR/USD", "direction": "SHORT", "pnl_inr": 420.0, "exit_time": "2026-12-27T04:00:00+00:00"}]
 
+        from types import SimpleNamespace
+
+        fake_engine = SimpleNamespace(
+            initial_capital=100000.0,
+            capital=100000.0,
+            capital_events=[],
+            _daily_pnl={},
+            get_stats=lambda: {"initial_capital": 100000.0, "capital": 100000.0, "total_pnl": 0.0},
+            get_risk_state=lambda: {"max_open_positions": 5, "max_consecutive_losses": 3},
+            get_history=lambda limit=1000: [],
+            get_equity_curve=lambda: [{"timestamp": "2026-12-27T00:00:00+05:30", "equity": 100000.0}],
+        )
+
+        async def _fake_engine(account_id="default"):
+            return fake_engine
+
         monkeypatch.setattr(port_mod, "get_portfolio", _fake_portfolio)
         monkeypatch.setattr(port_mod, "get_trades", _fake_trades)
+        monkeypatch.setattr(port_mod, "_get_account_engine", _fake_engine)
 
         client = TestClient(app)
         r = client.get("/api/paper/desk?limit=20")

@@ -133,18 +133,33 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
     now_iso = now_utc.isoformat()
 
     if not open_trades:
-        cap = float(engine.capital) if engine else 100000.0
+        pers_cap = float(engine.capital) if engine else 100000.0
         init_cap = float(engine.initial_capital) if engine else 100000.0
+        realized_total = 0.0
+        auth_cash = pers_cap
+        if engine:
+            from agents.analytics.equity_ledger import build_equity_ledger
+
+            closed_all = [t for t in engine.trades if t.status != "OPEN"]
+            led = build_equity_ledger(
+                initial_capital=init_cap,
+                closed_trades=closed_all,
+                capital_events=getattr(engine, "capital_events", None),
+                unrealized_pnl=0.0,
+            )
+            auth_cash = float(led["cash_equity"])
+            realized_total = float(led["net_realized_pnl"])
         return {
             "open_trades": [],
             "summary": {
                 "initial_capital": round(init_cap, 2),
-                "cash_capital": round(cap, 2),
-                "total_equity": round(cap, 2),
+                "cash_capital": round(auth_cash, 2),
+                "persisted_capital": round(pers_cap, 2),
+                "total_equity": round(auth_cash, 2),
                 "unrealized_pnl": 0.0,
-                "realized_pnl": round(float(sum(engine._trade_total_pnl(t) for t in engine.trades if t.status != "OPEN")), 2) if engine else 0.0,
+                "realized_pnl": round(realized_total, 2),
                 "deployed_margin": 0.0,
-                "free_cash": round(cap, 2),
+                "free_cash": round(auth_cash, 2),
                 "open_positions": 0,
                 "missing_quotes_count": 0,
                 "stale_quotes_count": 0,
@@ -375,14 +390,28 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
         }
         enriched_trades.append(t_dict)
 
-    # Reconciled Summary
+    # Reconciled Summary (authoritative Net Equity Ledger basis)
     total_unrealized_inr = float(quantize_inr(total_unrealized_inr_d))
     total_deployed_margin_inr = float(quantize_inr(total_deployed_margin_inr_d))
-    cash = float(engine.capital) if engine else 100000.0
+    pers_cash = float(engine.capital) if engine else 100000.0
     init_cap = float(engine.initial_capital) if engine else 100000.0
-    total_equity = float(quantize_inr(to_decimal(cash) + total_unrealized_inr_d))
     closed_trades = [t for t in engine.trades if t.status != "OPEN"] if engine else []
-    realized_total = sum(engine._trade_total_pnl(t) for t in closed_trades) if engine else 0.0
+    if engine:
+        from agents.analytics.equity_ledger import build_equity_ledger
+
+        led = build_equity_ledger(
+            initial_capital=init_cap,
+            closed_trades=closed_trades,
+            capital_events=getattr(engine, "capital_events", None),
+            unrealized_pnl=total_unrealized_inr,
+        )
+        cash = float(led["cash_equity"])
+        total_equity = float(led["ledger_equity"])
+        realized_total = float(led["net_realized_pnl"])
+    else:
+        cash = pers_cash
+        total_equity = float(quantize_inr(to_decimal(cash) + total_unrealized_inr_d))
+        realized_total = 0.0
 
     stale_quotes_count = sum(1 for t in enriched_trades if t["quote_status"] == "STALE")
     unpriced_quotes_count = sum(1 for t in enriched_trades if t["quote_status"] == "UNPRICED")
@@ -390,6 +419,7 @@ async def resolve_open_trades_valuation(engine, svc, *, refresh_stale: bool = Fa
     summary = {
         "initial_capital": round(init_cap, 2),
         "cash_capital": round(cash, 2),
+        "persisted_capital": round(pers_cash, 2),
         "total_equity": round(total_equity, 2),
         "unrealized_pnl": round(total_unrealized_inr, 2),
         "realized_pnl": round(realized_total, 2),

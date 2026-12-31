@@ -67,7 +67,35 @@ def _hydrate_engine_risk_state(payload: dict) -> dict:
                 open_pos = engine.get_open_trades()
             else:
                 open_pos = getattr(engine, "open_trades", [])
-            payload["open_positions_count"] = len(open_pos or [])
+            open_list = list(open_pos or [])
+            # Also include active/pending alerts from paper_signal_lifecycle:v1 so split stores never hide open risk.
+            try:
+                from agents.execution.signal_lifecycle import list_paper_alerts
+                active_alerts = [
+                    a for a in (list_paper_alerts() or [])
+                    if str(a.get("status") or "").upper() in ("PENDING", "ACTIVE", "TP1_HIT")
+                ]
+            except Exception:
+                active_alerts = []
+            payload["open_positions_count"] = len(open_list) + len(active_alerts)
+            if payload.get("open_positions") is None and (open_list or active_alerts):
+                hydrated_pos = []
+                for t in open_list:
+                    d = t if isinstance(t, dict) else {}
+                    hydrated_pos.append({
+                        "symbol": d.get("symbol", ""),
+                        "direction": d.get("direction", "LONG"),
+                        "risk_pct": float(d.get("risk_pct") or 0.5),
+                        "source": "paper_trading_state",
+                    })
+                for a in active_alerts:
+                    hydrated_pos.append({
+                        "symbol": a.get("symbol", ""),
+                        "direction": a.get("direction", "LONG"),
+                        "risk_pct": float(a.get("risk_pct") or 0.5),
+                        "source": "paper_signal_lifecycle",
+                    })
+                payload["open_positions"] = hydrated_pos
 
         risk_state = engine.get_risk_state() if hasattr(engine, "get_risk_state") else {}
         if not isinstance(risk_state, dict):
@@ -162,13 +190,42 @@ async def evaluate_checklist_route(req: ChecklistEvaluateRequest, response: Resp
                     rw_fill = (float(tp) - fill_px) if d_u == "LONG" else (fill_px - float(tp))
                     rr_fill = round(rw_fill / r_fill, 2) if r_fill > 0 else 0.0
                     sim_fill["rr_at_fill"] = rr_fill
+                    # Also compute cost-adjusted net R:R at simulated fill using contract_specs round-trip cost.
+                    est_rt_cost = 0.0
+                    if qty > 0 and fill_px > 0 and float(tp) > 0:
+                        try:
+                            c_est = estimate_market_all_in_costs(
+                                symbol=str(payload.get("symbol") or ""),
+                                direction=d_u,
+                                entry_price=fill_px,
+                                exit_price=float(tp),
+                                quantity=qty,
+                                signal_type=str(payload.get("strategy_mode") or "INTRADAY"),
+                                market_hint=mkt_hint,
+                            )
+                            est_rt_cost = float(c_est.get("total_cost") or 0.0)
+                        except Exception:
+                            est_rt_cost = 0.0
+                    if r_fill > 0 and qty > 0:
+                        net_rw = (rw_fill * qty) - est_rt_cost
+                        net_rr_fill = round(net_rw / (r_fill * qty), 2)
+                    else:
+                        net_rr_fill = rr_fill
+                    sim_fill["net_rr_at_fill"] = net_rr_fill
+                    eff_rr_check = min(rr_fill, net_rr_fill)
                     min_req = 2.0 if str(payload.get("strategy_mode") or "INTRADAY").upper() == "COMBINED" else 1.5
-                    if rr_fill + 1e-9 < min_req:
+                    if eff_rr_check + 1e-9 < min_req:
                         rs["fill_rr_below_min"] = True
-                        msg = f"FILL_RR_BELOW_MIN: R:R at simulated fill {fill_px} is {rr_fill:.2f}x (< {min_req:.1f}x)."
+                        msg = (
+                            f"FILL_RR_BELOW_MIN: R:R at simulated fill {fill_px} is "
+                            f"{rr_fill:.2f}x gross / {net_rr_fill:.2f}x net (< {min_req:.1f}x)."
+                        )
+                        verdict.setdefault("blocking_reasons", []).append(msg)
                         verdict.setdefault("blockers", []).append(msg)
+                        verdict["decision"] = "NO_TRADE"
                         verdict["verdict"] = "NO_TRADE"
                         verdict["trade_allowed"] = False
+                        verdict["fail_count"] = int(verdict.get("fail_count") or 0) + 1
                 rs["simulated_entry_fill"] = sim_fill
             if ep and tp and qty > 0:
                 rs["all_in_cost_estimate"] = estimate_market_all_in_costs(
@@ -309,6 +366,18 @@ class DynamicSlTpRequest(BaseModel):
     max_entry_ext_atr: Optional[float] = 1.0
     require_retest: bool = False
     execution_mode: str = "TAKER"
+    strategy: Optional[str] = None
+    enforce_backtest_edge_veto: bool = True
+    require_news_feed: Optional[bool] = None
+
+
+@router.get("/api/intelligence/chart-edge")
+async def get_chart_edge_stats_route(response: Response):
+    """Read-only verified chart-parity replay stats driving NEGATIVE_BACKTEST_EDGE vetoes."""
+    from agents.execution.dynamic_sl_tp import _load_chart_edge_stats
+
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return await asyncio.to_thread(_load_chart_edge_stats)
 
 
 @router.post("/api/risk/dynamic-sl-tp")
@@ -321,6 +390,7 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
     news_ctx = None
     if req.include_live_news:
         news_ctx = await asyncio.to_thread(get_market_news_intelligence, market=req.market, symbol=req.symbol)
+    eff_require_news = req.require_news_feed if req.require_news_feed is not None else bool(req.include_live_news)
     return await asyncio.to_thread(
         build_dynamic_sl_tp_plan,
         market=req.market,
@@ -363,6 +433,9 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
         max_entry_ext_atr=req.max_entry_ext_atr,
         require_retest=req.require_retest,
         execution_mode=req.execution_mode,
+        strategy=req.strategy,
+        enforce_backtest_edge_veto=req.enforce_backtest_edge_veto,
+        require_news_feed=bool(eff_require_news),
     )
 
 

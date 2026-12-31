@@ -206,6 +206,28 @@ async def get_single_stock_prediction(
         raise HTTPException(status_code=400, detail="Stock symbol must be specified")
 
     base_sym = clean_sym.replace(".NS", "")
+    # Never route Crypto pairs (e.g. BTCUSDT, BTC/USDT) into the NSE yfinance/TradingView fetcher.
+    _crypto_norm = base_sym.replace("/", "").replace("-", "")
+    if _crypto_norm.endswith(("USDT", "BUSD")) and len(_crypto_norm) >= 6:
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            from agents.ai_engine.ml_promotion_gate import load_active_crypto_ml_gate
+            gate = await asyncio.to_thread(load_active_crypto_ml_gate)
+        except Exception:
+            gate = {"approved": False, "status": "ML_GATED", "reason": "Gate check unavailable"}
+        ml_ok = bool(gate.get("approved"))
+        return {
+            "symbol": clean_sym,
+            "market": "CRYPTO",
+            "status": "CRYPTO_ROUTED_TO_CRYPTO_ENDPOINT",
+            "source": "CRYPTO_ML_GATE" if not ml_ok else "ML_ACTIVE",
+            "ml_status": "VALIDATED" if ml_ok else "GATED",
+            "ml_gate": gate,
+            "redirect_endpoint": f"/api/crypto/prediction?symbol={_crypto_norm}",
+            "message": "Crypto symbols are not served by the NSE equity forecast pipeline; use /api/crypto/prediction.",
+            "paper_only": True,
+        }
+
     env_lw = os.getenv("LIGHTWEIGHT_API_MODE", "").strip().lower()
     is_lw = (env_lw in ("1", "true", "yes", "on")) if env_lw else bool(getattr(settings, "LIGHTWEIGHT_API_MODE", False))
     if is_lw and not force:

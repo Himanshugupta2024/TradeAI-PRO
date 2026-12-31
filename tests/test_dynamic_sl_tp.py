@@ -521,3 +521,87 @@ def test_dynamic_sl_tp_maker_vs_taker_comparison_and_mode():
     assert maker["cost_model"] == "CRYPTO_MAKER_LIMIT_EST"
     assert any("MAKER_LIMIT (8.0 bps RT)" in w for w in maker["warnings"])
     assert maker["net_rr_tp1"] >= taker["net_rr_tp1"]
+
+
+def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
+    """CRYPTO 4h negative replay vetoes to NO_TRADE; missing news feed blocks fail-closed."""
+    vetoed = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="BTCUSDT",
+        direction="LONG",
+        entry=50000.0,
+        atr_override=1200.0,
+        timeframe="4h",
+        mode="HYBRID",
+        regime_override="TRENDING",
+        strategy="TRENDLINE_BREAKOUT",
+        fx_rate_to_inr=85.0,
+    )
+    assert vetoed["verdict"] == "NO_TRADE"
+    assert vetoed["block_reason"] == "NEGATIVE_BACKTEST_EDGE"
+    assert vetoed["backtest_edge"]["n"] == 46
+    assert vetoed["backtest_edge"]["expectancy_r"] == pytest.approx(-0.107, abs=0.001)
+    assert vetoed["backtest_edge"]["veto_no_trade"] is True
+
+    daily_ok = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="BTCUSDT",
+        direction="LONG",
+        entry=50000.0,
+        atr_override=1200.0,
+        timeframe="1d",
+        mode="HYBRID",
+        regime_override="TRENDING",
+        strategy="TRENDLINE_BREAKOUT",
+        fx_rate_to_inr=85.0,
+    )
+    assert daily_ok["backtest_edge"]["veto_no_trade"] is False
+    assert daily_ok["backtest_edge"]["expectancy_r"] == pytest.approx(0.151, abs=0.001)
+    assert daily_ok["verdict"] == "APPROVED_PAPER"
+
+    # Fail-closed when require_news_feed=True and news/calendar feed is unavailable
+    for bad_ctx in (
+        None,
+        {"status": "DATA_UNAVAILABLE", "sentiment": "UNKNOWN", "event_risk": {"action": "DATA_UNAVAILABLE", "calendar_source": "DATA_UNAVAILABLE"}},
+        {"status": "OK", "sentiment": "NEUTRAL", "event_risk": {"action": "CLEAR", "calendar_source": "DATA_UNAVAILABLE"}},
+    ):
+        blocked = build_dynamic_sl_tp_plan(
+            market="CRYPTO",
+            symbol="BTCUSDT",
+            direction="LONG",
+            entry=50000.0,
+            atr_override=1200.0,
+            timeframe="1d",
+            mode="HYBRID",
+            regime_override="TRENDING",
+            strategy="TRENDLINE_BREAKOUT",
+            news_context=bad_ctx,
+            require_news_feed=True,
+            fx_rate_to_inr=85.0,
+        )
+        assert blocked["verdict"] == "NO_TRADE"
+        assert blocked["block_reason"] == "NEWS_FEED_UNAVAILABLE"
+
+    clear_ok = build_dynamic_sl_tp_plan(
+        market="CRYPTO",
+        symbol="BTCUSDT",
+        direction="LONG",
+        entry=50000.0,
+        atr_override=1200.0,
+        timeframe="1d",
+        mode="HYBRID",
+        regime_override="TRENDING",
+        strategy="TRENDLINE_BREAKOUT",
+        news_context={"status": "OK", "sentiment": "NEUTRAL", "event_risk": {"action": "CLEAR", "calendar_source": "LIVE_PUBLIC_CALENDAR (FF)"}},
+        require_news_feed=True,
+        fx_rate_to_inr=85.0,
+    )
+    assert clear_ok["verdict"] == "APPROVED_PAPER"
+
+    client = TestClient(app)
+    resp = client.get("/api/intelligence/chart-edge")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["buckets"]["CRYPTO:4h"]["veto_no_trade"] is True
+    assert body["buckets"]["CRYPTO:4h"]["total_cost_bps_rt"] == 34.0
+    assert body["buckets"]["CRYPTO:1d"]["veto_no_trade"] is False

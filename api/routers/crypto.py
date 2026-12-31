@@ -2936,10 +2936,11 @@ async def get_crypto_mtf_setups(
     response: Response,
     symbols: str = Query(default="BTCUSDT,ETHUSDT,SOLUSDT", description="Comma-separated USDT symbols (max 8)"),
     mode: str = Query(default="spot", description="spot or perp"),
+    exec_tf: str = Query(default="15m", description="Execution timeframe: 15m, 1h, or 4h"),
     force_refresh: bool = Query(default=False),
 ):
     """
-    Multi-timeframe (1D + 4H + 15m SMC + FAPI funding/OI + 7-Step Gatekeeper)
+    Multi-timeframe (1D + 4H + execution SMC TF 15m/1h/4h + FAPI funding/OI + 7-Step Gatekeeper)
     Crypto setup evaluation. Strictly private, no-store because account risk state
     is embedded in each pair's NO_TRADE / APPROVED_PAPER verdict.
     """
@@ -2961,6 +2962,9 @@ async def get_crypto_mtf_setups(
     m_clean = str(mode or "spot").strip().lower()
     if m_clean not in ("spot", "perp"):
         raise HTTPException(status_code=400, detail="mode must be 'spot' or 'perp'.")
+    tf_clean = str(exec_tf or "15m").strip().lower()
+    if tf_clean not in ("15m", "1h", "4h"):
+        raise HTTPException(status_code=400, detail="exec_tf must be '15m', '1h', or '4h'.")
 
     response.headers["Cache-Control"] = "private, no-store, must-revalidate"
 
@@ -2974,6 +2978,7 @@ async def get_crypto_mtf_setups(
         return scan_crypto_mtf_setups(
             sym_list,
             mode=m_clean,
+            exec_tf=tf_clean,
             risk_state=rs_payload,
             force_refresh=force_refresh,
         )

@@ -234,18 +234,29 @@ def score_crypto_symbols(
         avg_up = round(sum(prob_ups) / len(prob_ups), 1)
         avg_down = round(100.0 - avg_up, 1)
         direction = "UP" if avg_up >= 55.0 else ("DOWN" if avg_up < 45.0 else "NEUTRAL")
+        # Enforce Crypto OOS promotion gate — never publish ungated probs as active ML.
+        try:
+            from agents.ai_engine.ml_promotion_gate import load_active_crypto_ml_gate
+            gate = load_active_crypto_ml_gate()
+        except Exception:
+            gate = {"approved": False, "status": "ML_GATED", "reason": "Gate loader error"}
+        ml_approved = bool(gate.get("approved"))
         preds[sym] = {
             "symbol": sym,
-            "direction": direction,
-            "prob_up": avg_up,
-            "prob_down": avg_down,
-            "confidence": round(abs(avg_up - 50.0) * 2.0, 1),
+            "direction": direction if ml_approved else "NEUTRAL",
+            "prob_up": avg_up if ml_approved else None,
+            "prob_down": avg_down if ml_approved else None,
+            "confidence": round(abs(avg_up - 50.0) * 2.0, 1) if ml_approved else None,
             "last_close": round(float(df["close"].iloc[-1]), 4),
             "as_of": str(df["timestamp"].iloc[-1]),
             "data_source": src,
-            "source": "github_actions_ml",
+            "source": "github_actions_ml" if ml_approved else "STATISTICAL_ML_GATED",
+            "model_source": "ML_ENSEMBLE" if ml_approved else "STATISTICAL_ML_GATED",
+            "worker_source": "github_actions",
+            "ml_status": "VALIDATED" if ml_approved else "GATED",
+            "ml_gate": gate,
             "bundle_version": bundle_version,
-            "model_votes": votes,
+            "model_votes": votes if ml_approved else {},
             "scored_at": now_iso,
         }
     return preds, errors, fitted
@@ -281,9 +292,14 @@ async def score_nse_symbols(
                 errors[sym] = f"status={st or 'UNKNOWN'}"
                 continue
             payload = dict(res)
-            payload["ml_source"] = payload.get("source")
-            payload["source"] = "github_actions_ml"
+            model_src = str(payload.get("source") or "UNKNOWN")
+            payload["ml_source"] = model_src
+            payload["model_source"] = model_src
+            payload["worker_source"] = "github_actions"
             payload["batch_worker"] = "github_actions"
+            # Preserve gated/fallback source rather than masking it as active ML.
+            if model_src not in ("STATISTICAL_ML_GATED", "STATISTICAL_FALLBACK", "FALLBACK", "UNAVAILABLE"):
+                payload["source"] = "github_actions_ml"
             payload["bundle_version"] = bundle_version
             payload["freshness_ttl_sec"] = int(freshness_ttl_sec)
             payload["scored_at"] = now_iso

@@ -454,7 +454,9 @@ def scan_forex_setup(
         from agents.ai_engine.ensemble import predict_advanced
         ai_res = predict_advanced(df_4h, symbol=symbol, offline=True)
         if ai_res and ai_res.get("direction") not in ("SKIP", "empty_df") and ai_res.get("calibrated_trade_win_probability") is not None:
-            cal_ok = str(ai_res.get("calibration_status") or "").upper() == "VALIDATED"
+            cal_active = bool(ai_res.get("calibration_active"))
+            gate_ok = bool((ai_res.get("ml_gate") or {}).get("approved", cal_active))
+            cal_ok = cal_active and gate_ok and str(ai_res.get("source") or "") not in ("STATISTICAL_ML_GATED", "STATISTICAL_FALLBACK")
             agr = ai_res.get("ensemble_agreement", 0)
             tot = ai_res.get("n_active_models", 0)
             if cal_ok and tot > 0:

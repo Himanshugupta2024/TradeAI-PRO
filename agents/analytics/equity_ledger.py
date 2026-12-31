@@ -10,12 +10,14 @@ are never overwritten or smoothed.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
 
 from agents.analytics.performance_calculator import compute_trade_pnl
 from agents.execution.currency import quantize_inr, to_decimal
+
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _parse_sort_ts(raw: str) -> float:
@@ -155,7 +157,7 @@ def build_equity_ledger(
 
     if unrealized_dec != Decimal("0.00"):
         curve.append({
-            "timestamp": now_iso or datetime.now(timezone.utc).isoformat(),
+            "timestamp": now_iso or datetime.now(timezone.utc).astimezone(_IST).isoformat(),
             "event_type": "OPEN_MTM",
             "trade_id": None,
             "symbol": None,

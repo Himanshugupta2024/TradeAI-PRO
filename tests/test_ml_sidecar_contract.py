@@ -113,7 +113,9 @@ def test_ml_server_infer_fail_closed_auth(monkeypatch):
     )
     assert resp.status_code == 200
     res_data = resp.json()
-    assert res_data["source"] == "ML_SIDECAR"
+    assert res_data["worker_source"] == "ML_SIDECAR"
+    assert res_data["model_source"] == "STATISTICAL_ML_GATED"
+    assert res_data["source"] == "STATISTICAL_ML_GATED"
     assert "direction" in res_data
     assert "confidence" in res_data
 

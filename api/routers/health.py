@@ -224,7 +224,23 @@ async def _compute_health_payload() -> Dict[str, Any]:
 
     try:
         from api.health_v2 import evaluate_health_v2
-        h2 = evaluate_health_v2(db_ok=db_ok, feed_status=feed_status, worker_status=worker_status)
+        nse_enabled = None
+        active_focus = None
+        try:
+            from agents.execution.market_control import get_market_focus_state
+            mf = get_market_focus_state()
+            if isinstance(mf, dict):
+                nse_enabled = bool(mf.get("nse_enabled", True))
+                active_focus = str(mf.get("active_focus") or "")
+        except Exception:
+            pass
+        h2 = evaluate_health_v2(
+            db_ok=db_ok,
+            feed_status=feed_status,
+            worker_status=worker_status,
+            nse_enabled=nse_enabled,
+            active_focus=active_focus,
+        )
     except Exception as exc:
         logger.warning("Health v2 evaluation fallback: %s", exc)
         h2 = {

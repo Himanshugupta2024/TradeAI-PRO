@@ -137,8 +137,10 @@
       const mktLbl = mkt === 'COMMODITY' ? 'COMMOD' : (mkt || 'GLOBAL');
       const sent = String(n.sentiment || 'NEUTRAL').toUpperCase();
       const sentCls = sent === 'BULLISH' ? 'is-bull' : (sent === 'BEARISH' ? 'is-bear' : 'is-neut');
-      const imp = String(n.impact || 'LOW').toUpperCase();
-      const impCls = imp === 'HIGH' ? 'is-high' : '';
+      const imp = String(n.impact || 'LOW_IMPACT').toUpperCase();
+      const isHighImp = imp === 'HIGH' || imp === 'HIGH_IMPACT' || imp === 'CRITICAL';
+      const impLbl = imp === 'CRITICAL' ? 'CRIT' : 'HIGH';
+      const impCls = isHighImp ? 'is-high' : '';
       const hl = _esc(n.headline || n.title || '');
       const src = _esc(n.source || 'RSS');
       const age = _esc(_fmtAgeIst(n.published_at_utc));
@@ -151,7 +153,7 @@
           `<div class="gmn-badges">` +
             `<span class="gmn-pill is-mkt">${_esc(mktLbl)}</span>` +
             `<span class="gmn-pill ${sentCls}">${_esc(sent)}</span>` +
-            (imp === 'HIGH' ? `<span class="gmn-pill ${impCls}">HIGH</span>` : '') +
+            (isHighImp ? `<span class="gmn-pill ${impCls}">${impLbl}</span>` : '') +
           `</div>` +
           `<div class="gmn-body">${body}</div>` +
           `<div class="gmn-meta gmn-num">${src}${age ? ` · ${age}` : ''}</div>` +

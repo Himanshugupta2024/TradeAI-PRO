@@ -49,10 +49,13 @@ def format_human_data_age(
     now_ist: Optional[datetime] = None,
     data_age_source: str = "LAST_BAR",
     source: Optional[str] = None,
+    *,
+    nse_enabled: Optional[bool] = None,
+    active_focus: Optional[str] = None,
 ) -> str:
     """Format an honest, user-facing label for data freshness and exchange delay."""
     if snap_dt is None or age_seconds is None:
-        return "Data: Unavailable"
+        return "NSE OFF (Admin) · Crypto 24/7" if (nse_enabled is False and str(active_focus or "").lower() == "crypto") else "Data: Unavailable"
 
     if now_ist is None:
         now_ist = datetime.now(_IST)
@@ -67,6 +70,12 @@ def format_human_data_age(
         d = int(age_seconds // 86400)
         h = int((age_seconds % 86400) // 3600)
         age_str = f"{d}d {h}h old"
+
+    if nse_enabled is False and data_age_source == "CYCLE_FALLBACK":
+        cycle_str = snap_ist.strftime("%d %b %H:%M")
+        if str(active_focus or "").lower() == "crypto":
+            return f"NSE OFF (Admin) · Crypto 24/7 · Last NSE cycle {cycle_str} · {age_str}"
+        return f"NSE OFF (Admin) · Last NSE cycle {cycle_str} · {age_str}"
 
     if not is_nse_open:
         # Market Closed / Weekend
@@ -104,6 +113,9 @@ def evaluate_health_v2(
     feed_status: Dict[str, Any],
     worker_status: Optional[Dict[str, Any]] = None,
     now: Optional[datetime] = None,
+    *,
+    nse_enabled: Optional[bool] = None,
+    active_focus: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate 3-tier composite health.
@@ -226,12 +238,16 @@ def evaluate_health_v2(
         freshness_tier = "UNAVAILABLE"
         freshness_healthy = False
         freshness_reason = "No market data snapshot available"
-    elif not is_nse_open and data_age_source == "CYCLE_FALLBACK":
+    elif (not is_nse_open or nse_enabled is False) and data_age_source == "CYCLE_FALLBACK":
         freshness_tier = "EOD_UNVERIFIED"
         freshness_healthy = False
         freshness_reason = (
-            "Bar time unknown (worker has not reported last_bar_at); "
-            "using cycle timestamp — freshness cannot be verified"
+            "NSE disabled by Admin; cycle timestamp is NSE-only (Crypto monitored separately 24/7)"
+            if nse_enabled is False
+            else (
+                "Bar time unknown (worker has not reported last_bar_at); "
+                "using cycle timestamp — freshness cannot be verified"
+            )
         )
     elif not is_nse_open:
         # Off-hours: EOD snapshot is valid ONLY if bar date matches or is not older than the last completed session
@@ -288,6 +304,8 @@ def evaluate_health_v2(
         now_ist,
         data_age_source=data_age_source,
         source=feed_status.get("source"),
+        nse_enabled=nse_enabled,
+        active_focus=active_focus,
     )
 
     router_telemetry = {}

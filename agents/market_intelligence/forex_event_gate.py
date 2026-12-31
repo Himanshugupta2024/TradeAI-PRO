@@ -133,7 +133,7 @@ def assess_forex_event_blackout(
         if pub_dt is None:
             continue
         age_hours = (ref - pub_dt).total_seconds() / 3600.0
-        if -12.0 <= age_hours <= float(lookback_hours):
+        if 0.0 <= age_hours <= float(lookback_hours):
             matched.append({
                 "keyword": hit_kw.upper(),
                 "category": str(category or "MACRO"),

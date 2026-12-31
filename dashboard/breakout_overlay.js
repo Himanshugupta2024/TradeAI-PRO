@@ -4,6 +4,39 @@
 (function (root) {
   'use strict';
 
+  let _chartEdgeCfg = {
+    version: '1.0.0',
+    min_sample_for_veto: 30,
+    buckets: {
+      'CRYPTO:15m': { market: 'CRYPTO', timeframe: '15m', strategy: 'TRENDLINE_BREAKOUT', period: '2026-12-04 -> 2026-12-30', total_cost_bps_rt: 34.0, fees_bps_rt: 20.0, spread_bps_rt: 4.0, slippage_bps_rt: 10.0, n: 63, wr_pct: 46.0, expectancy_r: -0.138, total_r: -8.67, profit_factor: 0.79, max_dd_r: 18.04, sample_tier: 'LOW_CONFIDENCE', veto_no_trade: true, vol_ge_125: { n: 31, expectancy_r: -0.419, profit_factor: 0.42 } },
+      'CRYPTO:1h': { market: 'CRYPTO', timeframe: '1h', strategy: 'TRENDLINE_BREAKOUT', period: '2026-09-17 -> 2026-12-30', total_cost_bps_rt: 34.0, fees_bps_rt: 20.0, spread_bps_rt: 4.0, slippage_bps_rt: 10.0, n: 41, wr_pct: 26.8, expectancy_r: -0.601, total_r: -24.65, profit_factor: 0.26, max_dd_r: 24.95, sample_tier: 'LOW_CONFIDENCE', veto_no_trade: true, vol_ge_125: { n: 21, expectancy_r: -0.511, profit_factor: 0.32 } },
+      'CRYPTO:4h': { market: 'CRYPTO', timeframe: '4h', strategy: 'TRENDLINE_BREAKOUT', period: '2026-01-31 -> 2026-12-30', total_cost_bps_rt: 34.0, fees_bps_rt: 20.0, spread_bps_rt: 4.0, slippage_bps_rt: 10.0, n: 46, wr_pct: 45.7, expectancy_r: -0.107, total_r: -4.92, profit_factor: 0.78, max_dd_r: 9.03, sample_tier: 'LOW_CONFIDENCE', veto_no_trade: true, vol_ge_125: { n: 25, expectancy_r: -0.124, profit_factor: 0.7 } },
+      'CRYPTO:1d': { market: 'CRYPTO', timeframe: '1d', strategy: 'TRENDLINE_BREAKOUT', period: '2023-09-17 -> 2026-12-29', total_cost_bps_rt: 34.0, fees_bps_rt: 20.0, spread_bps_rt: 4.0, slippage_bps_rt: 10.0, n: 35, wr_pct: 57.1, expectancy_r: 0.151, total_r: 5.29, profit_factor: 1.42, max_dd_r: 2.66, sample_tier: 'LOW_CONFIDENCE', veto_no_trade: false, vol_ge_125: { n: 9, expectancy_r: -0.267, profit_factor: 0.44 } },
+    },
+  };
+
+  function setChartEdgeStats(cfg) {
+    if (cfg && typeof cfg === 'object' && cfg.buckets && typeof cfg.buckets === 'object') {
+      _chartEdgeCfg = cfg;
+    }
+  }
+
+  function getChartBacktestEdge(market, tf, strategy = 'TRENDLINE_BREAKOUT') {
+    const mktU = _normSlTpMarket(market || 'CRYPTO');
+    const tfC = String(tf || '').trim().toLowerCase();
+    const stratU = String(strategy || 'TRENDLINE_BREAKOUT').trim().toUpperCase();
+    const row = _chartEdgeCfg && _chartEdgeCfg.buckets ? _chartEdgeCfg.buckets[`${mktU}:${tfC}`] : null;
+    if (!row || String(row.strategy || 'TRENDLINE_BREAKOUT').toUpperCase() !== stratU) return null;
+    const minN = Number((_chartEdgeCfg && _chartEdgeCfg.min_sample_for_veto) || 30);
+    const nVal = Number(row.n || 0);
+    const expR = row.expectancy_r != null ? Number(row.expectancy_r) : null;
+    return {
+      ...row,
+      min_sample_for_veto: minN,
+      veto_no_trade: Boolean(nVal >= minN && expR != null && expR < 0),
+    };
+  }
+
   function _pxDec(v) {
     const n = Math.abs(Number(v));
     if (!Number.isFinite(n) || n === 0) return 2;
@@ -744,6 +777,22 @@
       if (out.quality && rules.disableQualityScoreGating) {
         out.quality = { ...out.quality, validated: false, status: 'not validated', label: 'not validated' };
       }
+      const edgeRow = (out.source === 'TRENDLINE_BREAKOUT' || out.source === 'REF_PLAN')
+        ? getChartBacktestEdge(mkt, out.sourceTf || tfStr, 'TRENDLINE_BREAKOUT')
+        : null;
+      if (edgeRow) out.backtestEdge = edgeRow;
+      if (edgeRow && edgeRow.veto_no_trade && out.source === 'TRENDLINE_BREAKOUT' && opts.enforceBacktestEdgeVeto !== false) {
+        const edgeMsg = `NEGATIVE_BACKTEST_EDGE: ${mkt} ${String(out.sourceTf || tfStr).toUpperCase()} replay ExpR ${Number(edgeRow.expectancy_r) >= 0 ? '+' : ''}${Number(edgeRow.expectancy_r).toFixed(3)}R (N=${edgeRow.n}, PF ${edgeRow.profit_factor ?? '—'}, ${edgeRow.total_cost_bps_rt} bps RT, ${edgeRow.period}) — NO_TRADE`;
+        const prevBlockers = (out.quality && Array.isArray(out.quality.blockers)) ? out.quality.blockers : [];
+        if (!prevBlockers.some((b) => String(b).includes('NEGATIVE_BACKTEST_EDGE'))) {
+          out.quality = { ...(out.quality || {}), passed: false, blockers: [...prevBlockers, edgeMsg] };
+        }
+        out.valid = false;
+        out.status = 'NO_TRADE';
+        out.signalDecision = 'NO_TRADE';
+        out.blockReason = out.blockReason || edgeMsg;
+        if (!retBlocked) return null;
+      }
       const geo = validateTradePlanGeometry(out, currentPrice, { symbol: out.symbol, tf: out.sourceTf, lastCandleTs: out.lastCandleTs });
       out.geometry = geo;
       if (!geo.valid) {
@@ -865,6 +914,7 @@
           status: ['INVALID_TRADE_PLAN', 'SL_HIT', 'EXPIRED'].includes(dpDec || dpVerdict) ? (dpDec || dpVerdict) : 'NO_TRADE',
           signalDecision: dpDec || dpVerdict || 'NO_TRADE',
           blockReason: dp.block_reason || (Array.isArray(dp.blockers) && dp.blockers[0]) || dp.explanation || 'Server blocked setup',
+          newsContext: dp.news_context || null,
           quality: { passed: false, status: dpVerdict || 'NO_TRADE', regime: dp.regime || classifyRegime(ohlc, opts.fullCloses), score: dp.quality_score && dp.quality_score.score, newsSentiment: dp.news_context && dp.news_context.sentiment, checks: [], blockers: dp.blockers || [] },
         };
       }
@@ -2306,6 +2356,8 @@
     detectStructureBreaks,
     detectTrendlineBreakout,
     MARKET_SL_TP_PROFILES,
+    setChartEdgeStats,
+    getChartBacktestEdge,
     computeSignalId,
     validateTradePlanGeometry,
     evalMissedEntry,

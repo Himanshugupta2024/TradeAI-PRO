@@ -67,7 +67,7 @@ def evaluate_model_promotion_gate(
     if ece is None or float(ece) >= max_ece:
         reasons.append(f"ECE {ece} >= {max_ece}")
     bss = meta.get("brier_skill_score")
-    if bss is not None and float(bss) <= min_brier_skill_score:
+    if bss is None or float(bss) <= min_brier_skill_score:
         reasons.append(f"Brier Skill Score {bss} <= {min_brier_skill_score} (must beat constant base rate)")
     if require_net_expectancy and (net_exp is None or float(net_exp) <= 0.0):
         reasons.append(f"OOS net expectancy {net_exp} <= 0")

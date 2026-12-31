@@ -13057,6 +13057,8 @@ async function loadPerformance() {
             _setKpi('pkPFVal', '—', 'neutral');
             _setKpi('pkBestVal', '—', 'neutral');
             _setKpi('pkWorstVal', '—', 'neutral');
+            drawEquityCurve([], null);
+            _updateWinRateCiBadge(null, 0, null);
             return;
         } else {
             const existing = document.getElementById('perfDegradedBanner');
@@ -13190,7 +13192,11 @@ async function loadPerformance() {
 
 
 
-        drawEquityCurve(data.equity_curve || []);
+        drawEquityCurve(data.equity_curve || [], {
+            costSummary: data.cost_summary || null,
+            drawdown: data.drawdown || null,
+            sampleQuality: data.sample_quality || null,
+        });
 
 
 
@@ -13223,6 +13229,7 @@ async function loadPerformance() {
 
         const wpEl = document.getElementById('perfWinPct');
         if (wpEl) wpEl.textContent = `${wPct}%`;
+        _updateWinRateCiBadge(data.sample_quality || null, Number(m.total_trades || 0), m.sample_status || null);
 
 
 
@@ -13687,530 +13694,722 @@ function _renderTradeHistory(trades) {
 
 
 
-// ── Equity Curve Chart (Canvas) ─────────────────────────
-
-
-
-
-
-
-
-function drawEquityCurve(points) {
-
-
-
-    const canvas = document.getElementById('equityChart');
-
-
-
-    if (!canvas || points.length < 2) return;
-
-
-
-
-
-
-
-    const ctx = canvas.getContext('2d');
-
-
-
-    const dpr = window.devicePixelRatio || 1;
-
-
-
-    const rect = canvas.parentElement.getBoundingClientRect();
-
-
-
-    const W = rect.width || 700;
-
-
-
-    const H = 260;
-
-
-
-    canvas.width  = W * dpr;
-
-
-
-    canvas.height = H * dpr;
-
-
-
-    canvas.style.width  = W + 'px';
-
-
-
-    canvas.style.height = H + 'px';
-
-
-
-    ctx.scale(dpr, dpr);
-
-
-
-
-
-
-
-    const pad = { top: 24, right: 20, bottom: 34, left: 68 };
-
-
-
-    const iW = W - pad.left - pad.right;
-
-
-
-    const iH = H - pad.top  - pad.bottom;
-
-
-
-
-
-
-
-    const vals   = points.map(p => p.equity);
-
-
-
-    const minV   = Math.min(...vals) * 0.997;
-
-
-
-    const maxV   = Math.max(...vals) * 1.003;
-
-
-
-    const rangeV = maxV - minV || 1;
-
-
-
-    const lastV  = vals[vals.length - 1];
-
-
-
-    const firstV = vals[0];
-
-
-
-    const isUp   = lastV >= firstV;
-
-
-
-    const lineClr = isUp ? '#10b981' : '#ef4444';
-
-
-
-
-
-
-
-    const toX = i => pad.left + (i / (points.length - 1)) * iW;
-
-
-
-    const toY = v => pad.top  + (1 - (v - minV) / rangeV) * iH;
-
-
-
-
-
-
-
-    ctx.clearRect(0, 0, W, H);
-
-
-
-
-
-
-
-    // Grid lines + Y labels
-
-
-
-    const gridClr = 'rgba(99,102,241,0.08)';
-
-
-
-    for (let i = 0; i <= 4; i++) {
-
-
-
-        const y = pad.top + (i / 4) * iH;
-
-
-
-        ctx.strokeStyle = gridClr;
-
-
-
-        ctx.lineWidth = 1;
-
-
-
-        ctx.setLineDash([4, 4]);
-
-
-
-        ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W - pad.right, y); ctx.stroke();
-
-
-
-        ctx.setLineDash([]);
-
-
-
-        const v = maxV - (i / 4) * rangeV;
-
-
-
-        ctx.fillStyle = 'rgba(148,163,184,0.7)';
-
-
-
-        ctx.font = '10px JetBrains Mono, monospace';
-
-
-
-        ctx.textAlign = 'right';
-
-
-
-        ctx.fillText('₹' + Math.round(v).toLocaleString('en-IN'), pad.left - 6, y + 3);
-
-
-
+// ── Equity Curve & Underwater Drawdown Chart (Canvas) ─────────────────────────
+
+const _eqState = {
+    points: [],
+    series: [],
+    meta: null,
+    summary: null,
+    hoverIdx: -1,
+    showGross: true,
+    showDd: true,
+    layout: null,
+    roBound: false,
+    themeBound: false,
+    eventsBound: false,
+    rafId: 0,
+    lastWidth: 0,
+};
+
+function _eqEsc(v) {
+    return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _eqReadVar(name, fallback) {
+    try {
+        const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        return val || fallback;
+    } catch (_) {
+        return fallback;
     }
+}
 
+function _eqRgba(color, alpha) {
+    const c = String(color || '').trim();
+    const hex = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hex) {
+        let h = hex[1];
+        if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+        const r = parseInt(h.slice(0, 2), 16);
+        const g = parseInt(h.slice(2, 4), 16);
+        const b = parseInt(h.slice(4, 6), 16);
+        return `rgba(${r},${g},${b},${alpha})`;
+    }
+    const rgb = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    if (rgb) return `rgba(${rgb[1]},${rgb[2]},${rgb[3]},${alpha})`;
+    return c || `rgba(148,163,184,${alpha})`;
+}
 
+function _eqTokens() {
+    return {
+        bull: _eqReadVar('--bull-text', '#4ADE80'),
+        bullFill: _eqReadVar('--bull', '#16A34A'),
+        bear: _eqReadVar('--bear-text', '#F87171'),
+        bearFill: _eqReadVar('--bear', '#EF4444'),
+        warn: _eqReadVar('--warn', '#F59E0B'),
+        warnText: _eqReadVar('--warn-text', '#FBBF24'),
+        text1: _eqReadVar('--text-1', '#E5E7EB'),
+        text2: _eqReadVar('--text-2', '#94A3B8'),
+        text3: _eqReadVar('--text-3', '#6B7B93'),
+        border: _eqReadVar('--border-subtle', '#263244'),
+        surface: _eqReadVar('--surface-2', '#151E2D'),
+        fontNum: _eqReadVar('--font-num', 'JetBrains Mono, monospace'),
+        fontSans: _eqReadVar('--font-sans', 'Inter, sans-serif'),
+    };
+}
 
+function _eqFmtInr(v, signed) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    const abs = Math.abs(Math.round(n)).toLocaleString('en-IN');
+    if (signed) return `${n < 0 ? '-' : (n > 0 ? '+' : '')}₹${abs}`;
+    return `${n < 0 ? '-' : ''}₹${abs}`;
+}
 
+function _eqFmtInrExact(v, signed) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    const abs = Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    if (signed) return `${n < 0 ? '-' : (n > 0 ? '+' : '')}₹${abs}`;
+    return `${n < 0 ? '-' : ''}₹${abs}`;
+}
 
+function _eqFmtTs(ts, shortMode) {
+    if (!ts) return shortMode ? 'Start' : '—';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts).slice(0, 16);
+    if (shortMode) {
+        return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
+    }
+    return d.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }) + ' IST';
+}
 
+function _updateWinRateCiBadge(sq, nTrades, sampleStatus) {
+    const badge = document.getElementById('perfWinCiBadge');
+    if (!badge) return;
+    const ci = (sq && Array.isArray(sq.win_rate_ci_95) && sq.win_rate_ci_95.length === 2)
+        ? sq.win_rate_ci_95
+        : null;
+    const n = Number(nTrades || (sq && sq.trade_count) || 0);
+    if (!ci || n <= 0) {
+        badge.textContent = '95% CI: —';
+        badge.className = 'perf-ci-badge';
+        return;
+    }
+    const lo = Number(ci[0]);
+    const hi = Number(ci[1]);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+        badge.textContent = '95% CI: —';
+        badge.className = 'perf-ci-badge';
+        return;
+    }
+    const width = hi - lo;
+    const status = String(sampleStatus || (sq && sq.sample_status) || '').toUpperCase();
+    const isWarn = n < 30 || width >= 20 || status === 'INSUFFICIENT_SAMPLE' || status === 'LOW_CONFIDENCE';
+    badge.textContent = `Wilson 95% CI: ${lo.toFixed(1)}%–${hi.toFixed(1)}% (n=${n})`;
+    badge.className = `perf-ci-badge ${isWarn ? 'warn' : 'ok'}`;
+    badge.title = isWarn
+        ? `Wide uncertainty (±${(width / 2).toFixed(1)} pts on n=${n} trades). Treat win rate provisionally.`
+        : `Wilson 95% confidence interval (±${(width / 2).toFixed(1)} pts on n=${n} trades).`;
+}
 
-    // Drawdown shading
+function _buildEquitySeries(points) {
+    let cumCosts = 0;
+    let peak = Number(points[0]?.equity || 0);
+    let maxCostDrag = 0;
+    let maxDdInr = 0;
+    let maxDdPct = 0;
+    let maxDdIdx = 0;
+    let hasOpenMtm = false;
+    let hasUnmodeled = false;
 
+    const series = points.map((p, idx) => {
+        const ev = String(p?.event_type || '').toUpperCase();
+        const costs = ev === 'TRADE_CLOSE' ? Math.max(0, Number(p?.costs || 0)) : 0;
+        const grossDelta = Number(p?.gross_pnl || 0);
+        const netDelta = Number(p?.net_pnl || 0);
+        if (ev === 'TRADE_CLOSE') cumCosts += costs;
+        if (ev === 'OPEN_MTM') hasOpenMtm = true;
+        if (p?.cost_basis && String(p.cost_basis).toUpperCase().includes('UNMODELED')) hasUnmodeled = true;
 
-
-    let peakSoFar = vals[0];
-
-
-
-    for (let i = 0; i < vals.length; i++) {
-
-
-
-        if (vals[i] > peakSoFar) peakSoFar = vals[i];
-
-
-
-        const ddV = peakSoFar - vals[i];
-
-
-
-        if (ddV > 0) {
-
-
-
-            const x1 = i > 0 ? toX(i - 1) : toX(i);
-
-
-
-            const x2 = toX(i);
-
-
-
-            const yPk = toY(peakSoFar);
-
-
-
-            const yCur = toY(vals[i]);
-
-
-
-            ctx.fillStyle = 'rgba(239,68,68,0.10)';
-
-
-
-            ctx.fillRect(x1, yPk, x2 - x1 + 1, yCur - yPk);
-
-
-
+        const net = Number(p?.equity || 0);
+        const gross = net + cumCosts;
+        if (net > peak) peak = net;
+        const ddInr = Math.max(0, peak - net);
+        const ddPct = peak > 0 ? -(ddInr / peak) * 100 : 0;
+        const drag = Math.max(0, gross - net);
+        if (drag > maxCostDrag) maxCostDrag = drag;
+        if (ddInr > maxDdInr) {
+            maxDdInr = ddInr;
+            maxDdPct = Math.abs(ddPct);
+            maxDdIdx = idx;
         }
-
-
-
-    }
-
-
-
-
-
-
-
-    // Gradient fill under curve
-
-
-
-    const grad = ctx.createLinearGradient(0, pad.top, 0, H - pad.bottom);
-
-
-
-    grad.addColorStop(0, isUp ? 'rgba(16,185,129,0.28)' : 'rgba(239,68,68,0.28)');
-
-
-
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-
-
-
-    ctx.beginPath();
-
-
-
-    ctx.moveTo(toX(0), toY(vals[0]));
-
-
-
-    for (let i = 1; i < vals.length; i++) ctx.lineTo(toX(i), toY(vals[i]));
-
-
-
-    ctx.lineTo(toX(vals.length - 1), H - pad.bottom);
-
-
-
-    ctx.lineTo(toX(0), H - pad.bottom);
-
-
-
-    ctx.closePath();
-
-
-
-    ctx.fillStyle = grad;
-
-
-
-    ctx.fill();
-
-
-
-
-
-
-
-    // Initial capital line (dashed)
-
-
-
-    const initY = toY(firstV);
-
-
-
-    ctx.strokeStyle = 'rgba(148,163,184,0.35)';
-
-
-
-    ctx.lineWidth = 1;
-
-
-
-    ctx.setLineDash([6, 4]);
-
-
-
-    ctx.beginPath(); ctx.moveTo(pad.left, initY); ctx.lineTo(W - pad.right, initY); ctx.stroke();
-
-
-
-    ctx.setLineDash([]);
-
-
-
-    ctx.fillStyle = 'rgba(148,163,184,0.5)';
-
-
-
-    ctx.font = '9px JetBrains Mono, monospace';
-
-
-
-    ctx.textAlign = 'left';
-
-
-
-    ctx.fillText('Initial', pad.left + 4, initY - 4);
-
-
-
-
-
-
-
-    // Main equity line
-
-
-
-    ctx.beginPath();
-
-
-
-    ctx.moveTo(toX(0), toY(vals[0]));
-
-
-
-    for (let i = 1; i < vals.length; i++) ctx.lineTo(toX(i), toY(vals[i]));
-
-
-
-    ctx.strokeStyle = lineClr;
-
-
-
-    ctx.lineWidth = 2.5;
-
-
-
-    ctx.lineJoin = 'round';
-
-
-
-    ctx.stroke();
-
-
-
-
-
-
-
-    // X-axis date labels (first / mid / last)
-
-
-
-    const labelIdxs = [0, Math.floor(points.length / 2), points.length - 1];
-
-
-
-    ctx.fillStyle = 'rgba(148,163,184,0.6)';
-
-
-
-    ctx.font = '9px Inter, sans-serif';
-
-
-
-    labelIdxs.forEach(i => {
-
-
-
-        const ts = points[i]?.timestamp;
-
-
-
-        if (!ts) return;
-
-
-
-        const d = new Date(ts);
-
-
-
-        const label = d.toLocaleDateString('en-IN', { day:'2-digit', month:'short' });
-
-
-
-        const align = i === 0 ? 'left' : i === points.length - 1 ? 'right' : 'center';
-
-
-
-        ctx.textAlign = align;
-
-
-
-        const x = toX(i);
-
-
-
-        ctx.fillText(label, x, H - pad.bottom + 14);
-
-
-
+        return {
+            idx,
+            timestamp: p?.timestamp || '',
+            event_type: ev || 'EVENT',
+            trade_id: p?.trade_id ?? null,
+            symbol: p?.symbol || null,
+            gross_pnl: grossDelta,
+            costs,
+            net_pnl: netDelta,
+            cost_basis: p?.cost_basis || '',
+            unrealized_pnl: Number(p?.unrealized_pnl || 0),
+            net,
+            gross,
+            cumCosts,
+            peak,
+            ddInr,
+            ddPct,
+        };
     });
 
+    return {
+        series,
+        summary: { maxCostDrag, totalCosts: cumCosts, maxDdInr, maxDdPct, maxDdIdx, hasOpenMtm, hasUnmodeled },
+    };
+}
 
+function _eqSyncHeaderMeta() {
+    const costPill = document.getElementById('perfCostDragPill');
+    const dragKey = document.getElementById('perfEqDragKey');
+    const metaNote = document.getElementById('perfEqMetaNote');
+    const grossBtn = document.getElementById('perfToggleGross');
+    const ddBtn = document.getElementById('perfToggleDd');
+    const ddWrap = document.getElementById('perfEqDdWrap');
+    const s = _eqState.summary;
 
+    if (grossBtn) {
+        grossBtn.classList.toggle('active', _eqState.showGross);
+        grossBtn.setAttribute('aria-pressed', String(_eqState.showGross));
+    }
+    if (ddBtn) {
+        ddBtn.classList.toggle('active', _eqState.showDd);
+        ddBtn.setAttribute('aria-pressed', String(_eqState.showDd));
+    }
+    if (ddWrap) ddWrap.style.display = _eqState.showDd ? '' : 'none';
 
+    if (!s || _eqState.series.length < 2) {
+        if (costPill) costPill.hidden = true;
+        if (dragKey) dragKey.style.display = 'none';
+        if (metaNote) metaNote.textContent = 'Close-based ledger';
+        return;
+    }
 
+    if (costPill) {
+        if (s.totalCosts > 0.009) {
+            costPill.textContent = `Cost Drag: -${_eqFmtInr(s.totalCosts)}`;
+            costPill.hidden = false;
+            costPill.title = s.hasUnmodeled
+                ? 'Cumulative modeled costs (some non-INR/legacy trades have unmodeled fees).'
+                : 'Cumulative modeled fees/charges deducted between Gross and Net curves.';
+        } else {
+            costPill.hidden = true;
+        }
+    }
+    if (dragKey) dragKey.style.display = s.maxCostDrag > 0.009 ? '' : 'none';
+    if (metaNote) {
+        const parts = [];
+        parts.push(s.hasOpenMtm ? 'Closes + trailing open MTM' : 'Close-based ledger');
+        if (s.hasUnmodeled) parts.push('partial unmodeled costs');
+        else if (s.totalCosts <= 0.009) parts.push('no modeled costs');
+        metaNote.textContent = parts.join(' · ');
+    }
+}
 
+function _eqHideTooltip() {
+    const tt = document.getElementById('perfEqTooltip');
+    if (tt) tt.hidden = true;
+}
 
-    // End dot with glow
+function _eqUpdateTooltip() {
+    const tt = document.getElementById('perfEqTooltip');
+    const wrap = document.getElementById('perfEqWrap');
+    const lay = _eqState.layout;
+    const idx = _eqState.hoverIdx;
+    if (!tt || !wrap || !lay || idx < 0 || idx >= _eqState.series.length) {
+        _eqHideTooltip();
+        return;
+    }
 
+    const pt = _eqState.series[idx];
+    const titles = {
+        INITIAL_CAPITAL: 'Initial Capital',
+        TRADE_CLOSE: pt.symbol ? `${pt.symbol}${pt.trade_id != null ? ` #${pt.trade_id}` : ''}` : 'Trade Close',
+        DEPOSIT: 'Deposit',
+        WITHDRAWAL: 'Withdrawal',
+        OPEN_MTM: 'Open MTM (Floating)',
+    };
+    const rows = [];
+    rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Net Equity</span><span class="perf-eq-tt-val">${_eqEsc(_eqFmtInrExact(pt.net))}</span></div>`);
+    if (_eqState.showGross && _eqState.summary && _eqState.summary.maxCostDrag > 0.009) {
+        rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Gross Equity</span><span class="perf-eq-tt-val">${_eqEsc(_eqFmtInrExact(pt.gross))}</span></div>`);
+        rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Cum. Costs</span><span class="perf-eq-tt-val warn">-${_eqEsc(_eqFmtInrExact(pt.cumCosts))}</span></div>`);
+    }
+    if (pt.event_type === 'TRADE_CLOSE') {
+        const cls = pt.net_pnl > 0 ? 'pos' : (pt.net_pnl < 0 ? 'neg' : '');
+        rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Trade Net</span><span class="perf-eq-tt-val ${cls}">${_eqEsc(_eqFmtInrExact(pt.net_pnl, true))}</span></div>`);
+        if (pt.costs > 0) {
+            rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Trade Fee</span><span class="perf-eq-tt-val warn">-${_eqEsc(_eqFmtInrExact(pt.costs))}</span></div>`);
+        }
+    } else if (pt.event_type === 'OPEN_MTM') {
+        const cls = pt.unrealized_pnl > 0 ? 'pos' : (pt.unrealized_pnl < 0 ? 'neg' : '');
+        rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Unrealized</span><span class="perf-eq-tt-val ${cls}">${_eqEsc(_eqFmtInrExact(pt.unrealized_pnl, true))}</span></div>`);
+    } else if (pt.event_type === 'DEPOSIT' || pt.event_type === 'WITHDRAWAL') {
+        const cls = pt.event_type === 'DEPOSIT' ? 'pos' : 'neg';
+        rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Cash Flow</span><span class="perf-eq-tt-val ${cls}">${_eqEsc(_eqFmtInrExact(pt.net_pnl, true))}</span></div>`);
+    }
+    const ddCls = pt.ddPct < -0.001 ? 'neg' : '';
+    rows.push(`<div class="perf-eq-tt-row"><span class="perf-eq-tt-lbl">Drawdown</span><span class="perf-eq-tt-val ${ddCls}">${pt.ddPct.toFixed(2)}% (${_eqEsc(_eqFmtInr(pt.ddInr))})</span></div>`);
 
+    const unmodeledNote = pt.cost_basis && String(pt.cost_basis).toUpperCase().includes('UNMODELED')
+        ? `<div class="perf-eq-tt-note">Gross only (${_eqEsc(pt.cost_basis)})</div>`
+        : '';
 
-    const ex = toX(vals.length - 1);
+    tt.innerHTML = `<div class="perf-eq-tt-head"><span class="perf-eq-tt-title">${_eqEsc(titles[pt.event_type] || pt.event_type)}</span><span class="perf-eq-tt-ts">${_eqEsc(_eqFmtTs(pt.timestamp, false))}</span></div>${rows.join('')}${unmodeledNote}`;
+    tt.hidden = false;
 
+    const x = lay.toX(idx);
+    const ttW = tt.offsetWidth || 210;
+    const wrapW = wrap.clientWidth || lay.W;
+    const left = (x + 14 + ttW > wrapW - 8) ? Math.max(8, x - ttW - 14) : (x + 14);
+    tt.style.left = `${left}px`;
+    tt.style.top = '10px';
+}
 
+function _eqRenderCanvases() {
+    const mainCanvas = document.getElementById('equityChart');
+    const ddCanvas = document.getElementById('equityDrawdownChart');
+    const wrap = document.getElementById('perfEqWrap');
+    if (!mainCanvas || !wrap) return;
 
-    const ey = toY(lastV);
+    const tk = _eqTokens();
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.max(220, Math.floor(wrap.getBoundingClientRect().width || mainCanvas.parentElement?.getBoundingClientRect().width || 700));
+    const H = 260;
+    const ddH = 84;
+    const pad = { top: 22, right: 20, bottom: 28, left: 68 };
+    const iW = Math.max(40, W - pad.left - pad.right);
+    const iH = H - pad.top - pad.bottom;
 
+    mainCanvas.width = Math.round(W * dpr);
+    mainCanvas.height = Math.round(H * dpr);
+    mainCanvas.style.width = `${W}px`;
+    mainCanvas.style.height = `${H}px`;
+    const ctx = mainCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
 
+    const series = _eqState.series;
+    const summary = _eqState.summary;
+    _eqSyncHeaderMeta();
 
+    if (series.length < 2) {
+        ctx.fillStyle = tk.text2;
+        ctx.font = `12px ${tk.fontSans}`;
+        ctx.textAlign = 'center';
+        ctx.fillText('Not enough equity events yet to plot curve', W / 2, H / 2);
+        if (ddCanvas) {
+            ddCanvas.width = Math.round(W * dpr);
+            ddCanvas.height = Math.round(ddH * dpr);
+            ddCanvas.style.width = `${W}px`;
+            ddCanvas.style.height = `${ddH}px`;
+            const dctx = ddCanvas.getContext('2d');
+            if (dctx) { dctx.setTransform(dpr, 0, 0, dpr, 0, 0); dctx.clearRect(0, 0, W, ddH); }
+        }
+        _eqState.layout = null;
+        _eqHideTooltip();
+        return;
+    }
+
+    const showGrossLine = _eqState.showGross && summary && summary.maxCostDrag > 0.009;
+    const allVals = series.map(p => p.net);
+    if (showGrossLine) series.forEach(p => allVals.push(p.gross));
+    const rawMin = Math.min(...allVals);
+    const rawMax = Math.max(...allVals);
+    const span = Math.max(rawMax - rawMin, Math.abs(rawMax) * 0.006, 10);
+    const minV = rawMin - span * 0.08;
+    const maxV = rawMax + span * 0.12;
+    const rangeV = maxV - minV || 1;
+
+    const firstV = series[0].net;
+    const lastV = series[series.length - 1].net;
+    const isUp = lastV >= firstV;
+    const lineClr = isUp ? tk.bull : tk.bear;
+    const fillClr = isUp ? tk.bullFill : tk.bearFill;
+
+    const toX = i => pad.left + (i / (series.length - 1)) * iW;
+    const toY = v => pad.top + (1 - (v - minV) / rangeV) * iH;
+    _eqState.layout = { W, H, ddH, pad, iW, iH, toX, toY };
+
+    // Grid lines + Y labels
+    for (let i = 0; i <= 4; i++) {
+        const y = pad.top + (i / 4) * iH;
+        ctx.strokeStyle = _eqRgba(tk.text2, 0.14);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(W - pad.right, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const v = maxV - (i / 4) * rangeV;
+        ctx.fillStyle = tk.text2;
+        ctx.font = `10px ${tk.fontNum}`;
+        ctx.textAlign = 'right';
+        ctx.fillText(_eqFmtInr(v), pad.left - 8, y + 3);
+    }
+
+    // Initial capital dashed baseline
+    const initY = toY(firstV);
+    ctx.strokeStyle = _eqRgba(tk.text2, 0.42);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 4]);
     ctx.beginPath();
+    ctx.moveTo(pad.left, initY);
+    ctx.lineTo(W - pad.right, initY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = tk.text3;
+    ctx.font = `9px ${tk.fontNum}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Initial', pad.left + 4, Math.max(pad.top + 9, initY - 4));
 
-
-
-    ctx.arc(ex, ey, 5, 0, Math.PI * 2);
-
-
-
-    ctx.fillStyle = lineClr;
-
-
-
+    // Area gradient under Net curve
+    const grad = ctx.createLinearGradient(0, pad.top, 0, H - pad.bottom);
+    grad.addColorStop(0, _eqRgba(fillClr, 0.22));
+    grad.addColorStop(1, _eqRgba(fillClr, 0.0));
+    ctx.beginPath();
+    ctx.moveTo(toX(0), toY(series[0].net));
+    for (let i = 1; i < series.length; i++) ctx.lineTo(toX(i), toY(series[i].net));
+    ctx.lineTo(toX(series.length - 1), H - pad.bottom);
+    ctx.lineTo(toX(0), H - pad.bottom);
+    ctx.closePath();
+    ctx.fillStyle = grad;
     ctx.fill();
 
+    // Cost-drag band + Gross dashed line
+    if (showGrossLine) {
+        ctx.beginPath();
+        ctx.moveTo(toX(0), toY(series[0].gross));
+        for (let i = 1; i < series.length; i++) ctx.lineTo(toX(i), toY(series[i].gross));
+        for (let i = series.length - 1; i >= 0; i--) ctx.lineTo(toX(i), toY(series[i].net));
+        ctx.closePath();
+        ctx.fillStyle = _eqRgba(tk.warn, 0.14);
+        ctx.fill();
 
+        ctx.beginPath();
+        ctx.moveTo(toX(0), toY(series[0].gross));
+        for (let i = 1; i < series.length; i++) ctx.lineTo(toX(i), toY(series[i].gross));
+        ctx.strokeStyle = _eqRgba(tk.text2, 0.85);
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
 
-    ctx.strokeStyle = '#fff';
-
-
-
-    ctx.lineWidth = 1.5;
-
-
-
+    // Net Equity line (dashed trailing segment if final point is OPEN_MTM)
+    const lastIdx = series.length - 1;
+    const solidEnd = summary.hasOpenMtm && series.length >= 2 ? lastIdx - 1 : lastIdx;
+    ctx.beginPath();
+    ctx.moveTo(toX(0), toY(series[0].net));
+    for (let i = 1; i <= solidEnd; i++) ctx.lineTo(toX(i), toY(series[i].net));
+    ctx.strokeStyle = lineClr;
+    ctx.lineWidth = 2.25;
+    ctx.lineJoin = 'round';
     ctx.stroke();
 
+    if (solidEnd < lastIdx) {
+        ctx.beginPath();
+        ctx.moveTo(toX(solidEnd), toY(series[solidEnd].net));
+        ctx.lineTo(toX(lastIdx), toY(series[lastIdx].net));
+        ctx.strokeStyle = lineClr;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
 
+    // X-axis labels
+    const tickIdxs = W >= 520 && series.length >= 5
+        ? [0, Math.floor(lastIdx * 0.33), Math.floor(lastIdx * 0.66), lastIdx]
+        : [0, Math.floor(lastIdx / 2), lastIdx];
+    const seen = new Set();
+    ctx.fillStyle = tk.text2;
+    ctx.font = `9px ${tk.fontNum}`;
+    tickIdxs.forEach(i => {
+        if (seen.has(i)) return;
+        seen.add(i);
+        const label = _eqFmtTs(series[i]?.timestamp, true);
+        ctx.textAlign = i === 0 ? 'left' : (i === lastIdx ? 'right' : 'center');
+        ctx.fillText(label, toX(i), H - pad.bottom + 15);
+    });
 
+    // End dot (hollow ring for OPEN_MTM)
+    const ex = toX(lastIdx);
+    const ey = toY(lastV);
+    ctx.beginPath();
+    ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = summary.hasOpenMtm ? tk.surface : lineClr;
+    ctx.fill();
+    ctx.strokeStyle = summary.hasOpenMtm ? lineClr : tk.surface;
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
-
-
-
-    // Current equity label
-
-
-
+    // End equity label
     ctx.fillStyle = lineClr;
-
-
-
-    ctx.font = 'bold 11px JetBrains Mono, monospace';
-
-
-
+    ctx.font = `700 10.5px ${tk.fontNum}`;
     ctx.textAlign = 'right';
+    const lblY = ey - 9 < pad.top + 8 ? ey + 15 : ey - 9;
+    ctx.fillText(summary.hasOpenMtm ? `${_eqFmtInr(lastV)} MTM` : _eqFmtInr(lastV), ex - 4, lblY);
 
+    // Synced hover crosshair on main canvas
+    const hIdx = _eqState.hoverIdx;
+    if (hIdx >= 0 && hIdx < series.length) {
+        const hx = toX(hIdx);
+        ctx.strokeStyle = _eqRgba(tk.text2, 0.55);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, pad.top);
+        ctx.lineTo(hx, H - pad.bottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
+        if (showGrossLine) {
+            ctx.beginPath();
+            ctx.arc(hx, toY(series[hIdx].gross), 3.5, 0, Math.PI * 2);
+            ctx.fillStyle = tk.text2;
+            ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(hx, toY(series[hIdx].net), 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = lineClr;
+        ctx.fill();
+        ctx.strokeStyle = tk.surface;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+    }
 
-    ctx.fillText('₹' + Math.round(lastV).toLocaleString('en-IN'), ex - 8, ey - 8);
+    // ── Synced Underwater Drawdown % Panel ───────────────
+    if (ddCanvas && _eqState.showDd) {
+        const ddPadTop = 10;
+        const ddPadBottom = 20;
+        const ddIH = ddH - ddPadTop - ddPadBottom;
+        ddCanvas.width = Math.round(W * dpr);
+        ddCanvas.height = Math.round(ddH * dpr);
+        ddCanvas.style.width = `${W}px`;
+        ddCanvas.style.height = `${ddH}px`;
+        const dctx = ddCanvas.getContext('2d');
+        if (dctx) {
+            dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            dctx.clearRect(0, 0, W, ddH);
 
+            const ddFloor = Math.min(-1, -summary.maxDdPct * 1.18);
+            const toDdY = pct => ddPadTop + (pct / ddFloor) * ddIH;
 
+            // Baseline 0% & floor ticks
+            [0, ddFloor / 2, ddFloor].forEach((val, gi) => {
+                const y = toDdY(val);
+                dctx.strokeStyle = _eqRgba(tk.text2, gi === 0 ? 0.35 : 0.14);
+                dctx.lineWidth = 1;
+                if (gi > 0) dctx.setLineDash([3, 4]);
+                dctx.beginPath();
+                dctx.moveTo(pad.left, y);
+                dctx.lineTo(W - pad.right, y);
+                dctx.stroke();
+                dctx.setLineDash([]);
 
+                dctx.fillStyle = tk.text3;
+                dctx.font = `9px ${tk.fontNum}`;
+                dctx.textAlign = 'right';
+                dctx.fillText(`${val.toFixed(gi === 0 ? 0 : 1)}%`, pad.left - 8, y + 3);
+            });
+
+            // Underwater filled area
+            dctx.beginPath();
+            dctx.moveTo(toX(0), toDdY(0));
+            for (let i = 0; i < series.length; i++) dctx.lineTo(toX(i), toDdY(series[i].ddPct));
+            dctx.lineTo(toX(lastIdx), toDdY(0));
+            dctx.closePath();
+            dctx.fillStyle = _eqRgba(tk.bearFill, 0.22);
+            dctx.fill();
+
+            // Underwater line
+            dctx.beginPath();
+            dctx.moveTo(toX(0), toDdY(series[0].ddPct));
+            for (let i = 1; i < series.length; i++) dctx.lineTo(toX(i), toDdY(series[i].ddPct));
+            dctx.strokeStyle = tk.bear;
+            dctx.lineWidth = 1.5;
+            dctx.lineJoin = 'round';
+            dctx.stroke();
+
+            // Max Drawdown trough dot + label
+            if (summary.maxDdPct > 0.005) {
+                const mx = toX(summary.maxDdIdx);
+                const my = toDdY(series[summary.maxDdIdx].ddPct);
+                dctx.beginPath();
+                dctx.arc(mx, my, 3.5, 0, Math.PI * 2);
+                dctx.fillStyle = tk.bear;
+                dctx.fill();
+                dctx.fillStyle = tk.bear;
+                dctx.font = `600 9px ${tk.fontNum}`;
+                dctx.textAlign = mx > W - 120 ? 'right' : 'left';
+                const tx = mx > W - 120 ? mx - 6 : mx + 6;
+                dctx.fillText(`Max -${summary.maxDdPct.toFixed(2)}%`, tx, Math.min(ddH - 6, my + 11));
+            }
+
+            // Panel caption
+            dctx.fillStyle = tk.text3;
+            dctx.font = `9px ${tk.fontSans}`;
+            dctx.textAlign = 'left';
+            dctx.fillText('Underwater Drawdown (%)', pad.left + 4, ddH - 5);
+
+            // Synced hover crosshair
+            if (hIdx >= 0 && hIdx < series.length) {
+                const hx = toX(hIdx);
+                dctx.strokeStyle = _eqRgba(tk.text2, 0.55);
+                dctx.lineWidth = 1;
+                dctx.setLineDash([3, 3]);
+                dctx.beginPath();
+                dctx.moveTo(hx, ddPadTop);
+                dctx.lineTo(hx, ddH - ddPadBottom);
+                dctx.stroke();
+                dctx.setLineDash([]);
+
+                dctx.beginPath();
+                dctx.arc(hx, toDdY(series[hIdx].ddPct), 3.5, 0, Math.PI * 2);
+                dctx.fillStyle = tk.bear;
+                dctx.fill();
+                dctx.strokeStyle = tk.surface;
+                dctx.lineWidth = 1.25;
+                dctx.stroke();
+            }
+        }
+    }
+
+    _eqUpdateTooltip();
+}
+
+function _eqScheduleRender() {
+    if (_eqState.rafId) return;
+    if (typeof requestAnimationFrame === 'function') {
+        _eqState.rafId = requestAnimationFrame(() => {
+            _eqState.rafId = 0;
+            _eqRenderCanvases();
+        });
+    } else {
+        _eqRenderCanvases();
+    }
+}
+
+function _eqHandlePointer(evt, targetCanvas) {
+    const lay = _eqState.layout;
+    if (!lay || _eqState.series.length < 2) return;
+    const clientX = evt.touches && evt.touches[0] ? evt.touches[0].clientX : evt.clientX;
+    if (typeof clientX !== 'number') return;
+    const rect = targetCanvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const ratio = (x - lay.pad.left) / Math.max(1, lay.iW);
+    const idx = Math.max(0, Math.min(_eqState.series.length - 1, Math.round(ratio * (_eqState.series.length - 1))));
+    if (idx !== _eqState.hoverIdx) {
+        _eqState.hoverIdx = idx;
+        _eqScheduleRender();
+    } else {
+        _eqUpdateTooltip();
+    }
+}
+
+function _bindEquityInteractions() {
+    const wrap = document.getElementById('perfEqWrap');
+    const mainCanvas = document.getElementById('equityChart');
+    const ddCanvas = document.getElementById('equityDrawdownChart');
+
+    if (!_eqState.eventsBound && wrap) {
+        _eqState.eventsBound = true;
+        [mainCanvas, ddCanvas].forEach(cv => {
+            if (!cv) return;
+            cv.addEventListener('mousemove', e => _eqHandlePointer(e, cv));
+            cv.addEventListener('touchstart', e => _eqHandlePointer(e, cv), { passive: true });
+            cv.addEventListener('touchmove', e => _eqHandlePointer(e, cv), { passive: true });
+        });
+        wrap.addEventListener('mouseleave', () => {
+            if (_eqState.hoverIdx !== -1) {
+                _eqState.hoverIdx = -1;
+                _eqScheduleRender();
+            } else {
+                _eqHideTooltip();
+            }
+        });
+        const grossBtn = document.getElementById('perfToggleGross');
+        if (grossBtn) {
+            grossBtn.addEventListener('click', () => {
+                _eqState.showGross = !_eqState.showGross;
+                _eqRenderCanvases();
+            });
+        }
+        const ddBtn = document.getElementById('perfToggleDd');
+        if (ddBtn) {
+            ddBtn.addEventListener('click', () => {
+                _eqState.showDd = !_eqState.showDd;
+                _eqRenderCanvases();
+            });
+        }
+    }
+
+    if (!_eqState.roBound && wrap && typeof ResizeObserver !== 'undefined') {
+        _eqState.roBound = true;
+        const ro = new ResizeObserver(entries => {
+            const w = Math.round(entries[0]?.contentRect?.width || 0);
+            if (w > 0 && w !== _eqState.lastWidth) {
+                _eqState.lastWidth = w;
+                _eqScheduleRender();
+            }
+        });
+        ro.observe(wrap);
+    }
+
+    if (!_eqState.themeBound && typeof MutationObserver !== 'undefined') {
+        _eqState.themeBound = true;
+        const mo = new MutationObserver(() => _eqScheduleRender());
+        mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    }
+}
+
+function drawEquityCurve(points, meta) {
+    const safePoints = Array.isArray(points) ? points : [];
+    _eqState.points = safePoints;
+    _eqState.meta = meta || null;
+    _eqState.hoverIdx = -1;
+
+    if (safePoints.length >= 2) {
+        const built = _buildEquitySeries(safePoints);
+        _eqState.series = built.series;
+        _eqState.summary = built.summary;
+    } else {
+        _eqState.series = [];
+        _eqState.summary = null;
+    }
+
+    _bindEquityInteractions();
+    _eqRenderCanvases();
 }
 
 
@@ -16426,6 +16625,19 @@ function updateDynamicMarketStatus() {
     const shoonyaBtn = document.getElementById('btnShoonyaFeed');
 
     if (!el) return;
+
+    const nseEnabled = (typeof isFocusMarketEnabled === 'function') ? isFocusMarketEnabled('nse') : true;
+    if (!nseEnabled) {
+        el.style.display = 'none';
+        if (shoonyaBtn) shoonyaBtn.style.display = 'none';
+        const eeTextOff = document.getElementById('eeMarketStateText');
+        const eePillOff = document.getElementById('eeLiveStatusPill');
+        if (eeTextOff && eePillOff) {
+            eeTextOff.textContent = 'NSE OFF · ADMIN';
+            eePillOff.className = 'ee-telemetry-pill';
+        }
+        return;
+    }
 
 
 
@@ -27003,6 +27215,7 @@ function applyMarketFocusToDashboard(config) {
         clearInterval(_intradayAutoPollTimer);
         _intradayAutoPollTimer = null;
     }
+    if (typeof updateDynamicMarketStatus === 'function') updateDynamicMarketStatus();
 
     // 1. Sidebar Nav Visibility & Badges
     if (typeof updateMarketSessionBanner === 'function') updateMarketSessionBanner();
