@@ -71,9 +71,10 @@ def test_set_market_focus_transitions():
     assert state["nse_enabled"] is True
     assert state["crypto_enabled"] is False
 
-    # Verify Section 6A synchronization
+    # Verify Section 6A synchronization + audit log entry
     mc_state = get_market_control_state()
     assert mc_state["crypto_forex_enabled"] is False
+    assert any(e.get("action") == "SYNC_FROM_MARKET_FOCUS" for e in (mc_state.get("audit_log") or []))
 
     # Test invalid focus value
     ok, msg, _ = set_market_focus_state(active_focus="invalid_market")
@@ -101,12 +102,16 @@ def test_market_focus_routes(monkeypatch):
     data = resp.json()
     assert "active_focus" in data
 
-    # 2. POST without credentials fails with 403
+    # 2. POST without credentials fails with 403 and structured error fields
     resp_unauth = client.post(
         "/api/market-control/focus",
         json={"active_focus": "crypto", "crypto_enabled": True},
     )
     assert resp_unauth.status_code == 403
+    err_body = resp_unauth.json()
+    assert err_body["code"] == "AUTH_REQUIRED"
+    assert err_body["error"] == err_body["message"]
+    assert err_body["detail"] == err_body["message"]
 
     # 3. POST with admin key succeeds
     monkeypatch.setenv("ADMIN_API_KEY", "operator_secret_123")

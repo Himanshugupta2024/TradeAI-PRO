@@ -115,9 +115,10 @@
     }
     .clock-badge {
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       font-size: 0.78rem;
       color: var(--text-muted);
-      background: rgba(255,255,255,0.04);
+      background: var(--surface-3);
       padding: 4px 10px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border);
@@ -139,18 +140,18 @@
     }
     .btn-nav:hover {
       color: var(--text);
-      border-color: rgba(255,255,255,0.2);
-      background: rgba(255,255,255,0.04);
+      border-color: var(--border-strong, var(--border));
+      background: var(--surface-3);
     }
     .btn-logout {
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid rgba(239, 68, 68, 0.3);
-      color: #fca5a5;
+      background: var(--red-glow);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: var(--red);
     }
     .btn-logout:hover {
-      background: rgba(239, 68, 68, 0.2);
-      border-color: var(--red);
-      color: #fff;
+      background: var(--bear-strong, #dc2626);
+      border-color: var(--bear-strong, #dc2626);
+      color: var(--text-inv, #fff);
     }
 
     /* ── Main Layout ────────────────────────────────────── */
@@ -215,14 +216,16 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
-    .badge-green { background: var(--green-glow); color: var(--green); border: 1px solid rgba(16,185,129,0.3); }
-    .badge-amber { background: var(--yellow-glow); color: var(--yellow); border: 1px solid rgba(245,158,11,0.3); }
-    .badge-red   { background: var(--red-glow); color: var(--red); border: 1px solid rgba(239,68,68,0.3); }
+    .badge-green { background: var(--green-glow); color: var(--green); border: 1px solid rgba(22,163,74,0.32); }
+    .badge-amber { background: var(--yellow-glow); color: var(--warn-text, var(--yellow)); border: 1px solid rgba(217,119,6,0.34); }
+    .badge-red   { background: var(--red-glow); color: var(--red); border: 1px solid rgba(239,68,68,0.34); }
+    .badge-blue  { background: var(--info-soft, var(--accent-glow)); color: var(--info, var(--cyan)); border: 1px solid var(--border-accent); }
 
     .kpi-value {
       font-size: 1.75rem;
       font-weight: 800;
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       letter-spacing: -0.03em;
     }
     .kpi-subtext {
@@ -282,7 +285,7 @@
       transition: all 0.2s;
     }
     .action-card:hover {
-      border-color: rgba(255, 255, 255, 0.15);
+      border-color: var(--border-strong, var(--border));
       background: var(--card-hover);
     }
     .action-info h4 {
@@ -320,43 +323,43 @@
       cursor: not-allowed;
     }
     .btn-primary {
-      background: var(--accent-brand, #22d3ee);
-      color: var(--accent-brand-ink, #080a0f);
+      background: var(--accent-brand, #2962FF);
+      color: var(--accent-brand-ink, #fff);
       font-weight: 700;
     }
     .btn-primary:hover:not(:disabled) {
-      background: var(--accent-brand-strong, #06b6d4);
-      color: var(--accent-brand-ink, #080a0f);
+      background: var(--accent-brand-strong, #1E50D8);
+      color: var(--accent-brand-ink, #fff);
       box-shadow: var(--shadow-glow);
     }
     .btn-danger {
-      background: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.35);
-      color: #fca5a5;
+      background: var(--red-glow);
+      border-color: rgba(239, 68, 68, 0.38);
+      color: var(--red);
     }
     .btn-danger:hover:not(:disabled) {
-      background: var(--red);
-      color: #fff;
+      background: var(--bear-strong, #dc2626);
+      color: var(--text-inv, #fff);
       box-shadow: 0 0 12px var(--red-glow);
     }
     .btn-warning {
-      background: rgba(245, 158, 11, 0.15);
-      border-color: rgba(245, 158, 11, 0.35);
-      color: #fde68a;
+      background: var(--yellow-glow);
+      border-color: rgba(217, 119, 6, 0.38);
+      color: var(--warn-text, var(--yellow));
     }
     .btn-warning:hover:not(:disabled) {
-      background: var(--yellow);
-      color: #000;
+      background: var(--warn, #d97706);
+      color: #fff;
       box-shadow: 0 0 12px var(--yellow-glow);
     }
     .btn-secondary {
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--surface-3);
       border-color: var(--border);
       color: var(--text);
     }
     .btn-secondary:hover:not(:disabled) {
-      background: rgba(255, 255, 255, 0.1);
-      border-color: rgba(255, 255, 255, 0.2);
+      background: var(--card-hover);
+      border-color: var(--border-strong, var(--border));
     }
 
     /* ── Filter Pills ───────────────────────────────────── */
@@ -366,19 +369,19 @@
       font-size: 0.72rem;
       font-weight: 600;
       cursor: pointer;
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--surface-3);
       border: 1px solid var(--border);
       color: var(--text-muted);
       transition: all 0.15s;
     }
     .btn-filter:hover {
-      background: rgba(255, 255, 255, 0.1);
+      background: var(--card-hover);
       color: var(--text);
     }
     .btn-filter.active {
       background: var(--accent);
       border-color: var(--accent);
-      color: #fff;
+      color: var(--accent-brand-ink, #fff);
       box-shadow: 0 0 8px var(--accent-glow);
     }
 
@@ -387,12 +390,11 @@
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
       gap: 12px;
-      margin-bottom: 1.5rem;
+      margin-bottom: 0;
       padding: 0.85rem 1.25rem;
-      background: rgba(15, 23, 42, 0.65);
+      background: var(--surface-1);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      backdrop-filter: blur(12px);
     }
     .context-item {
       display: flex;
@@ -410,12 +412,128 @@
       font-size: 0.88rem;
       font-weight: 700;
       font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
       color: var(--text);
+    }
+
+    /* ── Sync Bar, Banners & Tabs ───────────────────────── */
+    .admin-sync-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.55rem 0.9rem;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+    .admin-sync-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+    }
+    .admin-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      padding: 0.65rem 0.95rem;
+      border-radius: var(--radius-sm);
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .admin-banner.is-warn {
+      background: var(--yellow-glow);
+      border: 1px solid rgba(217,119,6,0.42);
+      color: var(--warn-text, var(--yellow));
+    }
+    .admin-banner.is-err {
+      background: var(--red-glow);
+      border: 1px solid rgba(239,68,68,0.42);
+      color: var(--red);
+    }
+    .admin-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 0.4rem;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      position: sticky;
+      top: 48px;
+      z-index: 90;
+    }
+    .admin-tab-btn {
+      padding: 0.42rem 0.8rem;
+      border-radius: var(--radius-xs, 6px);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .admin-tab-btn:hover { color: var(--text); background: var(--surface-3); }
+    .admin-tab-btn.active {
+      background: var(--accent-glow);
+      border-color: var(--border-accent);
+      color: var(--cyan);
+    }
+    .dirty-dot {
+      display: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+    }
+    .dirty-dot.is-visible { display: inline-block; }
+    .module-section.is-tab-hidden { display: none; }
+    .focus-diff-box {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 0.5rem 0.7rem;
+      border-radius: var(--radius-xs, 6px);
+      border: 1px dashed var(--border);
+      background: var(--surface-input, var(--surface-1));
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .btn-focus-opt {
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-input, var(--surface-1));
+      color: var(--text);
+      font-weight: 700;
+      font-size: 0.8rem;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+    .btn-focus-opt:hover { background: var(--surface-3); border-color: var(--border-strong, var(--border)); }
+    .btn-focus-opt.is-selected {
+      background: var(--accent-glow);
+      border-color: var(--accent);
+      color: var(--cyan);
     }
 
     /* ── Live Log Terminal ──────────────────────────────── */
     .terminal-section {
-      background: #07090e;
+      background: var(--surface-1);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 1rem 1.25rem;
@@ -427,6 +545,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
     }
     .terminal-title {
       font-size: 0.78rem;
@@ -439,29 +559,31 @@
       gap: 6px;
     }
     .terminal-body {
-      background: #040508;
-      border: 1px solid rgba(255,255,255,0.05);
+      background: var(--surface-input, var(--canvas));
+      border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       padding: 0.85rem;
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       font-size: 0.75rem;
-      height: 180px;
+      height: 210px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 4px;
-      color: #cbd5e1;
+      color: var(--text);
     }
     .log-line {
       display: flex;
       gap: 8px;
       line-height: 1.4;
     }
+    .log-line.is-hidden { display: none; }
     .log-time { color: var(--text-subtle); flex-shrink: 0; }
+    .log-info { color: var(--text-muted); }
     .log-ok { color: var(--green); }
-    .log-warn { color: var(--yellow); }
+    .log-warn { color: var(--warn-text, var(--yellow)); }
     .log-err { color: var(--red); }
-    .log-info { color: var(--cyan); }
 
     /* ── Auth Modal Gate ────────────────────────────────── */
     .auth-overlay {
@@ -476,9 +598,9 @@
       padding: 1.5rem;
     }
     .auth-card {
-      background: #111420;
+      background: var(--surface-1);
       border: 1px solid var(--border-accent);
-      box-shadow: 0 24px 64px rgba(0,0,0,0.8), 0 0 32px var(--accent-glow);
+      box-shadow: var(--shadow-lg), 0 0 32px var(--accent-glow);
       border-radius: 16px;
       padding: 2rem;
       max-width: 440px;
@@ -572,8 +694,8 @@
 
     /* ── Operator Control Surfaces ─────────────────────── */
     .killswitch-card {
-      background: linear-gradient(135deg, rgba(239,68,68,0.07), rgba(21,24,36,1) 45%);
-      border: 1px solid rgba(239,68,68,0.25);
+      background: linear-gradient(135deg, var(--red-glow), var(--surface-1) 48%);
+      border: 1px solid rgba(239,68,68,0.34);
       border-radius: var(--radius);
       padding: 1.25rem;
       display: grid;
@@ -582,8 +704,8 @@
       align-items: center;
     }
     .killswitch-card.is-released {
-      background: linear-gradient(135deg, rgba(16,185,129,0.07), rgba(21,24,36,1) 45%);
-      border-color: rgba(16,185,129,0.25);
+      background: linear-gradient(135deg, var(--green-glow), var(--surface-1) 48%);
+      border-color: rgba(22,163,74,0.34);
     }
     .killswitch-title {
       display: flex;
@@ -622,16 +744,21 @@
       white-space: nowrap;
     }
     .input-sm {
-      background: #080a11;
+      background: var(--surface-input, var(--surface-1));
       border: 1px solid var(--border);
       color: var(--text);
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       font-size: 0.78rem;
       padding: 0.45rem 0.6rem;
       border-radius: var(--radius-sm);
       outline: none;
       transition: border-color 0.15s, box-shadow 0.15s;
       min-width: 0;
+    }
+    .input-sm option {
+      background: var(--surface-1);
+      color: var(--text);
     }
     .input-sm:focus {
       border-color: var(--accent);
@@ -661,11 +788,11 @@
       gap: 0.75rem;
       align-items: center;
       padding: 0.6rem 0.75rem;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
+      border-bottom: 1px solid var(--border);
       font-size: 0.8rem;
     }
     .knob-row:last-child { border-bottom: none; }
-    .knob-row:hover { background: rgba(255,255,255,0.02); }
+    .knob-row:hover { background: var(--surface-3); }
     .knob-name { font-weight: 600; }
     .knob-help {
       font-size: 0.7rem;
@@ -717,17 +844,18 @@
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--text-subtle);
-      background: rgba(255,255,255,0.03);
+      background: var(--surface-1);
       border-bottom: 1px solid var(--border);
       position: sticky;
       top: 0;
     }
     .data-table tbody td {
       padding: 0.5rem 0.7rem;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
+      border-bottom: 1px solid var(--border);
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
     }
-    .data-table tbody tr:hover { background: rgba(255,255,255,0.02); }
+    .data-table tbody tr:hover { background: var(--surface-3); }
     .data-table tbody tr:last-child td { border-bottom: none; }
     .num-pos { color: var(--green); }
     .num-neg { color: var(--red); }
@@ -738,7 +866,7 @@
       color: var(--text-subtle);
     }
     .btn-mini {
-      background: rgba(255,255,255,0.05);
+      background: var(--surface-3);
       border: 1px solid var(--border);
       color: var(--text-muted);
       font-size: 0.68rem;
@@ -748,7 +876,7 @@
       cursor: pointer;
       transition: all 0.15s;
     }
-    .btn-mini:hover { background: rgba(255,255,255,0.1); color: var(--text); }
+    .btn-mini:hover { background: var(--card-hover); color: var(--text); }
     .btn-mini.is-danger { border-color: rgba(239,68,68,0.35); color: var(--red); }
     .btn-mini.is-danger:hover { background: var(--red-glow); }
 
@@ -760,7 +888,7 @@
       overflow-y: auto;
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      background: rgba(4,5,8,0.5);
+      background: var(--surface-input, var(--canvas));
     }
     .feed-item {
       display: grid;
@@ -768,14 +896,14 @@
       gap: 0.7rem;
       align-items: baseline;
       padding: 0.5rem 0.7rem;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
+      border-bottom: 1px solid var(--border);
       font-size: 0.75rem;
     }
     .feed-item:last-child { border-bottom: none; }
-    .feed-ts { color: var(--text-subtle); font-family: var(--mono); font-size: 0.68rem; }
+    .feed-ts { color: var(--text-subtle); font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.68rem; }
     .feed-action { font-weight: 800; font-size: 0.68rem; letter-spacing: 0.04em; text-transform: uppercase; }
     .feed-reason { color: var(--text-muted); line-height: 1.4; }
-    .feed-meta { font-family: var(--mono); font-size: 0.68rem; color: var(--text-subtle); white-space: nowrap; }
+    .feed-meta { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.68rem; color: var(--text-subtle); white-space: nowrap; }
 
     /* ── Compact stat grid ─────────────────────────────── */
     .mini-stat-grid {
@@ -784,7 +912,7 @@
       gap: 0.6rem;
     }
     .mini-stat {
-      background: rgba(255,255,255,0.025);
+      background: var(--surface-1);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       padding: 0.65rem 0.8rem;
@@ -800,6 +928,7 @@
       font-size: 1.1rem;
       font-weight: 800;
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       margin-top: 2px;
     }
 
@@ -832,9 +961,11 @@
     }
 
     @media (max-width: 768px) {
-      .admin-header { padding: 0.45rem 0.75rem; height: auto; flex-wrap: wrap; gap: 0.4rem; }
+      .admin-header { position: static; padding: 0.45rem 0.75rem; height: auto; flex-wrap: wrap; gap: 0.4rem; }
       .header-right { flex-wrap: wrap; gap: 0.35rem; }
       .admin-container { padding: 0.75rem; }
+      .admin-tabs { position: static; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; gap: 4px; }
+      .admin-tab-btn { flex: 0 0 auto; white-space: nowrap; padding: 0.4rem 0.7rem; }
       .guardrail-pill { display: none; }
       .kpi-grid, .action-grid { grid-template-columns: 1fr; }
     }
@@ -936,11 +1067,11 @@
       <div class="kpi-card" id="cardPaperCapital">
         <div class="kpi-header">
           <span class="kpi-title">Paper Portfolio</span>
-          <span class="kpi-status-badge badge-green" id="badgePortfolioStatus">ACTIVE</span>
+          <span class="kpi-status-badge badge-green" id="badgePortfolioStatus">CHECKING</span>
         </div>
-        <div class="kpi-value" id="valTotalCapital">₹10,00,000</div>
+        <div class="kpi-value" id="valTotalCapital">Loading…</div>
         <div class="kpi-subtext">
-          <span>Open: <strong id="valOpenTrades">0 / 5 max</strong></span>
+          <span>Open: <strong id="valOpenTrades">—</strong></span>
           <span>Win Rate: <strong id="valWinRate">—</strong></span>
         </div>
       </div>
@@ -984,8 +1115,54 @@
       </div>
     </section>
 
+    <!-- Operator Sync, Cadence & Session Bar -->
+    <div class="admin-sync-bar" id="adminSyncBar">
+      <div class="admin-sync-group">
+        <span>Last sync: <strong id="adminLastSync" style="font-family:var(--mono);font-variant-numeric:tabular-nums;">Never</strong></span>
+        <span>Transport: <strong id="adminTransportMode" style="font-family:var(--mono);">Snapshot</strong></span>
+        <span id="adminSessionPill" style="color:var(--green);">sessionStorage only</span>
+      </div>
+      <div class="admin-sync-group">
+        <label style="display:inline-flex;align-items:center;gap:5px;">
+          <span>Poll:</span>
+          <select class="input-sm" id="adminPollCadence" onchange="setAdminPollCadence(this.value)" style="padding:3px 6px;font-size:0.74rem;">
+            <option value="30000" selected>30s</option>
+            <option value="60000">60s</option>
+            <option value="0">Paused</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Auto-lock after 30 minutes of inactivity">
+          <input type="checkbox" id="chkIdleAutoLock" checked onchange="toggleIdleAutoLock(this.checked)">
+          <span>30m lock</span>
+        </label>
+        <button type="button" class="btn-mini" onclick="verifySessionKey()">Verify Key</button>
+        <button type="button" class="btn-mini" onclick="manualAdminSync()">↻ Sync Now</button>
+      </div>
+    </div>
+
+    <!-- Rate Limit & Re-auth Banners (shown only when active) -->
+    <div class="admin-banner is-warn" id="rateLimitBanner" role="status">
+      <span id="rateLimitBannerText">Rate limit in effect — background polling paused.</span>
+      <button type="button" class="btn-mini" onclick="clearRateLimitAndRetry()">Retry Now</button>
+    </div>
+    <div class="admin-banner is-err" id="reunlockBanner" role="alert">
+      <span id="reunlockBannerText">Operator authorization rejected on last action. Re-unlock session to continue.</span>
+      <button type="button" class="btn-mini is-danger" onclick="openReunlockModal()">Re-unlock Session</button>
+    </div>
+
+    <!-- Console Navigation Tabs -->
+    <nav class="admin-tabs" id="adminTabsNav" aria-label="Admin Console Sections">
+      <button type="button" class="admin-tab-btn active" data-tab="overview" onclick="switchAdminTab('overview')">Overview</button>
+      <button type="button" class="admin-tab-btn" data-tab="controls" onclick="switchAdminTab('controls')">Controls &amp; Focus <span class="dirty-dot" id="dirtyControlsDot" title="Unsaved changes"></span></button>
+      <button type="button" class="admin-tab-btn" data-tab="positions" onclick="switchAdminTab('positions')">Positions &amp; Risk <span class="dirty-dot" id="dirtyPositionsDot" title="Unsaved trade draft"></span></button>
+      <button type="button" class="admin-tab-btn" data-tab="ai" onclick="switchAdminTab('ai')">AI / ML &amp; Edge</button>
+      <button type="button" class="admin-tab-btn" data-tab="telegram" onclick="switchAdminTab('telegram')">Telegram &amp; Alerts</button>
+      <button type="button" class="admin-tab-btn" data-tab="system" onclick="switchAdminTab('system')">System &amp; Audit</button>
+      <button type="button" class="admin-tab-btn" data-tab="all" onclick="switchAdminTab('all')" style="margin-left:auto;">Show All</button>
+    </nav>
+
     <!-- Module 0: Operator Kill Switch (Runtime Layer) -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="overview">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">⛔</span>
@@ -1018,7 +1195,7 @@
     </section>
 
     <!-- Module 1: Emergency & Risk Controls (Section A) -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="overview">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🚨</span>
@@ -1059,7 +1236,7 @@
     </section>
 
     <!-- Module 2: Autonomous AI Bot Management (Section B) -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="overview">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🤖</span>
@@ -1100,7 +1277,7 @@
     </section>
 
     <!-- Module 3: Scanners, Cache & Section 6A (Section C) -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="overview">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">⚙️</span>
@@ -1159,7 +1336,7 @@
     </section>
 
     <!-- Module: Telegram Notification Center -->
-    <section class="module-section" id="sectionTelegramCenter">
+    <section class="module-section" id="sectionTelegramCenter" data-admin-tab="telegram">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">📡</span>
@@ -1223,7 +1400,7 @@
     </section>
 
     <!-- Module: Market Ecosystem & Dynamic Focus Control -->
-    <section class="module-section" id="sectionMarketFocus">
+    <section class="module-section" id="sectionMarketFocus" data-admin-tab="controls">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🌐</span>
@@ -1289,25 +1466,27 @@
           </div>
 
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;" id="focusBtnGroup">
-            <button type="button" class="btn-focus-opt" data-focus="nse" onclick="selectFocusMode('nse')" style="padding:10px; border-radius:8px; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--text); font-weight:700; font-size:0.8rem; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; transition:all 0.2s;">
+            <button type="button" class="btn-focus-opt" data-focus="nse" onclick="selectFocusMode('nse')">
               <span style="font-size:1.2rem;">🇮🇳</span>
               <span>NSE Market</span>
             </button>
-            <button type="button" class="btn-focus-opt" data-focus="crypto" onclick="selectFocusMode('crypto')" style="padding:10px; border-radius:8px; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--text); font-weight:700; font-size:0.8rem; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; transition:all 0.2s;">
+            <button type="button" class="btn-focus-opt" data-focus="crypto" onclick="selectFocusMode('crypto')">
               <span style="font-size:1.2rem;">₿</span>
               <span>Crypto 24/7</span>
             </button>
-            <button type="button" class="btn-focus-opt" data-focus="forex" onclick="selectFocusMode('forex')" style="padding:10px; border-radius:8px; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--text); font-weight:700; font-size:0.8rem; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; transition:all 0.2s;">
+            <button type="button" class="btn-focus-opt" data-focus="forex" onclick="selectFocusMode('forex')">
               <span style="font-size:1.2rem;">💱</span>
               <span>Forex Majors</span>
             </button>
-            <button type="button" class="btn-focus-opt" data-focus="all" onclick="selectFocusMode('all')" style="padding:10px; border-radius:8px; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--text); font-weight:700; font-size:0.8rem; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; transition:all 0.2s;">
+            <button type="button" class="btn-focus-opt" data-focus="all" onclick="selectFocusMode('all')">
               <span style="font-size:1.2rem;">🌐</span>
               <span>Multi-Asset</span>
             </button>
           </div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; pt:6px;">
+          <div class="focus-diff-box" id="focusDiffPreview">No pending changes from live server state.</div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding-top:4px;">
             <span id="marketFocusSummary" style="font-size:0.72rem; color:var(--text-subtle);">Select focus and broadcast.</span>
             <button type="button" class="btn-action btn-primary" id="btnApplyMarketFocus" onclick="saveMarketFocusControls()" style="width:auto; padding:6px 16px; font-size:0.78rem;">
               Save &amp; Broadcast Focus
@@ -1319,7 +1498,7 @@
     </section>
 
     <!-- Module 4: Live Runtime Knobs -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="controls">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🎛️</span>
@@ -1343,7 +1522,7 @@
     </section>
 
     <!-- Module 5: Open Positions -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="positions">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">📂</span>
@@ -1352,7 +1531,10 @@
             <span class="section-hd-sub">Live valuation from the paper engine. Manual close uses the last known price unless you pass an exit price.</span>
           </div>
         </div>
-        <button class="btn-nav" onclick="loadOpenPositions()">↻ Refresh</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn-nav" type="button" onclick="exportPositionsCsv()">Export CSV</button>
+          <button class="btn-nav" type="button" onclick="loadOpenPositions(true)">↻ Refresh</button>
+        </div>
       </div>
       <div class="mini-stat-grid" style="margin-bottom: 0.85rem;" id="positionSummary"></div>
       <div class="table-wrap">
@@ -1380,7 +1562,7 @@
     </section>
 
     <!-- Module 6: Model Bundle & Retrain -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="ai">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🧠</span>
@@ -1402,7 +1584,7 @@
     </section>
 
     <!-- Module 7: Learning Loop & Ensemble -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="ai">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">📈</span>
@@ -1483,8 +1665,63 @@
       </div>
     </section>
 
+    <!-- Module: Edge, Risk Limits & Veto Governance (Read-Only) -->
+    <section class="module-section" id="governancePanel" data-admin-tab="ai">
+      <div class="section-hd">
+        <div class="section-hd-left">
+          <span class="section-hd-icon">🛡️</span>
+          <div>
+            <h3 class="section-hd-title">Edge, Risk Caps &amp; Veto Governance</h3>
+            <span class="section-hd-sub">Read-only view of active paper-trading limits, strategy vetoes, ML promotion gates, and latest benchmark card. Zero bypass switches.</span>
+          </div>
+        </div>
+        <button type="button" class="btn-nav" onclick="loadAdminGovernance(true)">↻ Refresh</button>
+      </div>
+      <div class="mini-stat-grid" id="govLimitsGrid">
+        <div class="empty-note">Open AI / ML tab or click Refresh to load governance limits.</div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Bucket</th>
+              <th>N</th>
+              <th>WR%</th>
+              <th>Cost R</th>
+              <th>Exp R</th>
+              <th>Holdout N / R</th>
+              <th>PF</th>
+              <th>Veto</th>
+            </tr>
+          </thead>
+          <tbody id="govVetoesBody">
+            <tr><td colspan="8" class="empty-note">Not loaded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="feed-meta" id="govBenchmarkNote" style="white-space:normal;">Benchmark card: —</div>
+    </section>
+
+    <!-- Module: Shadow First-Divergence Summary (Read-Only) -->
+    <section class="module-section" id="shadowReplayPanel" data-admin-tab="ai">
+      <div class="section-hd">
+        <div class="section-hd-left">
+          <span class="section-hd-icon">🔬</span>
+          <div>
+            <h3 class="section-hd-title">Shadow Replay &amp; First-Divergence</h3>
+            <span class="section-hd-sub">Where paper alerts and ledger exits diverged from strategy rules (cost drag, early exits, slippage).</span>
+          </div>
+        </div>
+        <button type="button" class="btn-nav" onclick="loadAdminShadowReplay(true)">↻ Refresh</button>
+      </div>
+      <div class="mini-stat-grid" id="shadowReplayStats">
+        <div class="empty-note">Open AI / ML tab or click Refresh to load divergence report.</div>
+      </div>
+      <div class="feed-meta" id="shadowReplayNote" style="white-space:normal;">—</div>
+    </section>
+
     <!-- Module 8: Autonomous Event Feed -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="system">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">🛰️</span>
@@ -1502,12 +1739,13 @@
             <button class="btn-filter" data-filter="NO_TRADE" onclick="setFeedFilter('NO_TRADE')">No-Trade</button>
           </div>
           <span class="field-label" style="margin-left:auto;">Limit</span>
-          <select class="input-sm" id="feedLimit" onchange="loadAutonomousFeed()">
+          <select class="input-sm" id="feedLimit" onchange="loadAutonomousFeed(true)">
             <option value="25">25</option>
             <option value="50">50</option>
             <option value="100">100</option>
           </select>
-          <button class="btn-nav" onclick="loadAutonomousFeed()">↻ Refresh</button>
+          <button type="button" class="btn-nav" onclick="exportFeedJson()">Export JSON</button>
+          <button type="button" class="btn-nav" onclick="loadAutonomousFeed(true)">↻ Refresh</button>
         </div>
       </div>
       <div class="feed-list" id="feedList">
@@ -1515,8 +1753,67 @@
       </div>
     </section>
 
+    <!-- Module: Feed Health & MACRO Diagnostics -->
+    <section class="module-section" id="feedHealthPanel" data-admin-tab="system">
+      <div class="section-hd">
+        <div class="section-hd-left">
+          <span class="section-hd-icon">🩺</span>
+          <div>
+            <h3 class="section-hd-title">Feed Health &amp; Subsystem Diagnostics</h3>
+            <span class="section-hd-sub">Live snapshot ages and fallback flags across core feeds — explicitly highlights stale or DURABLE_FALLBACK data.</span>
+          </div>
+        </div>
+        <button type="button" class="btn-nav" onclick="loadAdminDataHealth(true)">↻ Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Subsystem</th>
+              <th>Status</th>
+              <th>Freshness / Source</th>
+              <th>Age</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="feedHealthBody">
+            <tr><td colspan="5" class="empty-note">Open System &amp; Audit tab or click Refresh to inspect feed health.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Module: Persisted Server Audit Trail -->
+    <section class="module-section" id="serverAuditPanel" data-admin-tab="system">
+      <div class="section-hd">
+        <div class="section-hd-left">
+          <span class="section-hd-icon">🧾</span>
+          <div>
+            <h3 class="section-hd-title">Server Config Audit Trail</h3>
+            <span class="section-hd-sub">Recent persisted changes across Market Focus, Section 6A, Kill Switch, and Runtime Knobs (zero secrets).</span>
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Time (IST)</th>
+              <th>Source</th>
+              <th>Action</th>
+              <th>Operator</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="serverAuditBody">
+            <tr><td colspan="5" class="empty-note">No audit entries loaded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Module 9: Manual Paper Trade -->
-    <section class="module-section">
+    <section class="module-section" data-admin-tab="positions">
       <div class="section-hd">
         <div class="section-hd-left">
           <span class="section-hd-icon">✍️</span>
@@ -1529,7 +1826,7 @@
       <div class="form-grid">
         <div class="form-field">
           <label>Symbol</label>
-          <input type="text" class="input-sm" id="mtSymbol" placeholder="RELIANCE or BTC/USDT">
+          <input type="text" class="input-sm" id="mtSymbol" placeholder="RELIANCE / BTC">
         </div>
         <div class="form-field">
           <label>Direction</label>
@@ -1563,8 +1860,11 @@
           <input type="text" class="input-sm" id="mtStrategy" placeholder="MANUAL">
         </div>
       </div>
-      <div class="form-note" style="margin-top: 0.8rem;">
-        Paper mode only. No broker order is placed, and nothing here is a recommendation — it is a position-sizing exercise inside the simulated book.
+      <div class="form-note" id="manualTradePreview" style="margin-top: 0.65rem; color: var(--text-muted); font-family: var(--mono);">
+        Pre-check: enter symbol, entry, SL &amp; TP to preview R:R and BTC/ETH/SOL cluster-cap notice.
+      </div>
+      <div class="form-note" style="margin-top: 0.45rem;">
+        Paper mode only. No broker order is placed, and nothing here is a recommendation — backend entry_gate remains the hard authority.
       </div>
       <div class="field-row" style="margin-top: 0.8rem;">
         <button class="btn-action btn-primary" style="width: auto; padding: 0.55rem 1.2rem;" onclick="submitManualTrade()">Open Paper Position</button>
@@ -1578,7 +1878,19 @@
         <span class="terminal-title">
           <span>📟</span> Live Operations Audit Log
         </span>
-        <button class="btn-nav" style="padding: 2px 8px; font-size: 0.7rem;" onclick="clearConsoleLogs()">Clear</button>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;" id="logFilterGroup">
+            <button type="button" class="btn-filter active" data-log-filter="ALL" onclick="setLogFilter('ALL')">All</button>
+            <button type="button" class="btn-filter" data-log-filter="ok" onclick="setLogFilter('ok')">OK</button>
+            <button type="button" class="btn-filter" data-log-filter="warn" onclick="setLogFilter('warn')">Warn</button>
+            <button type="button" class="btn-filter" data-log-filter="err" onclick="setLogFilter('err')">Err</button>
+            <button type="button" class="btn-filter" data-log-filter="401" onclick="setLogFilter('401')">401/403</button>
+            <button type="button" class="btn-filter" data-log-filter="429" onclick="setLogFilter('429')">429</button>
+          </div>
+          <input type="search" class="input-sm" id="logSearchInput" placeholder="Filter logs…" oninput="renderConsoleLogs()" style="padding:2px 8px;font-size:0.72rem;width:130px;">
+          <button type="button" class="btn-nav" style="padding: 2px 8px; font-size: 0.7rem;" onclick="copyDiagnosticJson()">Copy Diag JSON</button>
+          <button type="button" class="btn-nav" style="padding: 2px 8px; font-size: 0.7rem;" onclick="clearConsoleLogs()">Clear</button>
+        </div>
       </div>
       <div class="terminal-body" id="consoleBody">
         <div class="log-line">
@@ -1609,8 +1921,30 @@
     const _sessionAdminKey = (sessionStorage.getItem('tradeai_admin_key') || '').trim();
     const _adminKeyFromSession = Boolean(_sessionAdminKey);
     let adminKey = _sessionAdminKey;
-    let autoRefreshTimer = null;
-    let operatorRefreshTimer = null;
+    let _adminPollTimer = null;
+    let _adminPollIntervalMs = 30000;
+    let _rateLimitUntilMs = 0;
+    let _rateLimitTicker = null;
+    let _rateLimitDedupeCount = 0;
+    let _idleAutoLockEnabled = true;
+    let _lastActivityMs = Date.now();
+    let _idleCheckTimer = null;
+    let _snapshotAvailable = true;
+    let _activeAdminTab = 'overview';
+    let _lastLiveFocusState = null;
+    let _lastPositionsSnapshot = [];
+    let _lastFeedSnapshot = [];
+    let _lastSnapshotMeta = null;
+    let _lastGovernanceData = null;
+    let _lastDataHealthData = null;
+    let _lastShadowReplayData = null;
+    let _controlsDirty = false;
+    let _knobsDirty = false;
+    let _positionsDraftDirty = false;
+    let _logFilter = 'ALL';
+    const _MAX_LOG_ENTRIES = 250;
+    const _logEntries = [];
+    const _tabLoadedAt = {};
     let pendingConfirmAction = null;
 
     // ── Clock ────────────────────────────────────────────────
@@ -1623,26 +1957,130 @@
     setInterval(updateClock, 1000);
     updateClock();
 
-    // ── Logging ──────────────────────────────────────────────
-    function logMessage(msg, type = 'info') {
+    // ── Idle Auto-Lock (30 min inactivity) ───────────────────
+    const _IDLE_LOCK_MS = 30 * 60 * 1000;
+    function _touchActivity() {
+      _lastActivityMs = Date.now();
+    }
+    function toggleIdleAutoLock(enabled) {
+      _idleAutoLockEnabled = Boolean(enabled);
+      _touchActivity();
+      logMessage(`Idle auto-lock (30m) ${_idleAutoLockEnabled ? 'enabled' : 'disabled'}.`, 'info');
+    }
+    function _startIdleWatcher() {
+      if (_idleCheckTimer) clearInterval(_idleCheckTimer);
+      ['click', 'keydown', 'pointerdown'].forEach((ev) => {
+        document.addEventListener(ev, _touchActivity, { passive: true });
+      });
+      _idleCheckTimer = setInterval(() => {
+        if (!adminKey || !_idleAutoLockEnabled) return;
+        if (Date.now() - _lastActivityMs >= _IDLE_LOCK_MS) {
+          handleLogout();
+          logMessage('Session auto-locked after 30 minutes of inactivity.', 'warn');
+        }
+      }, 60000);
+    }
+
+    // ── Logging (Ring Buffer + Filter/Search + Dedupe) ───────
+    function _matchesLogFilter(entry, filter, q) {
+      if (filter !== 'ALL') {
+        if (filter === '401') {
+          if (!/401|403|access denied|unauthorized|authorization/i.test(entry.msg)) return false;
+        } else if (filter === '429') {
+          if (!/429|rate limit|backoff|retry-after/i.test(entry.msg)) return false;
+        } else if (entry.type !== filter) {
+          return false;
+        }
+      }
+      if (q && !entry.msg.toLowerCase().includes(q) && !entry.time.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    }
+
+    function renderConsoleLogs() {
       const body = document.getElementById('consoleBody');
       if (!body) return;
-      const now = new Date();
-      const timeStr = now.toLocaleTimeString('en-IN', { hour12: false });
-      const line = document.createElement('div');
-      line.className = 'log-line';
-      line.innerHTML = `
-        <span class="log-time">[${timeStr}]</span>
-        <span class="log-${type}">${escapeHtml(msg)}</span>
-      `;
-      body.appendChild(line);
+      const q = String(document.getElementById('logSearchInput')?.value || '').trim().toLowerCase();
+      body.innerHTML = _logEntries
+        .filter((e) => _matchesLogFilter(e, _logFilter, q))
+        .map((e) => {
+          const suffix = e.count > 1 ? ` (×${e.count})` : '';
+          return `<div class="log-line"><span class="log-time">[${escapeHtml(e.time)}]</span><span class="log-${escapeHtml(e.type)}">${escapeHtml(e.msg + suffix)}</span></div>`;
+        })
+        .join('');
       body.scrollTop = body.scrollHeight;
     }
 
+    function setLogFilter(filter) {
+      _logFilter = filter || 'ALL';
+      document.querySelectorAll('#logFilterGroup .btn-filter').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-log-filter') === _logFilter);
+      });
+      renderConsoleLogs();
+    }
+
+    function logMessage(msg, type = 'info') {
+      const text = String(msg || '');
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('en-IN', { hour12: false });
+      const prev = _logEntries[_logEntries.length - 1];
+      if (prev && prev.msg === text && prev.type === type) {
+        prev.count = (prev.count || 1) + 1;
+        prev.time = timeStr;
+        renderConsoleLogs();
+        return;
+      }
+      _logEntries.push({ time: timeStr, msg: text, type, count: 1 });
+      if (_logEntries.length > _MAX_LOG_ENTRIES) {
+        _logEntries.splice(0, _logEntries.length - _MAX_LOG_ENTRIES);
+      }
+      renderConsoleLogs();
+    }
+
     function clearConsoleLogs() {
-      const body = document.getElementById('consoleBody');
-      if (body) body.innerHTML = '';
+      _logEntries.length = 0;
       logMessage('Console log cleared.', 'info');
+    }
+
+    function _sanitizeDiagnosticText(str) {
+      let s = String(str || '');
+      if (adminKey) s = s.split(adminKey).join('[REDACTED]');
+      s = s.replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]');
+      s = s.replace(/(X-Admin-Key|Authorization|password|token)["']?\s*[:=]\s*["']?[^\s"',}]+/gi, '$1=[REDACTED]');
+      return s;
+    }
+
+    async function copyDiagnosticJson() {
+      const diag = {
+        exported_at_utc: new Date().toISOString(),
+        host: window.location.hostname,
+        active_tab: _activeAdminTab,
+        transport: _snapshotAvailable ? 'snapshot' : 'legacy_fallback',
+        poll_interval_ms: _adminPollIntervalMs,
+        rate_limit_remaining_sec: Math.max(0, Math.ceil((_rateLimitUntilMs - Date.now()) / 1000)),
+        snapshot_meta: _lastSnapshotMeta ? {
+          fetched_at_utc: _lastSnapshotMeta.fetched_at_utc,
+          cache_hit: _lastSnapshotMeta.cache_hit,
+          errors: _lastSnapshotMeta.errors || {},
+          memory_rss_mb: _lastSnapshotMeta.memory_rss_mb ?? null,
+          db_connected: _lastSnapshotMeta.db_connected ?? null,
+        } : null,
+        recent_logs: _logEntries.slice(-40).map((e) => ({
+          time: e.time,
+          type: e.type,
+          count: e.count,
+          msg: _sanitizeDiagnosticText(e.msg),
+        })),
+      };
+      const payload = JSON.stringify(diag, null, 2);
+      try {
+        await navigator.clipboard.writeText(payload);
+        logMessage('Copied secret-free diagnostic JSON to clipboard.', 'ok');
+      } catch (_) {
+        logMessage('Clipboard unavailable — open console to inspect diagnostic JSON.', 'warn');
+        try { console.info('TradeAI Diagnostic JSON:', payload); } catch (__) {}
+      }
     }
 
     function escapeHtml(str) {
@@ -1687,6 +2125,8 @@
           localStorage.removeItem('admin_api_key');
         } catch (_) {}
         document.getElementById('authGate').style.display = 'none';
+        hideReunlockBanner();
+        _touchActivity();
         logMessage('Authenticated successfully as Operator.', 'ok');
         startTelemetryLoop();
       } catch (e) {
@@ -1707,38 +2147,138 @@
       _adminInFlightGets.clear();
       _adminGetCache.clear();
       _lastMarketControlStatus = null;
-      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
-      if (operatorRefreshTimer) clearInterval(operatorRefreshTimer);
+      _lastLiveFocusState = null;
+      _rateLimitUntilMs = 0;
+      _controlsDirty = false;
+      _knobsDirty = false;
+      _updateDirtyDots();
+      if (_adminPollTimer) clearInterval(_adminPollTimer);
+      if (_rateLimitTicker) clearInterval(_rateLimitTicker);
+      if (_idleCheckTimer) clearInterval(_idleCheckTimer);
+      _updateRateLimitBanner();
+      hideReunlockBanner();
       document.getElementById('authGate').style.display = 'flex';
       document.getElementById('adminKeyInput').value = '';
       logMessage('Operator session terminated (locked).', 'warn');
+    }
+
+    function openReunlockModal() {
+      hideReunlockBanner();
+      document.getElementById('authGate').style.display = 'flex';
+      document.getElementById('adminKeyInput')?.focus();
+    }
+
+    function showReunlockBanner(msg) {
+      const b = document.getElementById('reunlockBanner');
+      const t = document.getElementById('reunlockBannerText');
+      if (t) t.textContent = msg || 'Operator authorization rejected. Re-unlock session to continue.';
+      if (b) b.style.display = 'flex';
+    }
+
+    function hideReunlockBanner() {
+      const b = document.getElementById('reunlockBanner');
+      if (b) b.style.display = 'none';
+    }
+
+    async function verifySessionKey() {
+      if (!adminKey) { openReunlockModal(); return; }
+      try {
+        const res = await fetch(`${API}/api/admin/runtime-controls`, {
+          headers: { 'X-Admin-Key': adminKey, 'Accept': 'application/json' },
+        });
+        if (res.ok) {
+          hideReunlockBanner();
+          logMessage('Operator key verified OK.', 'ok');
+        } else if (res.status === 429) {
+          _triggerRateLimitBackoff(res.headers.get('retry-after'), 'verify key');
+        } else if (res.status === 401 || res.status === 403) {
+          showReunlockBanner(`Key rejected by server (HTTP ${res.status}). Re-unlock session.`);
+          logMessage(`Key verification failed (HTTP ${res.status}).`, 'err');
+        } else {
+          logMessage(`Key verification returned HTTP ${res.status}.`, 'warn');
+        }
+      } catch (e) {
+        logMessage(`Key verification network error: ${e.message}`, 'warn');
+      }
     }
 
     document.getElementById('adminKeyInput')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') handleUnlock();
     });
 
-    // ── Authenticated API Fetch Helper (with GET Coalescing) ─
-    const _ADMIN_GET_COALESCE_TTL_MS = 3000;
+    // ── Authenticated API Fetch Helper (Coalescing + Global 429 Backoff) ─
+    const _ADMIN_GET_COALESCE_TTL_MS = 5000;
     const _adminInFlightGets = new Map();
     const _adminGetCache = new Map();
     let _lastMarketControlStatus = null;
 
-    async function _rawApiCall(endpoint, method = 'GET', body = null, _retries = 2) {
-      const headers = {
-        'Accept': 'application/json',
-      };
-      if (adminKey) {
-        headers['X-Admin-Key'] = adminKey;
+    function _parseRetryAfterMs(headerVal) {
+      if (!headerVal) return 25000;
+      const raw = String(headerVal).trim();
+      if (/^\d+$/.test(raw)) {
+        return Math.min(120000, Math.max(5000, parseInt(raw, 10) * 1000));
       }
-      if (body) {
-        headers['Content-Type'] = 'application/json';
+      const parsedDate = Date.parse(raw);
+      if (Number.isFinite(parsedDate)) {
+        return Math.min(120000, Math.max(5000, parsedDate - Date.now()));
+      }
+      return 25000;
+    }
+
+    function _updateRateLimitBanner() {
+      const banner = document.getElementById('rateLimitBanner');
+      const txt = document.getElementById('rateLimitBannerText');
+      if (!banner || !txt) return;
+      const remSec = Math.ceil((_rateLimitUntilMs - Date.now()) / 1000);
+      if (remSec > 0) {
+        banner.style.display = 'flex';
+        txt.textContent = `Rate limit in effect (HTTP 429) — background polling paused for ${remSec}s to let Render recover.`;
+      } else {
+        banner.style.display = 'none';
+        if (_rateLimitTicker) {
+          clearInterval(_rateLimitTicker);
+          _rateLimitTicker = null;
+        }
+      }
+    }
+
+    function _triggerRateLimitBackoff(retryAfterHeader, sourceLabel = 'request') {
+      const waitMs = _parseRetryAfterMs(retryAfterHeader);
+      const nextUntil = Date.now() + waitMs;
+      const wasActive = Date.now() < _rateLimitUntilMs;
+      if (nextUntil > _rateLimitUntilMs) _rateLimitUntilMs = nextUntil;
+      _rateLimitDedupeCount += 1;
+      const sec = Math.ceil((_rateLimitUntilMs - Date.now()) / 1000);
+      if (!wasActive) {
+        logMessage(`Rate limit active (HTTP 429 on ${sourceLabel}) — auto-paused background polling for ${sec}s.`, 'warn');
+      }
+      _updateRateLimitBanner();
+      if (!_rateLimitTicker) {
+        _rateLimitTicker = setInterval(_updateRateLimitBanner, 1000);
+      }
+    }
+
+    function clearRateLimitAndRetry() {
+      _rateLimitUntilMs = 0;
+      _updateRateLimitBanner();
+      manualAdminSync();
+    }
+
+    async function _rawApiCall(endpoint, method = 'GET', body = null, _retries = 1, _options = {}) {
+      const isBg = Boolean(_options && _options.background);
+      if (isBg && Date.now() < _rateLimitUntilMs) {
+        const err = new Error('Rate limit backoff active — skipping background poll.');
+        err.status = 429;
+        err.backoffSkipped = true;
+        throw err;
       }
 
+      const headers = { 'Accept': 'application/json' };
+      if (adminKey) headers['X-Admin-Key'] = adminKey;
+      if (body) headers['Content-Type'] = 'application/json';
+
       const opts = { method, headers };
-      if (body && method !== 'GET') {
-        opts.body = JSON.stringify(body);
-      }
+      if (body && method !== 'GET') opts.body = JSON.stringify(body);
 
       const res = await fetch(`${API}${endpoint}`, opts);
       const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -1748,40 +2288,47 @@
       }
 
       if (!res.ok) {
-        if ((res.status === 429 || res.status === 503) && _retries > 0 && ['GET', 'HEAD'].includes(method)) {
-          const ra = res.headers ? res.headers.get('retry-after') : null;
-          const waitSec = ra ? parseInt(ra, 10) : 0;
-          const delayMs = (waitSec > 0 ? waitSec * 1000 : 1800) + Math.floor(Math.random() * 1200);
-          await new Promise(r => setTimeout(r, delayMs));
-          return _rawApiCall(endpoint, method, body, _retries - 1);
+        if (res.status === 429) {
+          _triggerRateLimitBackoff(res.headers ? res.headers.get('retry-after') : null, endpoint);
+          const msg = data.error || data.detail || data.message || 'Rate limit in effect (HTTP 429).';
+          const err = new Error(msg);
+          err.status = 429;
+          err.data = data;
+          throw err;
         }
+        if (res.status === 503 && _retries > 0 && ['GET', 'HEAD'].includes(method) && !isBg) {
+          const delayMs = 2000 + Math.floor(Math.random() * 800);
+          await new Promise((r) => setTimeout(r, delayMs));
+          return _rawApiCall(endpoint, method, body, _retries - 1, _options);
+        }
+        const serverMsg = data.error || data.detail || data.message || `HTTP ${res.status}`;
         const isPolicyDenied = res.status === 403 && (
           endpoint.startsWith('/api/market-control/') || endpoint.startsWith('/api/forex/')
         );
         if (res.status === 401 || (res.status === 403 && !isPolicyDenied)) {
-          logMessage(`Access Denied (HTTP ${res.status}) on ${endpoint}`, 'err');
-          handleLogout();
-          const err = document.getElementById('authError');
-          if (err) {
-            err.textContent = 'Session invalid or key rejected by server.';
-            err.style.display = 'block';
-          }
+          logMessage(`Access Denied (HTTP ${res.status}) on ${endpoint}: ${serverMsg}`, 'err');
+          showReunlockBanner(`Authorization failed (HTTP ${res.status}) on ${endpoint}: ${serverMsg}`);
+        } else if (isPolicyDenied && (data.code === 'AUTH_REQUIRED' || data.code === 'INVALID_KEY')) {
+          showReunlockBanner(`Authorization failed on ${endpoint}: ${serverMsg}`);
         }
-        throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+        const err = new Error(serverMsg);
+        err.status = res.status;
+        err.data = data;
+        throw err;
       }
 
       return data;
     }
 
-    async function apiCall(endpoint, method = 'GET', body = null, _retries = 2, options = {}) {
+    async function apiCall(endpoint, method = 'GET', body = null, _retries = 1, options = {}) {
       const upperMethod = String(method || 'GET').toUpperCase();
       if (upperMethod !== 'GET') {
         _adminGetCache.clear();
-        return _rawApiCall(endpoint, upperMethod, body, _retries);
+        return _rawApiCall(endpoint, upperMethod, body, _retries, options);
       }
 
       const forceRefresh = Boolean(options && (options.forceRefresh || options.isManual));
-      const cacheKey = `${endpoint}::${adminKey || ''}`;
+      const cacheKey = endpoint;
 
       if (!forceRefresh) {
         const cached = _adminGetCache.get(cacheKey);
@@ -1796,223 +2343,393 @@
         _adminGetCache.delete(cacheKey);
       }
 
-      const promise = _rawApiCall(endpoint, 'GET', body, _retries).then((data) => {
+      const promise = _rawApiCall(endpoint, 'GET', body, _retries, options).then((data) => {
         _adminGetCache.set(cacheKey, { data, expiresAt: Date.now() + _ADMIN_GET_COALESCE_TTL_MS });
         return data;
       });
 
       if (!forceRefresh) {
-        _adminInFlightGets.set(cacheKey, promise);
-        promise.finally(() => {
+        const _clearInFlight = () => {
           if (_adminInFlightGets.get(cacheKey) === promise) {
             _adminInFlightGets.delete(cacheKey);
           }
-        });
+        };
+        _adminInFlightGets.set(cacheKey, promise);
+        promise.then(_clearInFlight, _clearInFlight);
       }
 
       return promise;
     }
 
-    // ── Telemetry Fetch Loop ─────────────────────────────────
-    async function fetchAllTelemetry() {
+    // ── Tab Navigation & Dirty Indicators ────────────────────
+    function _updateDirtyDots() {
+      document.getElementById('dirtyControlsDot')?.classList.toggle('is-visible', Boolean(_controlsDirty || _knobsDirty));
+      document.getElementById('dirtyPositionsDot')?.classList.toggle('is-visible', Boolean(_positionsDraftDirty));
+    }
+
+    function switchAdminTab(tab, skipLazyLoad = false) {
+      const valid = new Set(['overview', 'controls', 'positions', 'ai', 'telegram', 'system', 'all']);
+      const next = valid.has(tab) ? tab : 'overview';
+      _activeAdminTab = next;
+      try { sessionStorage.setItem('tradeai_admin_tab', next); } catch (_) {}
+
+      document.querySelectorAll('#adminTabsNav .admin-tab-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === next);
+      });
+      document.querySelectorAll('section.module-section[data-admin-tab]').forEach((sec) => {
+        const secTab = sec.getAttribute('data-admin-tab');
+        sec.classList.toggle('is-tab-hidden', next !== 'all' && secTab !== next);
+      });
+
+      if (!skipLazyLoad && adminKey) {
+        _ensureTabLoaded(next, false);
+      }
+    }
+
+    async function _ensureTabLoaded(tab, force = false) {
+      const fresh = (k, ttlMs = 20000) => !force && _tabLoadedAt[k] && (Date.now() - _tabLoadedAt[k] < ttlMs);
+      if (Date.now() < _rateLimitUntilMs && !force) return;
+
+      if (tab === 'positions' || tab === 'all') {
+        if (!fresh('positions', 15000)) {
+          _tabLoadedAt.positions = Date.now();
+          await loadOpenPositions(force);
+        }
+      }
+      if (tab === 'ai' || tab === 'all') {
+        if (!fresh('ai', 30000)) {
+          _tabLoadedAt.ai = Date.now();
+          await loadModelBundle();
+          await loadRetrainJobs();
+          await loadLearningPanels();
+          await loadAdminGovernance(force);
+          await loadAdminShadowReplay(force);
+        }
+      }
+      if (tab === 'telegram' || tab === 'all') {
+        if (!fresh('telegram', 20000)) {
+          _tabLoadedAt.telegram = Date.now();
+          await loadTelegramCenter();
+        }
+      }
+      if (tab === 'system' || tab === 'all') {
+        if (!fresh('system', 20000)) {
+          _tabLoadedAt.system = Date.now();
+          await loadAutonomousFeed(force);
+          await loadAdminDataHealth(force);
+        }
+      }
+    }
+
+    // ── Snapshot Rendering Helpers (Single Round-Trip) ───────
+    function _applyAutonomousCard(auto) {
+      if (!auto) return;
+      const isEnabled = Boolean(auto.status?.enabled ?? auto.running);
+      const isMarketOpen = Boolean(auto.watchdog?.is_nse_market_open);
+      let stateLabel = 'PAUSED', badgeClass = 'badge-amber', cardClass = 'state-paused';
+      if (isEnabled) {
+        stateLabel = isMarketOpen ? 'ACTIVE ⚡' : 'STANDBY (CLOSED)';
+        badgeClass = isMarketOpen ? 'badge-green' : 'badge-blue';
+        cardClass = 'state-running';
+      }
+      const badge = document.getElementById('badgeAutoStatus');
+      const card = document.getElementById('cardAutoDaemon');
+      if (badge) { badge.textContent = stateLabel; badge.className = `kpi-status-badge ${badgeClass}`; }
+      if (card) card.className = `kpi-card ${cardClass}`;
+      const cycleVal = auto.status?.recent_decisions_count ?? auto.worker?.symbols_scanned ?? auto.cycle_count ?? 0;
+      const cycEl = document.getElementById('valAutoCycle');
+      if (cycEl) cycEl.textContent = `Decisions: ${cycleVal}`;
+      const nxtEl = document.getElementById('valAutoNext');
+      if (nxtEl) nxtEl.textContent = isMarketOpen ? '15m' : 'Standby';
+      const sigEl = document.getElementById('valAutoSignals');
+      if (sigEl) sigEl.textContent = auto.worker?.signals_generated ?? auto.tracked_signals_count ?? 0;
+      const toggleBtn = document.getElementById('btnToggleAuto');
+      if (toggleBtn) toggleBtn.textContent = isEnabled ? '⏸️ Pause Autonomous AI' : '▶️ Resume Autonomous AI';
+    }
+
+    function _applyRiskCard(risk) {
+      if (!risk) return;
+      const isTriggered = Boolean(risk.circuit_breaker_active ?? risk.circuit_breaker_triggered);
+      const rBadge = document.getElementById('badgeRiskStatus');
+      const rCard = document.getElementById('cardRiskCircuit');
+      if (rBadge) { rBadge.textContent = isTriggered ? 'TRIGGERED' : 'HEALTHY'; rBadge.className = `kpi-status-badge ${isTriggered ? 'badge-red' : 'badge-green'}`; }
+      if (rCard) rCard.className = `kpi-card ${isTriggered ? 'state-danger' : 'state-running'}`;
+      const streak = risk.consecutive_losses ?? 0;
+      const maxStreak = risk.max_consecutive_losses ?? 3;
+      const lsEl = document.getElementById('valLossStreak');
+      if (lsEl) lsEl.textContent = `${streak} / ${maxStreak} Losses`;
+      const ddVal = risk.drawdown_pct != null ? (risk.drawdown_pct * 100).toFixed(2) : (risk.max_drawdown_pct || 0).toFixed(1);
+      const ddEl = document.getElementById('valMaxDd');
+      if (ddEl) ddEl.textContent = `${ddVal}%`;
+    }
+
+    function _applyStatsCard(port, risk, auto) {
+      const capEl = document.getElementById('valTotalCapital');
+      const pBadge = document.getElementById('badgePortfolioStatus');
+      if (!port || typeof port !== 'object') {
+        if (capEl) capEl.textContent = '—';
+        if (pBadge) { pBadge.textContent = 'UNAVAILABLE'; pBadge.className = 'kpi-status-badge badge-amber'; }
+        return;
+      }
+      const rawCap = port.capital ?? port.total_equity ?? port.current_capital ?? port.total_capital;
+      if (rawCap === null || rawCap === undefined || !Number.isFinite(Number(rawCap))) {
+        if (capEl) capEl.textContent = '—';
+        if (pBadge) { pBadge.textContent = 'LOADING'; pBadge.className = 'kpi-status-badge badge-amber'; }
+      } else {
+        if (capEl) capEl.textContent = `₹${Number(rawCap).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+        if (pBadge) { pBadge.textContent = 'ACTIVE'; pBadge.className = 'kpi-status-badge badge-green'; }
+      }
+      const maxOpen = port.max_open_positions ?? risk?.max_open_positions ?? auto?.status?.max_positions ?? 5;
+      const buckets = port.slot_buckets || risk?.slot_buckets;
+      const openEl = document.getElementById('valOpenTrades');
+      if (openEl) {
+        if (buckets && buckets.equity && buckets.global) {
+          openEl.textContent = `${port.open_trades ?? 0} total · NSE ${buckets.equity.open}/${buckets.equity.max} · Global ${buckets.global.open}/${buckets.global.max}`;
+        } else {
+          openEl.textContent = `${port.open_trades ?? 0} / ${maxOpen} max`;
+        }
+      }
+      const wrEl = document.getElementById('valWinRate');
+      if (wrEl) wrEl.textContent = port.win_rate != null ? `${Number(port.win_rate).toFixed(1)}%` : '—';
+      const pnlEl = document.getElementById('valDailyPnl');
+      if (pnlEl) {
+        if (port.total_pnl != null && Number.isFinite(Number(port.total_pnl))) {
+          const pnl = Number(port.total_pnl);
+          pnlEl.textContent = (pnl >= 0 ? '+' : '') + `₹${pnl.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+          pnlEl.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+        } else {
+          pnlEl.textContent = '—';
+          pnlEl.style.color = 'var(--text-muted)';
+        }
+      }
+    }
+
+    function _applyHealthCard(health) {
+      if (!health) return;
+      const uptimeSec = health.uptime_seconds ?? health.uptime_sec ?? 0;
+      const uptimeStr = uptimeSec > 3600
+        ? `${(uptimeSec / 3600).toFixed(1)}h`
+        : uptimeSec > 60 ? `${Math.floor(uptimeSec / 60)}m` : `${Math.floor(uptimeSec)}s`;
+      const upEl = document.getElementById('valSysUptime');
+      if (upEl) upEl.textContent = uptimeStr;
+      const symEl = document.getElementById('valSymbolsLoaded');
+      if (symEl) symEl.textContent = health.symbols_loaded ?? '—';
+      const rssEl = document.getElementById('valSysRss');
+      if (rssEl) {
+        const rss = health.memory_rss_mb;
+        if (typeof rss === 'number' && Number.isFinite(rss)) {
+          rssEl.textContent = `${rss.toFixed(1)} MB`;
+          rssEl.style.color = rss >= 470 ? 'var(--red)' : (rss >= 430 ? 'var(--warn-text, var(--yellow))' : 'var(--green)');
+        } else {
+          rssEl.textContent = 'N/A';
+          rssEl.style.color = 'var(--text-subtle)';
+        }
+      }
+      const isDbOk = Boolean(health.database?.connected ?? health.db_connected);
+      const dbEl = document.getElementById('valDbStatus');
+      if (dbEl) {
+        dbEl.textContent = isDbOk ? 'Supabase OK' : 'Degraded';
+        dbEl.style.color = isDbOk ? 'var(--green)' : 'var(--red)';
+      }
+    }
+
+    function renderServerAuditTrail(entries) {
+      const body = document.getElementById('serverAuditBody');
+      if (!body) return;
+      const rows = Array.isArray(entries) ? entries : [];
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="5" class="empty-note">No server audit entries recorded.</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map((r) => `<tr>
+        <td>${escapeHtml(_fmtAdminIst(r.timestamp))}</td>
+        <td>${escapeHtml(r.source || '—')}</td>
+        <td>${escapeHtml(r.action || '—')}</td>
+        <td>${escapeHtml(r.operator || '—')}</td>
+        <td style="white-space:normal;max-width:340px;">${escapeHtml(r.reason || '—')}</td>
+      </tr>`).join('');
+    }
+
+    function _applyRuntimeControlsPayload(res) {
+      if (!res) return;
+      renderKillSwitch(res.kill_switch);
+      if (!_knobsDirty) {
+        renderKnobs(res.knobs);
+      }
+      const meta = res.override_meta || {};
+      const badge = document.getElementById('badgeKnobState');
+      if (badge) {
+        const n = Number(meta.count || 0);
+        badge.textContent = n ? `${n} OVERRIDE${n === 1 ? '' : 'S'}` : 'DEFAULTS';
+        badge.className = `kpi-status-badge ${n ? 'badge-amber' : 'badge-green'}`;
+      }
+      const metaEl = document.getElementById('knobMeta');
+      if (metaEl) {
+        metaEl.textContent = meta.count
+          ? `Overrides active since ${meta.updated_at || 'unknown'} (by ${meta.updated_by || 'unknown'}).`
+          : 'No overrides active — every knob is at its configured default.';
+      }
+    }
+
+    function _applyMarketFocusPayload(res) {
+      if (!res || typeof res !== 'object' || res.degraded) return;
+      const focus = res.active_focus || 'all';
+      const nseOn = res.nse_enabled !== false;
+      const cryptoOn = res.crypto_enabled !== false;
+      const forexOn = res.forex_enabled !== false;
+      const commOn = res.commodity_enabled !== false;
+      _lastLiveFocusState = { active_focus: focus, nse_enabled: nseOn, crypto_enabled: cryptoOn, forex_enabled: forexOn, commodity_enabled: commOn };
+
+      if (!_controlsDirty) {
+        const chkNse = document.getElementById('chkEnableNse');
+        const chkCrypto = document.getElementById('chkEnableCrypto');
+        const chkForex = document.getElementById('chkEnableForex');
+        const chkComm = document.getElementById('chkEnableCommodity');
+        if (chkNse) chkNse.checked = nseOn;
+        if (chkCrypto) chkCrypto.checked = cryptoOn;
+        if (chkForex) chkForex.checked = forexOn;
+        if (chkComm) chkComm.checked = commOn;
+        selectFocusMode(focus, true);
+      }
+      renderMarketFocusDiff();
+
+      const info = _focusSummaryFromChecks(nseOn, cryptoOn, forexOn, commOn);
+      const badge = document.getElementById('marketFocusActiveBadge');
+      if (badge) {
+        badge.textContent = `Active: ${info.label}`;
+        if (focus === 'crypto') {
+          badge.style.background = 'var(--yellow-glow)';
+          badge.style.color = 'var(--warn-text, var(--yellow))';
+          badge.style.borderColor = 'rgba(217, 119, 6, 0.35)';
+        } else if (focus === 'nse') {
+          badge.style.background = 'var(--info-soft, var(--accent-glow))';
+          badge.style.color = 'var(--info, var(--cyan))';
+          badge.style.borderColor = 'var(--border-accent)';
+        } else if (focus === 'forex') {
+          badge.style.background = 'var(--accent-glow)';
+          badge.style.color = 'var(--cyan)';
+          badge.style.borderColor = 'var(--border-accent)';
+        } else {
+          badge.style.background = 'var(--green-glow)';
+          badge.style.color = 'var(--green)';
+          badge.style.borderColor = 'rgba(22, 163, 74, 0.35)';
+        }
+      }
+    }
+
+    // ── Unified Snapshot Telemetry Loop ──────────────────────
+    let _telemetryInFlight = false;
+    let _operatorInFlight = false;
+    let _telemetryLoopStarted = false;
+
+    async function fetchAllTelemetry(options = {}) {
       if (_telemetryInFlight) return;
+      const isManual = Boolean(options && options.isManual);
+      const isBg = !isManual;
+      if (isBg && Date.now() < _rateLimitUntilMs) return;
+
       _telemetryInFlight = true;
       try {
-        // 1. Autonomous Status
-        const auto = await apiCall('/api/autonomous/status').catch(() => null);
-        if (auto) {
-          const isEnabled = Boolean(auto.status?.enabled ?? auto.running);
-          const isMarketOpen = Boolean(auto.watchdog?.is_nse_market_open);
-
-          let stateLabel = 'PAUSED';
-          let badgeClass = 'badge-amber';
-          let cardClass = 'state-paused';
-
-          if (!isEnabled) {
-            stateLabel = 'PAUSED';
-            badgeClass = 'badge-amber';
-            cardClass = 'state-paused';
-          } else if (isMarketOpen) {
-            stateLabel = 'ACTIVE ⚡';
-            badgeClass = 'badge-green';
-            cardClass = 'state-running';
-          } else {
-            stateLabel = 'STANDBY (CLOSED)';
-            badgeClass = 'badge-blue';
-            cardClass = 'state-running';
-          }
-
-          const badge = document.getElementById('badgeAutoStatus');
-          const card = document.getElementById('cardAutoDaemon');
-          if (badge) {
-            badge.textContent = stateLabel;
-            badge.className = `kpi-status-badge ${badgeClass}`;
-          }
-          if (card) {
-            card.className = `kpi-card ${cardClass}`;
-          }
-
-          const cycleVal = auto.status?.recent_decisions_count ?? auto.worker?.symbols_scanned ?? auto.cycle_count ?? 0;
-          document.getElementById('valAutoCycle').textContent = `Decisions: ${cycleVal}`;
-          const nextSec = isMarketOpen ? '15m' : 'Standby';
-          document.getElementById('valAutoNext').textContent = typeof nextSec === 'number' ? `${nextSec}s` : nextSec;
-          document.getElementById('valAutoSignals').textContent = auto.worker?.signals_generated ?? auto.tracked_signals_count ?? 0;
-
-          const toggleBtn = document.getElementById('btnToggleAuto');
-          if (toggleBtn) {
-            toggleBtn.textContent = isEnabled ? '⏸️ Pause Autonomous AI' : '▶️ Resume Autonomous AI';
-          }
-        }
-
-        // 2. Risk State
-        const risk = await apiCall('/api/risk/state').catch(() => null);
-        if (risk) {
-          const isTriggered = Boolean(risk.circuit_breaker_active ?? risk.circuit_breaker_triggered);
-          const rBadge = document.getElementById('badgeRiskStatus');
-          const rCard = document.getElementById('cardRiskCircuit');
-          if (rBadge) {
-            rBadge.textContent = isTriggered ? 'TRIGGERED' : 'HEALTHY';
-            rBadge.className = `kpi-status-badge ${isTriggered ? 'badge-red' : 'badge-green'}`;
-          }
-          if (rCard) {
-            rCard.className = `kpi-card ${isTriggered ? 'state-danger' : 'state-running'}`;
-          }
-
-          const streak = risk.consecutive_losses ?? 0;
-          const maxStreak = risk.max_consecutive_losses ?? 3;
-          document.getElementById('valLossStreak').textContent = `${streak} / ${maxStreak} Losses`;
-
-          const ddVal = risk.drawdown_pct != null ? (risk.drawdown_pct * 100).toFixed(2) : (risk.max_drawdown_pct || 0).toFixed(1);
-          document.getElementById('valMaxDd').textContent = `${ddVal}%`;
-        }
-
-        // 3. Paper Portfolio Stats
-        const port = await apiCall('/api/stats').catch(() => null);
-        if (port) {
-          const cap = Number(port.capital ?? port.total_equity ?? port.current_capital ?? port.total_capital ?? 100000);
-          document.getElementById('valTotalCapital').textContent = `₹${cap.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-          const maxOpen = port.max_open_positions ?? risk?.max_open_positions ?? auto?.status?.max_positions ?? 5;
-          const buckets = port.slot_buckets || risk?.slot_buckets;
-          if (buckets && buckets.equity && buckets.global) {
-            document.getElementById('valOpenTrades').textContent = `${port.open_trades ?? 0} total · NSE ${buckets.equity.open}/${buckets.equity.max} · Global ${buckets.global.open}/${buckets.global.max}`;
-          } else {
-            document.getElementById('valOpenTrades').textContent = `${port.open_trades ?? 0} / ${maxOpen} max`;
-          }
-          document.getElementById('valWinRate').textContent = `${(port.win_rate || 0).toFixed(1)}%`;
-
-          const pnlEl = document.getElementById('valDailyPnl');
-          if (pnlEl && port.total_pnl != null) {
-            const pnl = Number(port.total_pnl);
-            pnlEl.textContent = (pnl >= 0 ? '+' : '') + `₹${pnl.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-            pnlEl.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
-          }
-        }
-
-        // 4. System Health
-        const health = await apiCall('/api/health').catch(() => null);
-        if (health) {
-          const uptimeSec = health.uptime_seconds ?? health.uptime_sec ?? 0;
-          const uptimeStr = uptimeSec > 3600
-            ? `${(uptimeSec / 3600).toFixed(1)}h`
-            : uptimeSec > 60
-              ? `${Math.floor(uptimeSec / 60)}m`
-              : `${Math.floor(uptimeSec)}s`;
-          document.getElementById('valSysUptime').textContent = uptimeStr;
-          document.getElementById('valSymbolsLoaded').textContent = health.symbols_loaded || 0;
-          const rssEl = document.getElementById('valSysRss');
-          if (rssEl) {
-            const rss = health.memory_rss_mb;
-            if (typeof rss === 'number' && Number.isFinite(rss)) {
-              rssEl.textContent = `${rss.toFixed(1)} MB`;
-              rssEl.style.color = rss >= 470 ? 'var(--red)' : (rss >= 430 ? 'var(--yellow)' : 'var(--green)');
+        if (_snapshotAvailable) {
+          try {
+            const snap = await apiCall(
+              isManual ? '/api/admin/snapshot?force=true' : '/api/admin/snapshot',
+              'GET',
+              null,
+              1,
+              { forceRefresh: isManual, background: isBg }
+            );
+            const tEl = document.getElementById('adminTransportMode');
+            if (tEl) tEl.textContent = snap.cache_hit ? 'Snapshot (cached)' : 'Snapshot';
+            _lastSnapshotMeta = {
+              fetched_at_utc: snap.fetched_at_utc,
+              cache_hit: snap.cache_hit,
+              errors: snap.errors || {},
+              memory_rss_mb: snap.health?.memory_rss_mb ?? null,
+              db_connected: snap.health?.database?.connected ?? null,
+            };
+            _applyAutonomousCard(snap.autonomous);
+            _applyRiskCard(snap.risk);
+            _applyStatsCard(snap.stats, snap.risk, snap.autonomous);
+            _applyHealthCard(snap.health);
+            if (snap.market_control) {
+              _lastMarketControlStatus = snap.market_control;
+              const btn6A = document.getElementById('btnToggleSection6A');
+              if (btn6A) btn6A.textContent = snap.market_control.crypto_forex_enabled ? 'Unlock Focus Mode' : 'Enable Section 6A Lock';
+              const ctxFocusEl = document.getElementById('ctxFocus');
+              if (ctxFocusEl) ctxFocusEl.textContent = (snap.market_control.effective_mode || 'ALL').toUpperCase();
+            }
+            _applyMarketFocusPayload(snap.market_focus);
+            _applyRuntimeControlsPayload(snap.runtime_controls);
+            renderServerAuditTrail(snap.audit_trail);
+            const lsEl = document.getElementById('adminLastSync');
+            if (lsEl) lsEl.textContent = _fmtAdminIst(snap.fetched_at_utc || new Date().toISOString());
+            return;
+          } catch (snapErr) {
+            if (snapErr.status === 404) {
+              _snapshotAvailable = false;
+              const tEl = document.getElementById('adminTransportMode');
+              if (tEl) tEl.textContent = 'Legacy (no snapshot)';
+              logMessage('Snapshot endpoint not deployed yet (404) — falling back to sequential legacy reads.', 'warn');
             } else {
-              rssEl.textContent = 'N/A';
-              rssEl.style.color = 'var(--text-dim)';
+              throw snapErr;
             }
           }
-          const isDbOk = Boolean(health.database?.connected ?? health.db_connected);
-          const dbEl = document.getElementById('valDbStatus');
-          if (dbEl) {
-            dbEl.textContent = isDbOk ? 'Supabase OK' : 'Degraded';
-            dbEl.style.color = isDbOk ? 'var(--green)' : 'var(--red)';
-          }
         }
 
-        // 5. Section 6A Market Control Status
-        const mc = await apiCall('/api/market-control/status').catch(() => null);
-        if (mc) {
-          _lastMarketControlStatus = mc;
-          const btn6A = document.getElementById('btnToggleSection6A');
-          if (btn6A) {
-            btn6A.textContent = mc.crypto_forex_enabled ? 'Unlock Focus Mode' : 'Enable Section 6A Lock';
-          }
-          const ctxFocusEl = document.getElementById('ctxFocus');
-          if (ctxFocusEl) {
-            ctxFocusEl.textContent = (mc.effective_mode || 'ALL').toUpperCase();
-          }
-        }
-
-        // 6. Market Mood & Confluence Strip
-        const moodData = await apiCall('/api/market/mood').catch(() => null);
-        if (moodData) {
-          const mood = moodData.mood || 'NEUTRAL';
-          const score = Number(moodData.score ?? 50).toFixed(1);
-          const moodEl = document.getElementById('ctxMood');
-          if (moodEl) {
-            moodEl.textContent = `${mood} (${score}/100)`;
-            moodEl.style.color = mood === 'BULLISH' ? 'var(--green)' : (mood === 'BEARISH' ? 'var(--red)' : 'var(--yellow)');
-          }
-
-          const breadth = moodData.breadth;
-          const breadthEl = document.getElementById('ctxBreadth');
-          if (breadthEl && breadth) {
-            breadthEl.textContent = `${breadth.gainers ?? 0} Adv / ${breadth.losers ?? 0} Dec`;
-          }
-
-          const sectorPct = Number(moodData.sector_avg_pct || 0);
-          const sectorEl = document.getElementById('ctxSector');
-          if (sectorEl) {
-            sectorEl.textContent = (sectorPct >= 0 ? '+' : '') + `${sectorPct.toFixed(2)}%`;
-            sectorEl.style.color = sectorPct >= 0 ? 'var(--green)' : 'var(--red)';
-          }
-
-          const regimeEl = document.getElementById('ctxRegime');
-          if (regimeEl) {
-            regimeEl.textContent = mood === 'BULLISH' ? 'TRENDING (BULL)' : (mood === 'BEARISH' ? 'TRENDING (BEAR)' : 'RANGING / MIXED');
-          }
-        }
-
-        // 7. Market Ecosystem & Active Focus Controls
+        // Legacy fallback ONLY if /api/admin/snapshot returns 404 during rolling deploy
+        const auto = await apiCall('/api/autonomous/status', 'GET', null, 0, { background: isBg }).catch(() => null);
+        _applyAutonomousCard(auto);
+        const risk = await apiCall('/api/risk/state', 'GET', null, 0, { background: isBg }).catch(() => null);
+        _applyRiskCard(risk);
+        const port = await apiCall('/api/stats', 'GET', null, 0, { background: isBg }).catch(() => null);
+        _applyStatsCard(port, risk, auto);
+        const health = await apiCall('/api/health', 'GET', null, 0, { background: isBg }).catch(() => null);
+        _applyHealthCard(health);
         await loadMarketFocusControls();
-
+        await loadRuntimeControls();
+        const lsEl = document.getElementById('adminLastSync');
+        if (lsEl) lsEl.textContent = _fmtAdminIst(new Date().toISOString());
       } catch (err) {
-        logMessage(`Telemetry poll failed: ${err.message}`, 'warn');
+        if (!err.backoffSkipped && err.status !== 429) {
+          logMessage(`Telemetry poll failed: ${err.message}`, 'warn');
+        }
       } finally {
         _telemetryInFlight = false;
       }
     }
 
-    let _telemetryInFlight = false;
-    let _operatorInFlight = false;
-    let _telemetryLoopStarted = false;
+    function _restartAdminPollTimer() {
+      if (_adminPollTimer) { clearInterval(_adminPollTimer); _adminPollTimer = null; }
+      if (_adminPollIntervalMs <= 0) return;
+      _adminPollTimer = setInterval(() => {
+        if (document.hidden || _telemetryInFlight || Date.now() < _rateLimitUntilMs) return;
+        fetchAllTelemetry({ isManual: false });
+      }, _adminPollIntervalMs);
+    }
+
+    function setAdminPollCadence(val) {
+      const n = parseInt(String(val), 10);
+      _adminPollIntervalMs = Number.isFinite(n) && n >= 0 ? n : 30000;
+      _restartAdminPollTimer();
+      logMessage(_adminPollIntervalMs > 0 ? `Auto-refresh set to ${_adminPollIntervalMs / 1000}s.` : 'Auto-refresh paused.', 'info');
+    }
+
+    async function manualAdminSync() {
+      _tabLoadedAt[_activeAdminTab] = 0;
+      await fetchAllTelemetry({ isManual: true });
+      await _ensureTabLoaded(_activeAdminTab, true);
+    }
+
     function startTelemetryLoop() {
       if (_telemetryLoopStarted) return;
       _telemetryLoopStarted = true;
-      fetchAllTelemetry();
-      loadTelegramCenter();
-      loadOperatorPanels();
-      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
-      autoRefreshTimer = setInterval(() => {
-        if (document.hidden || _telemetryInFlight) return;
-        fetchAllTelemetry();
-      }, 8000);
-      // Operator panels hit heavier endpoints (valuation refresh, model/DB reads),
-      // so they poll on a slower cadence than the KPI strip.
-      if (operatorRefreshTimer) clearInterval(operatorRefreshTimer);
-      operatorRefreshTimer = setInterval(() => {
-        if (document.hidden || _operatorInFlight) return;
-        loadOperatorPanels();
-      }, 20000);
+      let savedTab = 'overview';
+      try { savedTab = sessionStorage.getItem('tradeai_admin_tab') || 'overview'; } catch (_) {}
+      switchAdminTab(savedTab, true);
+      _startIdleWatcher();
+      fetchAllTelemetry({ isManual: true }).then(() => _ensureTabLoaded(savedTab, false));
+      _restartAdminPollTimer();
     }
 
     // ── Confirmation Modal Handlers ──────────────────────────
@@ -2152,8 +2869,8 @@
       if (!adminKey) return;
       try {
         const [ov, ob] = await Promise.all([
-          _rawApiCall('/api/admin/telegram/overview', 'GET'),
-          _rawApiCall('/api/admin/telegram/outbox?limit=30', 'GET'),
+          apiCall('/api/admin/telegram/overview'),
+          apiCall('/api/admin/telegram/outbox?limit=30'),
         ]);
         const conn = ov.connection || {};
         const strip = document.getElementById('tgConnStrip');
@@ -2291,11 +3008,48 @@
     function _highlightFocusButton(mode) {
       document.querySelectorAll('#focusBtnGroup .btn-focus-opt').forEach(btn => {
         const isSelected = btn.getAttribute('data-focus') === mode;
-        btn.style.background = isSelected ? 'var(--accent-brand-soft, rgba(34, 211, 238, 0.14))' : 'rgba(148, 163, 184, 0.04)';
-        btn.style.borderColor = isSelected ? 'var(--accent)' : 'var(--border)';
-        btn.style.boxShadow = 'none';
-        btn.style.color = isSelected ? 'var(--accent)' : 'var(--text-muted)';
+        btn.classList.toggle('is-selected', isSelected);
       });
+    }
+
+    function renderMarketFocusDiff() {
+      const el = document.getElementById('focusDiffPreview');
+      if (!el) return;
+      if (!_lastLiveFocusState) {
+        el.textContent = 'Live state not loaded yet.';
+        _controlsDirty = false;
+        _updateDirtyDots();
+        return;
+      }
+      const next = {
+        nse_enabled: Boolean(document.getElementById('chkEnableNse')?.checked),
+        crypto_enabled: Boolean(document.getElementById('chkEnableCrypto')?.checked),
+        forex_enabled: Boolean(document.getElementById('chkEnableForex')?.checked),
+        commodity_enabled: Boolean(document.getElementById('chkEnableCommodity')?.checked),
+      };
+      const labels = [
+        ['nse_enabled', 'NSE'],
+        ['crypto_enabled', 'CRYPTO'],
+        ['forex_enabled', 'FOREX'],
+        ['commodity_enabled', 'COMMODITY'],
+      ];
+      const diffs = [];
+      const turningOff = [];
+      labels.forEach(([k, name]) => {
+        const prev = Boolean(_lastLiveFocusState[k]);
+        if (prev !== next[k]) {
+          diffs.push(`${name}: ${prev ? 'ON' : 'OFF'} → ${next[k] ? 'ON' : 'OFF'}`);
+          if (prev && !next[k]) turningOff.push(name);
+        }
+      });
+      _controlsDirty = diffs.length > 0;
+      _updateDirtyDots();
+      if (!diffs.length) {
+        el.textContent = 'No pending changes from live server state.';
+      } else {
+        const evictNote = turningOff.length ? ` · Will evict caches for [${turningOff.join(', ')}]` : '';
+        el.textContent = `Pending diff: ${diffs.join(' · ')}${evictNote}`;
+      }
     }
 
     function onAssetCheckboxChange() {
@@ -2310,6 +3064,7 @@
       if (summary) summary.textContent = info.text;
       const btn = document.getElementById('btnApplyMarketFocus');
       if (btn) btn.disabled = info.count === 0;
+      renderMarketFocusDiff();
     }
 
     function selectFocusMode(mode, preserveCheckboxes = false) {
@@ -2354,54 +3109,23 @@
       if (summary) summary.textContent = info.text;
       const btn = document.getElementById('btnApplyMarketFocus');
       if (btn) btn.disabled = info.count === 0;
+      renderMarketFocusDiff();
     }
 
     async function loadMarketFocusControls() {
       try {
         const res = await apiCall('/api/market-control/focus');
         if (res && typeof res === 'object') {
-          const focus = res.active_focus || 'all';
-          const nseOn = res.nse_enabled !== false;
-          const cryptoOn = res.crypto_enabled !== false;
-          const forexOn = res.forex_enabled !== false;
-          const commOn = res.commodity_enabled !== false;
-
-          const chkNse = document.getElementById('chkEnableNse');
-          const chkCrypto = document.getElementById('chkEnableCrypto');
-          const chkForex = document.getElementById('chkEnableForex');
-          const chkComm = document.getElementById('chkEnableCommodity');
-          if (chkNse) chkNse.checked = nseOn;
-          if (chkCrypto) chkCrypto.checked = cryptoOn;
-          if (chkForex) chkForex.checked = forexOn;
-          if (chkComm) chkComm.checked = commOn;
-
-          selectFocusMode(focus, true);
-
-          const info = _focusSummaryFromChecks(nseOn, cryptoOn, forexOn, commOn);
-          const badge = document.getElementById('marketFocusActiveBadge');
-          if (badge) {
-            badge.textContent = `Active: ${info.label}`;
-            if (focus === 'crypto') {
-              badge.style.background = 'rgba(245, 158, 11, 0.15)';
-              badge.style.color = '#f59e0b';
-              badge.style.borderColor = 'rgba(245, 158, 11, 0.3)';
-            } else if (focus === 'nse') {
-              badge.style.background = 'rgba(59, 130, 246, 0.15)';
-              badge.style.color = '#60a5fa';
-              badge.style.borderColor = 'rgba(59, 130, 246, 0.3)';
-            } else if (focus === 'forex') {
-              badge.style.background = 'rgba(168, 85, 247, 0.15)';
-              badge.style.color = '#c084fc';
-              badge.style.borderColor = 'rgba(168, 85, 247, 0.3)';
-            } else {
-              badge.style.background = 'rgba(16, 185, 129, 0.15)';
-              badge.style.color = '#10b981';
-              badge.style.borderColor = 'rgba(16, 185, 129, 0.3)';
-            }
+          if (res.degraded) {
+            logMessage('Market focus endpoint returned degraded fallback — keeping last known controls.', 'warn');
+            return;
           }
+          _applyMarketFocusPayload(res);
         }
       } catch (err) {
-        console.warn('Failed to load market focus controls:', err);
+        if (!err.backoffSkipped && err.status !== 429) {
+          logMessage(`Market focus load failed: ${err.message}`, 'warn');
+        }
       }
     }
 
@@ -2432,7 +3156,12 @@
 
       try {
         const res = await apiCall('/api/market-control/focus', 'POST', payload);
-        if (res && res.success) {
+        if (res && res.degraded) {
+          logMessage('Market focus NOT saved: origin returned degraded/rate-limited fallback. Retry shortly.', 'err');
+        } else if (res && res.success) {
+          _controlsDirty = false;
+          _updateDirtyDots();
+          if (res.state) _applyMarketFocusPayload(res.state);
           logMessage(`Market focus updated: ${info.label} (Broadcast live)`, 'ok');
           const ev = res.cache_eviction;
           if (ev && Array.isArray(ev.evicted_markets) && ev.evicted_markets.length > 0) {
@@ -2447,12 +3176,19 @@
               logMessage('Restart server to reclaim OS RSS from already-imported NSE ML libraries (XGBoost/LightGBM).', 'info');
             }
           }
-          loadMarketFocusControls();
+          fetchAllTelemetry({ isManual: true });
         } else {
-          logMessage(`Failed to update market focus: ${res?.message || 'Unauthorized'}`, 'err');
+          const reason = res?.error || res?.detail || res?.message || 'Unexpected response (missing success flag)';
+          logMessage(`Failed to update market focus: ${reason}`, 'err');
         }
       } catch (err) {
-        logMessage(`Market focus update error: ${err.message}`, 'err');
+        if (err.status === 429) {
+          logMessage('Market focus update rate-limited (HTTP 429). Wait for cooldown banner and retry.', 'warn');
+        } else if (err.status === 401 || err.status === 403) {
+          logMessage(`Market focus authorization error (HTTP ${err.status}): ${err.message}`, 'err');
+        } else {
+          logMessage(`Market focus update error: ${err.message}`, 'err');
+        }
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Save & Broadcast Focus'; }
       }
@@ -2634,30 +3370,23 @@
       });
 
       host.innerHTML = html.join('');
+      host.querySelectorAll('input[data-knob]').forEach((el) => {
+        el.addEventListener('input', () => {
+          _knobsDirty = Object.keys(collectKnobChanges()).length > 0;
+          _updateDirtyDots();
+        });
+      });
     }
 
     async function loadRuntimeControls() {
       try {
         const res = await apiCall('/api/admin/runtime-controls');
         if (!res) return;
-        renderKillSwitch(res.kill_switch);
-        renderKnobs(res.knobs);
-
-        const meta = res.override_meta || {};
-        const badge = document.getElementById('badgeKnobState');
-        if (badge) {
-          const n = Number(meta.count || 0);
-          badge.textContent = n ? `${n} OVERRIDE${n === 1 ? '' : 'S'}` : 'DEFAULTS';
-          badge.className = `kpi-status-badge ${n ? 'badge-amber' : 'badge-green'}`;
-        }
-        const metaEl = document.getElementById('knobMeta');
-        if (metaEl) {
-          metaEl.textContent = meta.count
-            ? `Overrides active since ${meta.updated_at || 'unknown'} (by ${meta.updated_by || 'unknown'}).`
-            : 'No overrides active — every knob is at its configured default.';
-        }
+        _applyRuntimeControlsPayload(res);
       } catch (e) {
-        logMessage(`Runtime controls load failed: ${e.message}`, 'err');
+        if (!e.backoffSkipped && e.status !== 429) {
+          logMessage(`Runtime controls load failed: ${e.message}`, 'err');
+        }
       }
     }
 
@@ -2691,8 +3420,9 @@
         if (deferred.length) {
           logMessage(`Restart required for: ${deferred.join(', ')}`, 'warn');
         }
-        renderKnobs(res.knobs);
-        await loadRuntimeControls();
+        _knobsDirty = false;
+        _updateDirtyDots();
+        _applyRuntimeControlsPayload(res);
       } catch (e) {
         logMessage(`Knob save rejected: ${e.message}`, 'err');
       }
@@ -2728,12 +3458,13 @@
       return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
     }
 
-    async function loadOpenPositions() {
+    async function loadOpenPositions(force = false) {
       const body = document.getElementById('positionsBody');
       const summaryEl = document.getElementById('positionSummary');
       try {
-        const res = await apiCall('/api/paper/open');
+        const res = await apiCall('/api/paper/open', 'GET', null, 1, { forceRefresh: Boolean(force) });
         const trades = res?.open_trades || [];
+        _lastPositionsSnapshot = trades;
         const summary = res?.summary || {};
 
         if (summaryEl) {
@@ -3033,8 +3764,8 @@
       const mktBody = document.getElementById('adminSixMarketsBody');
       const paEl = document.getElementById('adminPaperAlertsSummary');
       const [lsRes, paRes] = await Promise.allSettled([
-        fetch(`${API}/api/intelligence/learning-status`, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null),
-        fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null),
+        apiCall('/api/intelligence/learning-status'),
+        apiCall('/api/paper-alerts?limit=25'),
       ]);
       const ls = lsRes.status === 'fulfilled' ? lsRes.value : null;
       if (gatesEl) {
@@ -3120,12 +3851,13 @@
       loadAutonomousFeed();
     }
 
-    async function loadAutonomousFeed() {
+    async function loadAutonomousFeed(force = false) {
       const host = document.getElementById('feedList');
       const limit = document.getElementById('feedLimit')?.value || '25';
       try {
-        const res = await apiCall(`/api/autonomous/feed?limit=${encodeURIComponent(limit)}`);
+        const res = await apiCall(`/api/autonomous/feed?limit=${encodeURIComponent(limit)}`, 'GET', null, 1, { forceRefresh: Boolean(force) });
         const rawFeed = res?.feed || [];
+        _lastFeedSnapshot = rawFeed;
         if (!host) return;
         if (!rawFeed.length) {
           host.innerHTML = '<div class="empty-note">No decisions recorded yet.</div>';
@@ -3271,20 +4003,197 @@
       }
     }
 
-    // ── Operator panel orchestrator ──────────────────────────
+    // ── New Governance, Shadow Replay, Data Health & Exports ─
+    function _downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function exportPositionsCsv() {
+      if (!_lastPositionsSnapshot.length) {
+        logMessage('No open positions to export.', 'warn');
+        return;
+      }
+      const cols = ['id', 'symbol', 'direction', 'entry_price', 'stop_loss', 'target', 'current_price', 'unrealized_pnl', 'unrealized_pnl_pct', 'quantity', 'entry_time'];
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const csv = [cols.join(',')].concat(
+        _lastPositionsSnapshot.map((t) => cols.map((c) => esc(t[c])).join(','))
+      ).join('\n');
+      _downloadFile('tradeai_open_positions.csv', csv, 'text/csv;charset=utf-8');
+      logMessage(`Exported ${_lastPositionsSnapshot.length} open position(s) to CSV.`, 'ok');
+    }
+
+    function exportFeedJson() {
+      if (!_lastFeedSnapshot.length) {
+        logMessage('No autonomous feed entries to export.', 'warn');
+        return;
+      }
+      _downloadFile('tradeai_autonomous_feed.json', JSON.stringify(_lastFeedSnapshot, null, 2), 'application/json');
+      logMessage(`Exported ${_lastFeedSnapshot.length} feed entries to JSON.`, 'ok');
+    }
+
+    async function loadAdminGovernance(force = false) {
+      const limitsEl = document.getElementById('govLimitsGrid');
+      const vetoesEl = document.getElementById('govVetoesBody');
+      const benchEl = document.getElementById('govBenchmarkNote');
+      try {
+        const res = await apiCall('/api/admin/governance', 'GET', null, 1, { forceRefresh: Boolean(force) });
+        _lastGovernanceData = res;
+        const pl = res?.price_limits?.portfolio_limits || {};
+        const hb = res?.ml_gates?.batch_heartbeat;
+        const nseOk = res?.ml_gates?.nse?.approved === true;
+        const cryptoOk = res?.ml_gates?.crypto?.approved === true;
+        if (limitsEl) {
+          limitsEl.innerHTML = [
+            miniStat('Max Open Pos', pl.max_open_positions ?? '—'),
+            miniStat('Trade Risk Cap', pl.max_per_trade_risk_pct != null ? `${pl.max_per_trade_risk_pct}%` : '—'),
+            miniStat('BTC/ETH/SOL Cap', pl.max_crypto_cluster_risk_pct != null ? `${pl.max_crypto_cluster_risk_pct}%` : '—'),
+            miniStat('Daily Loss Halt', pl.daily_loss_halt_pct != null ? `${pl.daily_loss_halt_pct}%` : '—'),
+            miniStat('Max Cost R', pl.max_cost_r != null ? `${pl.max_cost_r}R` : '—'),
+            miniStat('ML Gates', `NSE ${nseOk ? 'ON' : 'GATED'} · CR ${cryptoOk ? 'ON' : 'GATED'}`, (nseOk || cryptoOk) ? 'green' : ''),
+            miniStat('Net Exp Required', res?.ml_gates?.require_net_expectancy ? 'YES' : 'NO', 'green'),
+            miniStat('GA ML Heartbeat', hb?.updated_at ? _fmtAdminIst(hb.updated_at) : 'Standby / None'),
+          ].join('');
+        }
+        const buckets = res?.chart_edge_stats?.buckets || [];
+        if (vetoesEl) {
+          if (!buckets.length) {
+            vetoesEl.innerHTML = '<tr><td colspan="8" class="empty-note">No chart_edge_stats buckets found.</td></tr>';
+          } else {
+            vetoesEl.innerHTML = buckets.map((b) => `<tr>
+              <td>${escapeHtml(b.key || '—')}</td>
+              <td>${b.n ?? '—'}</td>
+              <td>${b.wr_pct != null ? `${fmtNum(b.wr_pct, 1)}%` : '—'}</td>
+              <td>${b.avg_cost_r != null ? `${fmtNum(b.avg_cost_r, 3)}R` : '—'}</td>
+              <td class="${pnlClass(b.expectancy_r)}">${b.expectancy_r != null ? `${fmtNum(b.expectancy_r, 4)}R` : '—'}</td>
+              <td>${b.holdout_n ?? '—'} / ${b.holdout_expectancy_r != null ? `${fmtNum(b.holdout_expectancy_r, 4)}R` : '—'}</td>
+              <td>${b.profit_factor != null ? fmtNum(b.profit_factor, 2) : '—'}</td>
+              <td class="${b.veto_no_trade ? 'num-neg' : 'num-pos'}">${b.veto_no_trade ? `NO_TRADE (${escapeHtml(b.veto_reason || 'VETO')})` : 'OPEN'}</td>
+            </tr>`).join('');
+          }
+        }
+        if (benchEl) {
+          const bm = res?.benchmark || {};
+          if (bm.status === 'OK') {
+            const rc = bm.run_card || {};
+            benchEl.textContent = `Benchmark card: OK (${bm.storage || '—'}) · Generated: ${bm.generated_at || '—'} · Schema: ${rc.schema_version || 'run_card_v1'}`;
+          } else {
+            benchEl.textContent = `Benchmark card: ${bm.status || 'DATA_UNAVAILABLE'} — ${bm.message || 'Run Weekly Signal Edge Benchmark on GitHub Actions.'}`;
+          }
+        }
+      } catch (e) {
+        if (!e.backoffSkipped && e.status !== 429 && benchEl) {
+          benchEl.textContent = `Governance load failed: ${e.message}`;
+        }
+      }
+    }
+
+    async function loadAdminShadowReplay(force = false) {
+      const statsEl = document.getElementById('shadowReplayStats');
+      const noteEl = document.getElementById('shadowReplayNote');
+      try {
+        const res = await apiCall('/api/analytics/shadow-replay', 'GET', null, 1, { forceRefresh: Boolean(force) });
+        _lastShadowReplayData = res;
+        const fd = res?.first_divergence || {};
+        const alerts = fd.paper_alerts || {};
+        const ledger = fd.closed_ledger || {};
+        if (statsEl) {
+          const aTop = alerts.by_reason ? Object.entries(alerts.by_reason).map(([k, v]) => `${k}:${v?.count ?? v}`).slice(0, 2).join(' · ') : '—';
+          const lTop = ledger.by_reason ? Object.entries(ledger.by_reason).map(([k, v]) => `${k}:${v?.count ?? v}`).slice(0, 2).join(' · ') : '—';
+          statsEl.innerHTML = [
+            miniStat('Paper Alerts N', alerts.total_closed ?? alerts.total ?? '—'),
+            miniStat('Alert Div Reasons', aTop || '—'),
+            miniStat('Ledger Closed N', ledger.total_closed ?? ledger.total ?? '—'),
+            miniStat('Ledger Div Reasons', lTop || '—'),
+          ].join('');
+        }
+        if (noteEl) {
+          const flag = (alerts.total_closed ?? 0) < 30 ? 'LIMITED_SAMPLE (<30 paper alerts) · ' : '';
+          noteEl.textContent = `${flag}Source: /api/analytics/shadow-replay · Read-only forensic divergence summary.`;
+        }
+      } catch (e) {
+        if (!e.backoffSkipped && e.status !== 429 && noteEl) {
+          noteEl.textContent = `Shadow replay load failed: ${e.message}`;
+        }
+      }
+    }
+
+    async function loadAdminDataHealth(force = false) {
+      const body = document.getElementById('feedHealthBody');
+      if (!body) return;
+      try {
+        const res = await apiCall('/api/system/data-health', 'GET', null, 1, { forceRefresh: Boolean(force) });
+        _lastDataHealthData = res;
+        const rows = [];
+        const skip = new Set(['ok', 'timestamp', 'overall_status']);
+        Object.entries(res || {}).forEach(([k, v]) => {
+          if (skip.has(k) || !v || typeof v !== 'object') return;
+          const st = String(v.status || v.freshness_status || 'UNKNOWN').toUpperCase();
+          const fresh = String(v.freshness_status || v.data_status || v.source || v.provider || '—');
+          const age = v.age_seconds != null ? `${Math.round(Number(v.age_seconds))}s` : (v.delay_seconds != null ? `${Math.round(Number(v.delay_seconds))}s` : '—');
+          const isFallback = /FALLBACK|STALE|UNAVAILABLE|DEGRADED/i.test(`${st} ${fresh}`);
+          const detail = v.error || v.message || (v.signal_count != null ? `${v.signal_count} signals` : (v.count != null ? `${v.count} items` : '—'));
+          rows.push(`<tr>
+            <td>${escapeHtml(k)}</td>
+            <td class="${isFallback ? 'num-neg' : 'num-pos'}">${escapeHtml(st)}</td>
+            <td>${escapeHtml(fresh)}</td>
+            <td>${escapeHtml(age)}</td>
+            <td style="white-space:normal;max-width:300px;">${escapeHtml(String(detail))}</td>
+          </tr>`);
+        });
+        body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="5" class="empty-note">No subsystems reported.</td></tr>';
+      } catch (e) {
+        if (!e.backoffSkipped && e.status !== 429) {
+          body.innerHTML = `<tr><td colspan="5" class="empty-note">Data health unavailable: ${escapeHtml(e.message)}</td></tr>`;
+        }
+      }
+    }
+
+    function updateManualTradePreview() {
+      const sym = (document.getElementById('mtSymbol')?.value || '').trim().toUpperCase();
+      const dir = (document.getElementById('mtDirection')?.value || 'LONG').toUpperCase();
+      const entry = readNum('mtEntry');
+      const stop = readNum('mtStop');
+      const target = readNum('mtTarget');
+      const out = document.getElementById('manualTradePreview');
+      _positionsDraftDirty = Boolean(sym || entry > 0 || stop > 0 || target > 0);
+      _updateDirtyDots();
+      if (!out) return;
+      if (!sym || entry <= 0 || stop <= 0 || target <= 0) {
+        out.textContent = 'Pre-check: enter symbol, entry, SL & TP to preview R:R and BTC/ETH/SOL cluster-cap notice.';
+        out.style.color = 'var(--text-muted)';
+        return;
+      }
+      const geomOk = dir === 'LONG' ? (stop < entry && target > entry) : (target < entry && entry < stop);
+      if (!geomOk) {
+        out.textContent = `Invalid ${dir} geometry (${dir === 'LONG' ? 'stop < entry < target' : 'target < entry < stop'}).`;
+        out.style.color = 'var(--red)';
+        return;
+      }
+      const riskPct = (Math.abs(entry - stop) / entry) * 100;
+      const rr = Math.abs(target - entry) / Math.abs(entry - stop);
+      const isCluster = /^(BTC|ETH|SOL)(\/|-|$)/.test(sym);
+      const warns = [];
+      if (rr < 1.5) warns.push(`R:R ${fmtNum(rr, 2)} < 1.50x min`);
+      if (isCluster) warns.push('Crypto cluster cap: BTC/ETH/SOL combined same-dir risk <= 1.0%');
+      out.textContent = `Pre-check: R:R 1:${fmtNum(rr, 2)} · Stop dist ${fmtNum(riskPct, 2)}%${warns.length ? ' · ' + warns.join(' · ') : ' · OK'}`;
+      out.style.color = rr < 1.5 ? 'var(--warn-text, var(--yellow))' : 'var(--green)';
+    }
+
+    // ── Operator panel orchestrator (on-demand / single-flight) ─
     async function loadOperatorPanels() {
-      if (_operatorInFlight) return;
+      if (_operatorInFlight || Date.now() < _rateLimitUntilMs) return;
       _operatorInFlight = true;
       try {
-        await Promise.allSettled([
-          loadRuntimeControls(),
-          loadOpenPositions(),
-          loadModelBundle(),
-          loadRetrainJobs(),
-          loadLearningPanels(),
-          loadAutonomousFeed(),
-          refreshShoonyaAdminCard(),
-        ]);
+        await fetchAllTelemetry({ isManual: false });
+        await _ensureTabLoaded(_activeAdminTab, false);
       } finally {
         _operatorInFlight = false;
       }
@@ -3293,6 +4202,10 @@
     // ── Auto-Resume Session ──────────────────────────────────
     window.addEventListener('DOMContentLoaded', async () => {
       _initAdminEnvAndTheme();
+      ['mtSymbol', 'mtDirection', 'mtEntry', 'mtStop', 'mtTarget'].forEach((id) => {
+        document.getElementById(id)?.addEventListener('input', updateManualTradePreview);
+        document.getElementById(id)?.addEventListener('change', updateManualTradePreview);
+      });
       if (!adminKey) return;
       if (_adminKeyFromSession) {
         document.getElementById('authGate').style.display = 'none';
@@ -3310,6 +4223,8 @@
           document.getElementById('authGate').style.display = 'none';
           logMessage('Resumed & verified operator session from shared storage.', 'info');
           startTelemetryLoop();
+        } else if (res.status === 429) {
+          _triggerRateLimitBackoff(res.headers.get('retry-after'), 'session boot');
         } else {
           handleLogout();
         }

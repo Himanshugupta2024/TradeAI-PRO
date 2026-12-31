@@ -904,6 +904,42 @@ async function runTests() {
     assert.ok(legacyOffCalls.some((u) => u === 'https://trading-ml-8umr.onrender.com/health/live'));
     console.log('✓ Test 21 passed.');
 
+    // ------------------------------------------------------------------------
+    // Test 22: POST /api/market-control/focus 429 stays 429 (never fake 200)
+    //          and market-control routes are excluded from edge caching
+    // ------------------------------------------------------------------------
+    console.log('Test 22: Market focus/toggle bypass edge cache, status stays warmable, and POST 429 never falls back to HTTP 200...');
+    assert.strictEqual(isPathCacheable('/api/market-control/focus'), false);
+    assert.strictEqual(isPathCacheable('/api/market-control/toggle'), false);
+    assert.strictEqual(isPathCacheable('/api/market-control/status'), true);
+
+    const mcFallback = getDegradedFallbackResponse('/api/market-control/focus');
+    assert.ok(mcFallback, 'GET degraded fallback for market-control/focus still exists');
+    const mcFallbackBody = await mcFallback.json();
+    assert.strictEqual(mcFallbackBody.status, 'degraded');
+    assert.strictEqual(mcFallbackBody.degraded, true);
+    assert.strictEqual(mcFallbackBody.nse_enabled, null);
+    assert.strictEqual(mcFallbackBody.commodity_enabled, null);
+
+    globalThis.fetch = async () => new Response('<html>rate limited</html>', {
+      status: 429,
+      headers: { 'Content-Type': 'text/html', 'Retry-After': '15' },
+    });
+    const postRes = await worker.fetch(
+      new Request('https://edge.test/api/market-control/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Key': 'test' },
+        body: JSON.stringify({ active_focus: 'all', nse_enabled: false, crypto_enabled: true, forex_enabled: true, commodity_enabled: true }),
+      }),
+      {},
+      {}
+    );
+    assert.strictEqual(postRes.status, 429, 'POST 429 must stay 429 and never be turned into fake HTTP 200 edge_fallback');
+    assert.strictEqual(postRes.headers.get('Retry-After'), '15');
+    const postBody = await postRes.json();
+    assert.strictEqual(postBody.status, 429);
+    console.log('✓ Test 22 passed.');
+
   } finally {
     // Restore global fetch and caches
     globalThis.fetch = originalGlobalFetch;

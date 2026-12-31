@@ -58,7 +58,7 @@ def test_runtime_controls_payload_shape(client):
 
 
 def test_admin_page_renders_operator_panels(client):
-    """The seven operator modules must ship in the served HTML, not just in git."""
+    """The operator and governance modules must ship in the served HTML, not just in git."""
     html = client.get("/admin").text
     for marker in [
         "id=\"knobContainer\"",
@@ -71,8 +71,58 @@ def test_admin_page_renders_operator_panels(client):
         "id=\"manualTradeResult\"",
         "id=\"killSwitchCard\"",
         "id=\"killSwitchHeadline\"",
+        "id=\"adminTabsNav\"",
+        "id=\"rateLimitBanner\"",
+        "id=\"reunlockBanner\"",
+        "id=\"focusDiffPreview\"",
+        "id=\"governancePanel\"",
+        "id=\"shadowReplayPanel\"",
+        "id=\"feedHealthPanel\"",
+        "id=\"serverAuditBody\"",
     ]:
         assert marker in html, f"missing panel anchor {marker}"
+    assert "₹10,00,000</div>" not in html, "hardcoded ₹10,00,000 placeholder must not appear on #valTotalCapital"
+
+
+def test_admin_snapshot_and_governance_auth_and_shape(client, monkeypatch):
+    """Snapshot & governance endpoints enforce admin key when configured and return no-store JSON."""
+    monkeypatch.setenv("ADMIN_API_KEY", "test-admin-snap-secret")
+
+    for path in ("/api/admin/snapshot", "/api/admin/governance"):
+        assert client.get(path).status_code == 401, f"{path} must return 401 without key"
+        assert client.get(path, headers={"X-Admin-Key": "wrong"}).status_code == 403, f"{path} must return 403 with wrong key"
+
+    snap_res = client.get("/api/admin/snapshot?force=true", headers={"X-Admin-Key": "test-admin-snap-secret"})
+    assert snap_res.status_code == 200
+    assert "no-store" in snap_res.headers.get("cache-control", "").lower()
+    snap = snap_res.json()
+    for key in (
+        "autonomous",
+        "risk",
+        "stats",
+        "health",
+        "market_control",
+        "market_focus",
+        "runtime_controls",
+        "models_summary",
+        "data_health_summary",
+        "audit_trail",
+        "fetched_at_utc",
+    ):
+        assert key in snap, f"snapshot missing key {key}"
+
+    gov_res = client.get("/api/admin/governance", headers={"X-Admin-Key": "test-admin-snap-secret"})
+    assert gov_res.status_code == 200
+    assert "no-store" in gov_res.headers.get("cache-control", "").lower()
+    gov = gov_res.json()
+    assert gov["read_only"] is True
+    assert gov["paper_only"] is True
+    assert gov["ml_gates"]["require_net_expectancy"] is True
+    assert gov["price_limits"]["portfolio_limits"]["max_crypto_cluster_risk_pct"] == 1.0
+    assert len(gov["chart_edge_stats"]["buckets"]) >= 1
+    raw_gov = gov_res.text.lower()
+    assert "test-admin-snap-secret" not in raw_gov
+    assert "telegram_bot_token" not in raw_gov
 
 
 def test_admin_protected_endpoints_require_key(client):

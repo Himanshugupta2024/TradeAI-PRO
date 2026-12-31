@@ -144,7 +144,16 @@ def verify_operator_password(password: str, client_id: str = "global") -> Tuple[
         return False, "Invalid operator credentials."
 
     configured_hash = os.getenv("MARKET_CONTROL_PASSWORD_HASH", "").strip()
-    admin_key = os.getenv("ADMIN_API_KEY", "").strip()
+    admin_key = ""
+    try:
+        from config import settings as _cfg
+        admin_key = (getattr(_cfg, "ADMIN_API_KEY", "") or "").strip()
+        if not configured_hash:
+            configured_hash = (getattr(_cfg, "MARKET_CONTROL_PASSWORD_HASH", "") or "").strip()
+    except Exception:
+        pass
+    if not admin_key:
+        admin_key = os.getenv("ADMIN_API_KEY", "").strip()
 
     if not configured_hash and not admin_key:
         _record_failed_attempt(client_id)
@@ -571,10 +580,20 @@ def set_market_focus_state(
 
         mc_state = get_market_control_state()
         if mc_state.get("crypto_forex_enabled") != is_cf_active:
+            mc_audit = list(mc_state.get("audit_log") or [])
+            mc_audit.append({
+                "action": "SYNC_FROM_MARKET_FOCUS",
+                "state": is_cf_active,
+                "active_focus": active_focus,
+                "timestamp": now_iso,
+                "operator": operator,
+                "reason": reason or f"Synced with market focus {active_focus.upper()}",
+            })
             mc_state["crypto_forex_enabled"] = is_cf_active
             mc_state["version"] = mc_state.get("version", 1) + 1
             mc_state["updated_at"] = now_iso
             mc_state["updated_by"] = operator
+            mc_state["audit_log"] = mc_audit[-20:]
             set_runtime_state(STATE_KEY, mc_state)
 
         return True, f"Market focus successfully updated to {active_focus.upper()}.", updated_payload

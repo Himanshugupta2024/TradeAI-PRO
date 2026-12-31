@@ -123,11 +123,16 @@ async def toggle_market_control_route(
                 is_auth = True
 
         if not is_auth:
+            code = "AUTH_REQUIRED" if not candidate_key else "INVALID_KEY"
+            msg = "Operator authorization required to disable Crypto / Forex processing."
             return JSONResponse(
                 status_code=403,
                 content={
                     "success": False,
-                    "message": "Operator authorization required to disable Crypto / Forex processing.",
+                    "code": code,
+                    "error": msg,
+                    "detail": msg,
+                    "message": msg,
                     "state": None,
                 }
             )
@@ -141,15 +146,31 @@ async def toggle_market_control_route(
         reason=req.reason or "",
     )
     invalidate_autonomous_status_cache()
-    status_code = 200 if success else (403 if any(w in message for w in ["Invalid", "Password", "lockout", "unconfigured", "blocked"]) else 400)
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "success": success,
-            "message": message,
-            "state": state,
-        }
-    )
+    if success:
+        status_code = 200
+        err_code = None
+    elif "lockout" in message.lower():
+        status_code = 429
+        err_code = "LOCKED_OUT"
+    elif "blocked" in message.lower():
+        status_code = 409
+        err_code = "OPEN_POSITIONS_BLOCK"
+    elif any(w in message for w in ["Invalid", "Password", "unconfigured"]):
+        status_code = 403
+        err_code = "INVALID_KEY"
+    else:
+        status_code = 400
+        err_code = "VALIDATION_ERROR"
+    content = {
+        "success": success,
+        "message": message,
+        "state": state,
+    }
+    if not success:
+        content["code"] = err_code
+        content["error"] = message
+        content["detail"] = message
+    return JSONResponse(status_code=status_code, content=content)
 
 
 # ── Market Focus & Asset Class Selector ──────────────────────────────────────
@@ -204,11 +225,16 @@ async def update_market_focus_route(
             is_auth = True
 
     if not is_auth:
+        code = "AUTH_REQUIRED" if not candidate_key else "INVALID_KEY"
+        msg = "Operator authorization required to update market focus configuration."
         return JSONResponse(
             status_code=403,
             content={
                 "success": False,
-                "message": "Operator authorization required to update market focus configuration.",
+                "code": code,
+                "error": msg,
+                "detail": msg,
+                "message": msg,
                 "state": None,
             }
         )
@@ -239,15 +265,17 @@ async def update_market_focus_route(
 
     invalidate_autonomous_status_cache()
     status_code = 200 if success else 400
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "success": success,
-            "message": message,
-            "state": state,
-            "cache_eviction": cache_eviction,
-        }
-    )
+    content = {
+        "success": success,
+        "message": message,
+        "state": state,
+        "cache_eviction": cache_eviction,
+    }
+    if not success:
+        content["code"] = "VALIDATION_ERROR"
+        content["error"] = message
+        content["detail"] = message
+    return JSONResponse(status_code=status_code, content=content)
 
 
 # ── Telegram Alert Endpoints ──────────────────────────────────────────────────
@@ -375,6 +403,9 @@ _AUTONOMOUS_STATUS_CACHE: Optional[Dict[str, Any]] = None
 _AUTONOMOUS_STATUS_CACHE_TS: float = 0.0
 _AUTONOMOUS_STATUS_LOCK: Optional[asyncio.Lock] = None
 _AUTONOMOUS_STATUS_TTL_SEC: float = 10.0
+_ADMIN_SNAPSHOT_CACHE: Optional[Dict[str, Any]] = None
+_ADMIN_SNAPSHOT_CACHE_TS: float = 0.0
+_ADMIN_SNAPSHOT_TTL_SEC: float = 5.0
 _last_manual_cycle_dispatch_time: float = 0.0
 
 
@@ -387,8 +418,11 @@ def _get_autonomous_status_lock() -> asyncio.Lock:
 
 def invalidate_autonomous_status_cache() -> None:
     global _AUTONOMOUS_STATUS_CACHE, _AUTONOMOUS_STATUS_CACHE_TS
+    global _ADMIN_SNAPSHOT_CACHE, _ADMIN_SNAPSHOT_CACHE_TS
     _AUTONOMOUS_STATUS_CACHE = None
     _AUTONOMOUS_STATUS_CACHE_TS = 0.0
+    _ADMIN_SNAPSHOT_CACHE = None
+    _ADMIN_SNAPSHOT_CACHE_TS = 0.0
 
 
 def _fetch_autonomous_status_sync():
@@ -1294,6 +1328,7 @@ async def update_runtime_controls(payload: RuntimeKnobUpdateRequest):
     if not ok:
         raise HTTPException(status_code=400, detail=message)
 
+    invalidate_autonomous_status_cache()
     applied_live = sorted(
         name for name in (payload.values or {}) if KNOB_SPECS.get(name, {}).get("live")
     )
@@ -1323,6 +1358,7 @@ async def reset_runtime_controls(payload: RuntimeKnobResetRequest | None = None)
     if not ok:
         raise HTTPException(status_code=500, detail=message)
 
+    invalidate_autonomous_status_cache()
     status_payload = await asyncio.to_thread(get_runtime_controls_status)
     return {"status": "ok", "message": message, **status_payload}
 
@@ -1346,6 +1382,7 @@ async def toggle_kill_switch(payload: KillSwitchRequest):
     if not ok:
         raise HTTPException(status_code=500, detail=message)
 
+    invalidate_autonomous_status_cache()
     status_payload = await asyncio.to_thread(get_runtime_controls_status)
     return {"status": "ok", "message": message, **status_payload}
 
@@ -1515,6 +1552,322 @@ async def admin_telegram_target_test(payload: TelegramTargetTestRequest):
         cooldown_minutes=0,
     )
     return {"status": "ok" if res.get("sent") else res.get("status", "error"), "target": tgt, **res}
+
+
+# ── Batched Admin Snapshot & Read-Only Governance ─────────────────────────────
+def _safe_json_file(rel_path: str) -> Optional[Dict[str, Any]]:
+    from pathlib import Path
+
+    p = Path(ROOT_DIR) / rel_path
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        logger.debug("[AdminGovernance] Failed reading %s: %s", rel_path, exc)
+        return None
+
+
+def _build_admin_snapshot_sync() -> Dict[str, Any]:
+    """Assemble lightweight operator snapshot in one worker thread (zero secrets)."""
+    errors: Dict[str, str] = {}
+    out: Dict[str, Any] = {
+        "status": "ok",
+        "paper_only": True,
+        "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+    # 1. Autonomous status + watchdog
+    try:
+        raw_auto = _fetch_autonomous_status_sync()
+        out["autonomous"] = {
+            "ok": True,
+            "status": raw_auto["daemon_status"],
+            "worker": raw_auto["worker_status"],
+            "lock": raw_auto["lock_info"],
+            "watchdog": raw_auto["watchdog"],
+        }
+    except Exception as exc:
+        errors["autonomous"] = str(exc)
+        out["autonomous"] = None
+
+    # 2. Risk & portfolio stats from authoritative default engine
+    try:
+        engine = svc._get_engine()
+        out["risk"] = engine.get_risk_state()
+    except Exception as exc:
+        errors["risk"] = str(exc)
+        out["risk"] = None
+
+    try:
+        engine = svc._get_engine()
+        stats = engine.get_stats()
+        out["stats"] = stats if isinstance(stats, dict) else None
+    except Exception as exc:
+        errors["stats"] = str(exc)
+        out["stats"] = None
+
+    # 3. Market control & focus
+    mc_state_audit: List[Dict[str, Any]] = []
+    mf_state_audit: List[Dict[str, Any]] = []
+    try:
+        from agents.execution.market_control import get_market_control_status
+        mc = get_market_control_status()
+        out["market_control"] = mc
+        mc_state_audit = [
+            {"source": "market_control", **e}
+            for e in (mc.get("recent_audit") or [])
+            if isinstance(e, dict)
+        ]
+    except Exception as exc:
+        errors["market_control"] = str(exc)
+        out["market_control"] = None
+
+    try:
+        from agents.execution.market_control import get_market_focus_state
+        mf = get_market_focus_state()
+        out["market_focus"] = mf
+        mf_state_audit = [
+            {"source": "market_focus", **e}
+            for e in (mf.get("audit_log") or [])[-10:]
+            if isinstance(e, dict)
+        ]
+    except Exception as exc:
+        errors["market_focus"] = str(exc)
+        out["market_focus"] = None
+
+    # 4. Runtime controls (kill switch + knobs)
+    rc_audit: List[Dict[str, Any]] = []
+    try:
+        from agents.execution.runtime_controls import get_runtime_controls_status
+        rc = get_runtime_controls_status()
+        out["runtime_controls"] = rc
+        ks = rc.get("kill_switch") or {}
+        if ks.get("updated_at"):
+            rc_audit.append({
+                "source": "kill_switch",
+                "action": "HALTED" if ks.get("halted") else "ARMED",
+                "timestamp": ks.get("updated_at"),
+                "operator": ks.get("updated_by") or "operator",
+                "reason": ks.get("reason") or "",
+            })
+        om = rc.get("override_meta") or {}
+        if om.get("updated_at"):
+            rc_audit.append({
+                "source": "runtime_knobs",
+                "action": f"OVERRIDES ({om.get('count', 0)})",
+                "timestamp": om.get("updated_at"),
+                "operator": om.get("updated_by") or "operator",
+                "reason": om.get("reason") or "",
+            })
+    except Exception as exc:
+        errors["runtime_controls"] = str(exc)
+        out["runtime_controls"] = None
+
+    # 5. Model bundle summary
+    try:
+        from api.model_sync import BUNDLE_KEY, current_status
+        from db.runtime_state import get_runtime_state
+        m_status = current_status()
+        pub = get_runtime_state(BUNDLE_KEY)
+        if isinstance(pub, dict):
+            m_status["published"] = {
+                "version": pub.get("version"),
+                "trained_at": pub.get("trained_at"),
+                "source": pub.get("source"),
+                "metrics": pub.get("metrics") or {},
+                "files": sorted((pub.get("files") or {}).keys()),
+            }
+        else:
+            m_status["published"] = None
+        out["models_summary"] = m_status
+    except Exception as exc:
+        errors["models_summary"] = str(exc)
+        out["models_summary"] = None
+
+    # 6. Lightweight data health summary (no external HTTP calls)
+    try:
+        feed = svc._get_feed_status() if hasattr(svc, "_get_feed_status") else {}
+        out["data_health_summary"] = {
+            "feed_status": feed.get("status") if isinstance(feed, dict) else "UNKNOWN",
+            "symbols_loaded": len(getattr(svc, "_market_data", {}) or {}),
+            "uptime_seconds": round(time.time() - getattr(svc, "_SERVER_START_TIME", time.time()), 1),
+        }
+    except Exception as exc:
+        errors["data_health_summary"] = str(exc)
+        out["data_health_summary"] = None
+
+    combined_audit = mc_state_audit + mf_state_audit + rc_audit
+    combined_audit.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+    out["audit_trail"] = combined_audit[:30]
+    out["errors"] = errors
+    return out
+
+
+def _build_admin_governance_sync() -> Dict[str, Any]:
+    """Read-only governance summary: risk caps, edge vetoes, ML gates & benchmark card."""
+    import yaml
+    from pathlib import Path
+
+    price_limits = None
+    pl_path = Path(ROOT_DIR) / "config" / "price_limits.yaml"
+    if pl_path.is_file():
+        try:
+            loaded = yaml.safe_load(pl_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                price_limits = loaded
+        except Exception as exc:
+            logger.debug("[AdminGovernance] Failed reading price_limits.yaml: %s", exc)
+
+    raw_edge = _safe_json_file("config/chart_edge_stats.json")
+    edge_summary = None
+    if isinstance(raw_edge, dict):
+        buckets = []
+        for bkey, bval in (raw_edge.get("buckets") or {}).items():
+            if not isinstance(bval, dict):
+                continue
+            buckets.append({
+                "key": bkey,
+                "market": bval.get("market"),
+                "timeframe": bval.get("timeframe"),
+                "n": bval.get("n"),
+                "wr_pct": bval.get("wr_pct"),
+                "avg_cost_r": bval.get("avg_cost_r"),
+                "expectancy_r": bval.get("expectancy_r"),
+                "holdout_n": bval.get("holdout_n"),
+                "holdout_expectancy_r": bval.get("holdout_expectancy_r"),
+                "profit_factor": bval.get("profit_factor"),
+                "sample_tier": bval.get("sample_tier"),
+                "veto_no_trade": bool(bval.get("veto_no_trade")),
+                "veto_reason": bval.get("veto_reason") or ("NEGATIVE_EXPECTANCY" if bval.get("veto_no_trade") else None),
+            })
+        edge_summary = {
+            "version": raw_edge.get("version"),
+            "generated_at": raw_edge.get("generated_at"),
+            "source": raw_edge.get("source"),
+            "note": raw_edge.get("note"),
+            "buckets": buckets,
+        }
+
+    # ML Promotion gates (read-only)
+    ml_gates: Dict[str, Any] = {
+        "require_net_expectancy": True,
+        "nse": None,
+        "crypto": None,
+        "batch_heartbeat": None,
+    }
+    try:
+        from agents.ai_engine.ml_promotion_gate import (
+            load_active_crypto_ml_gate,
+            load_active_ml_gate,
+        )
+        ml_gates["nse"] = load_active_ml_gate()
+        ml_gates["crypto"] = load_active_crypto_ml_gate()
+    except Exception as exc:
+        ml_gates["error"] = str(exc)
+
+    try:
+        from db.runtime_state import get_runtime_state
+        hb = get_runtime_state("ml_batch_heartbeat:v1")
+        if isinstance(hb, dict):
+            ml_gates["batch_heartbeat"] = {
+                "updated_at": hb.get("updated_at") or hb.get("timestamp"),
+                "status": hb.get("status"),
+                "source": hb.get("source"),
+            }
+    except Exception:
+        pass
+
+    # Latest persisted signal edge benchmark card
+    benchmark: Dict[str, Any] = {
+        "status": "DATA_UNAVAILABLE",
+        "message": "No persisted benchmark run found yet.",
+    }
+    bench_raw = _safe_json_file("reports/signal_edge_latest.json")
+    storage = "file"
+    if not bench_raw:
+        try:
+            from db.runtime_state import get_runtime_state
+            stored = get_runtime_state("backtest_results:v1")
+            if isinstance(stored, dict) and isinstance(stored.get("markets"), dict) and stored["markets"]:
+                bench_raw = stored
+                storage = "runtime_state"
+        except Exception:
+            pass
+    if isinstance(bench_raw, dict):
+        try:
+            from agents.analytics.run_card import build_run_card_from_benchmark
+            benchmark = {
+                "status": "OK",
+                "storage": storage,
+                "run_card": build_run_card_from_benchmark(bench_raw, storage=storage),
+                "generated_at": bench_raw.get("generated_at"),
+            }
+        except Exception as exc:
+            benchmark = {"status": "ERROR", "message": str(exc)}
+
+    return {
+        "status": "ok",
+        "paper_only": True,
+        "read_only": True,
+        "price_limits": price_limits,
+        "chart_edge_stats": edge_summary,
+        "ml_gates": ml_gates,
+        "benchmark": benchmark,
+        "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/api/admin/snapshot", dependencies=[Depends(require_admin)])
+async def get_admin_snapshot(response: Response, force: bool = Query(default=False)):
+    """Batched operator snapshot to replace 20+ separate admin polling requests."""
+    global _ADMIN_SNAPSHOT_CACHE, _ADMIN_SNAPSHOT_CACHE_TS
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+
+    now_t = time.time()
+    if (
+        not force
+        and _ADMIN_SNAPSHOT_CACHE is not None
+        and (now_t - _ADMIN_SNAPSHOT_CACHE_TS) < _ADMIN_SNAPSHOT_TTL_SEC
+    ):
+        cached = dict(_ADMIN_SNAPSHOT_CACHE)
+        cached["cache_hit"] = True
+        return cached
+
+    snap = await asyncio.to_thread(_build_admin_snapshot_sync)
+
+    # Reuse /api/health cached probe for exact DB/RSS parity without double DB hits.
+    try:
+        from api.routers.health import health_check
+        h = await health_check()
+        if isinstance(h, dict):
+            snap["health"] = {
+                "status": h.get("status"),
+                "uptime_seconds": h.get("uptime_seconds"),
+                "symbols_loaded": h.get("symbols_loaded"),
+                "memory_rss_mb": h.get("memory_rss_mb"),
+                "memory_tier": h.get("memory_tier"),
+                "database": h.get("database"),
+                "ai_engine": h.get("ai_engine"),
+            }
+    except Exception as exc:
+        snap.setdefault("errors", {})["health"] = str(exc)
+        snap["health"] = None
+
+    snap["cache_hit"] = False
+    _ADMIN_SNAPSHOT_CACHE = snap
+    _ADMIN_SNAPSHOT_CACHE_TS = time.time()
+    return snap
+
+
+@router.get("/api/admin/governance", dependencies=[Depends(require_admin)])
+async def get_admin_governance(response: Response):
+    """Read-only view of risk limits, edge vetoes, ML promotion gates, and benchmark run card."""
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    return await asyncio.to_thread(_build_admin_governance_sync)
 
 
 # ── Admin Web Console ─────────────────────────────────────────────────────────

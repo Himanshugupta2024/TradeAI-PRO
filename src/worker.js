@@ -131,7 +131,6 @@ const PUBLIC_CACHEABLE_PATHS = new Set([
   "/api/crypto/proxy/binance/klines",
   "/api/morning-scan",
   "/api/market-control/status",
-  "/api/market-control/focus",
   "/api/signals/all",
   "/api/signals/winrate",
   "/api/signals/leaderboard",
@@ -267,7 +266,10 @@ function isPrivateStatePath(pathname) {
     pathname.startsWith("/api/retrain") ||
     pathname.startsWith("/api/telegram/") ||
     pathname.startsWith("/api/telemetry/") ||
+    pathname === "/api/cron/" ||
     pathname.startsWith("/api/cron/") ||
+    pathname === "/api/market-control/focus" ||
+    pathname === "/api/market-control/toggle" ||
     pathname === "/api/refresh"
   );
 }
@@ -447,11 +449,13 @@ export function getDegradedFallbackResponse(pathname) {
 
   if (normPath === "/api/market-control/focus") {
     const payload = {
+      status: "degraded",
       active_focus: "all",
-      nse_enabled: true,
-      crypto_enabled: true,
-      forex_enabled: true,
-      version: 1,
+      nse_enabled: null,
+      crypto_enabled: null,
+      forex_enabled: null,
+      commodity_enabled: null,
+      version: null,
       updated_at: new Date().toISOString(),
       updated_by: "edge_fallback",
       audit_log: [],
@@ -968,10 +972,11 @@ export default {
           originResponse = fetched.response;
           wasCoalesced = fetched.coalesced;
         } else {
+          const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
           const originRequest = new Request(targetUrl, {
             method: request.method,
             headers: originHeaders,
-            body: request.method !== "GET" && request.method !== "HEAD" ? request.body : undefined,
+            ...(hasBody ? { body: request.body, duplex: "half" } : {}),
             redirect: "follow",
           });
           originResponse = await fetch(originRequest);
@@ -991,8 +996,10 @@ export default {
             }
           } catch (_) {}
         }
-        const fallback = getDegradedFallbackResponse(url.pathname);
-        if (fallback) return fallback;
+        if (request.method === "GET" || request.method === "HEAD") {
+          const fallback = getDegradedFallbackResponse(url.pathname);
+          if (fallback) return fallback;
+        }
 
         const errHeaders = new Headers({
           "Content-Type": "application/json",
@@ -1029,7 +1036,10 @@ export default {
           cancelBodySafely(originResponse);
           return fallback;
         }
-      } else if (originResponse.status === 500 || originResponse.status === 502 || originResponse.status === 503 || originResponse.status === 504 || originResponse.status === 429) {
+      } else if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        (originResponse.status === 500 || originResponse.status === 502 || originResponse.status === 503 || originResponse.status === 504 || originResponse.status === 429)
+      ) {
         const fallback = getDegradedFallbackResponse(url.pathname);
         if (fallback) {
           cancelBodySafely(originResponse);
