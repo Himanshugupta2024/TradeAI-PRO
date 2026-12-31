@@ -531,16 +531,16 @@ async function run() {
   assert.match(cryptoHtml, /\/static\/breakout_overlay\.js\?v=22\b/, 'crypto.html must reference breakout_overlay.js?v=22');
   assert.match(indexHtml, /\/static\/crypto_pro_tools\.js\?v=5\b/, 'index.html must reference crypto_pro_tools.js?v=5');
   assert.match(cryptoHtml, /\/static\/crypto_pro_tools\.js\?v=5\b/, 'crypto.html must reference crypto_pro_tools.js?v=5');
-  assert.match(indexHtml, /\/static\/chart_engine\.js\?v=12\b/, 'index.html must reference chart_engine.js?v=12');
-  assert.match(cryptoHtml, /\/static\/chart_engine\.js\?v=12\b/, 'crypto.html must reference chart_engine.js?v=12');
+  assert.match(indexHtml, /\/static\/chart_engine\.js\?v=13\b/, 'index.html must reference chart_engine.js?v=13');
+  assert.match(cryptoHtml, /\/static\/chart_engine\.js\?v=13\b/, 'crypto.html must reference chart_engine.js?v=13');
   assert.match(indexHtml, /\/static\/terminals\.js\?v=21\b/, 'index.html must reference terminals.js?v=21');
   assert.ok(!/\/static\/terminals\.js\?v=(?!21\b)/.test(indexHtml), 'stale terminals.js version in index.html');
-  assert.ok(!/\/static\/chart_engine\.js\?v=(?!12\b)/.test(indexHtml), 'stale chart_engine.js version in index.html');
-  assert.ok(!/\/static\/chart_engine\.js\?v=(?!12\b)/.test(cryptoHtml), 'stale chart_engine.js version in crypto.html');
+  assert.ok(!/\/static\/chart_engine\.js\?v=(?!13\b)/.test(indexHtml), 'stale chart_engine.js version in index.html');
+  assert.ok(!/\/static\/chart_engine\.js\?v=(?!13\b)/.test(cryptoHtml), 'stale chart_engine.js version in crypto.html');
   assert.ok(!/\/static\/crypto_pro_tools\.js\?v=(?!5\b)/.test(indexHtml), 'stale crypto_pro_tools.js version in index.html');
   assert.ok(!/\/static\/crypto_pro_tools\.js\?v=(?!5\b)/.test(cryptoHtml), 'stale crypto_pro_tools.js version in crypto.html');
   assert.ok(
-    indexHtml.indexOf('/static/crypto_pro_tools.js?v=5') < indexHtml.indexOf('/static/chart_engine.js?v=12'),
+    indexHtml.indexOf('/static/crypto_pro_tools.js?v=5') < indexHtml.indexOf('/static/chart_engine.js?v=13'),
     'crypto_pro_tools.js must load before chart_engine.js in index.html',
   );
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!22\b)/.test(indexHtml), 'stale breakout_overlay.js version in index.html');
@@ -565,8 +565,10 @@ async function run() {
   }
   assert.ok(!/fetch\([^)]*\/api\/paper-alerts\/check-all['"`]\s*,\s*\{\s*method:\s*'POST'\s*\}/.test(terminalsSrc), 'terminals.js check-all must attach admin header');
   assert.match(chartEngineSrc, /_authErrMsg\(res\.status\)/, 'chart_engine.js must replace raw 401/403 header jargon with friendly inline auth copy');
-  assert.match(chartEngineSrc, /res\.status === 429/, 'chart_engine.js must handle transient 429 rate limits gracefully');
-  console.log('PASS 7: Cache-busting script tags synchronized (v22/v5/v12/v21) + paper-alerts X-Admin-Key, 429 backoff, cost_warnings & Auto SL/TP guards verified');
+  assert.match(chartEngineSrc, /_errText\(d,\s*res\.status\)/, 'chart_engine.js must read d.detail || d.error and handle 429 cleanly');
+  assert.match(chartEngineSrc, /_ceFetchAlertsShared\(/, 'chart_engine.js must coalesce paper-alerts GET across docks');
+  assert.ok(!/\/\/ Silent initial badge sync\s+void loadPaperAlerts\(\)/.test(chartEngineSrc), 'chart_engine.js must not fire eager paper-alerts GET when dock is closed');
+  console.log('PASS 7: Cache-busting script tags synchronized (v22/v5/v13/v21) + paper-alerts X-Admin-Key, 429 coalescing, cost_warnings & Auto SL/TP guards verified');
 
   // Test 8: Commodity Binance USD-M WebSocket live badge & 60s silence fallback to yfinance
   {

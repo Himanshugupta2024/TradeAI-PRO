@@ -176,28 +176,48 @@ def _append_to_db(rows: List[Dict[str, Any]], skipped_invalid: int) -> Dict[str,
                     "backend": "SUPABASE_DB",
                 }
 
-            for r in deduped_rows:
-                session.add(
-                    NewsArchiveItem(
-                        dedup_key=r["dedup_key"],
-                        market=r["market"],
-                        symbol=r["symbol"],
-                        headline=r["headline"],
-                        source=r["source"],
-                        source_url=r["source_url"],
-                        event_type=r["event_type"],
-                        impact=r["impact"],
-                        sentiment=r["sentiment"],
-                        source_reliability=r["source_reliability"],
-                        published_at_utc=r["_published_dt"],
-                        fetched_at_utc=r["_fetched_dt"],
-                    )
-                )
+            values = [
+                {
+                    "dedup_key": r["dedup_key"],
+                    "market": r["market"],
+                    "symbol": r["symbol"],
+                    "headline": r["headline"],
+                    "source": r["source"],
+                    "source_url": r["source_url"],
+                    "event_type": r["event_type"],
+                    "impact": r["impact"],
+                    "sentiment": r["sentiment"],
+                    "source_reliability": r["source_reliability"],
+                    "published_at_utc": r["_published_dt"],
+                    "fetched_at_utc": r["_fetched_dt"],
+                }
+                for r in deduped_rows
+            ]
+            dialect = session.bind.dialect.name if session.bind is not None else ""
+            if dialect == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+                stmt = pg_insert(NewsArchiveItem).values(values).on_conflict_do_nothing(
+                    index_elements=["dedup_key"]
+                ).returning(NewsArchiveItem.dedup_key)
+                inserted = len(session.execute(stmt).scalars().all())
+            elif dialect == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+                stmt = sqlite_insert(NewsArchiveItem).values(values).on_conflict_do_nothing(
+                    index_elements=["dedup_key"]
+                ).returning(NewsArchiveItem.dedup_key)
+                inserted = len(session.execute(stmt).scalars().all())
+            else:
+                for val in values:
+                    session.add(NewsArchiveItem(**val))
+                inserted = len(values)
             session.commit()
+            conflict_skips = max(0, len(deduped_rows) - inserted)
             return {
-                "status": "OK",
-                "written": len(deduped_rows),
-                "skipped_dup": skipped_dup,
+                "status": "OK" if inserted > 0 else "NOOP",
+                "written": inserted,
+                "skipped_dup": skipped_dup + conflict_skips,
                 "skipped_invalid": skipped_invalid,
                 "backend": "SUPABASE_DB",
             }

@@ -788,6 +788,30 @@
     return cnt > 0 ? sum / cnt : 0;
   }
 
+  const _ceSharedAlertsCache = { ts: 0, promise: null, data: null };
+  const _CE_ALERTS_CACHE_MS = 10000;
+  function _ceFetchAlertsShared(force = false) {
+    const now = Date.now();
+    if (!force && _ceSharedAlertsCache.data && (now - _ceSharedAlertsCache.ts) < _CE_ALERTS_CACHE_MS) {
+      return Promise.resolve({ ok: true, status: 200, retryAfter: '', data: _ceSharedAlertsCache.data });
+    }
+    if (!force && _ceSharedAlertsCache.promise) return _ceSharedAlertsCache.promise;
+    const p = (async () => {
+      const res = await fetch(`${_ceApiBase()}/api/paper-alerts?limit=50`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      const retryAfter = res.headers.get('retry-after') || '';
+      if (res.ok) {
+        _ceSharedAlertsCache.ts = Date.now();
+        _ceSharedAlertsCache.data = data;
+      }
+      return { ok: res.ok, status: res.status, retryAfter, data };
+    })().finally(() => {
+      if (_ceSharedAlertsCache.promise === p) _ceSharedAlertsCache.promise = null;
+    });
+    _ceSharedAlertsCache.promise = p;
+    return p;
+  }
+
   function _ensurePaperDock(st, ids, opts) {
     if (st.paperDockEl || !st.cardEl) return;
     const mkt = _ceMarketName(opts);
@@ -875,6 +899,10 @@
         ? 'Invalid Operator Admin Key — re-enter it above to continue.'
         : 'Operator Admin Key required — enter it above to continue.'
     );
+    const _errText = (d, status) => {
+      if (status === 429) return 'Rate limit in effect (429) — wait ~15s and try again.';
+      return (d && (d.detail || d.error)) ? String(d.detail || d.error) : String(status);
+    };
     const _getAdminKey = () => {
       try {
         return (
@@ -1177,15 +1205,15 @@
     };
 
     let alertsRetryTimer = null;
-    const loadPaperAlerts = async (isRetry = false) => {
+    const loadPaperAlerts = async (isRetry = false, force = false) => {
       if (!isRetry && alertsRetryTimer) { clearTimeout(alertsRetryTimer); alertsRetryTimer = null; }
       try {
-        const res = await fetch(`${_ceApiBase()}/api/paper-alerts?limit=50`, { cache: 'no-store' });
-        const d = await res.json().catch(() => ({}));
-        if (!res.ok) {
+        const fetched = await _ceFetchAlertsShared(force);
+        const d = fetched.data || {};
+        if (!fetched.ok) {
           const se = q('[data-ce-pd="stats"]');
-          if (res.status === 429) {
-            const ra = Number.parseInt(res.headers.get('retry-after') || '', 10);
+          if (fetched.status === 429) {
+            const ra = Number.parseInt(fetched.retryAfter || '', 10);
             const canRetry = !isRetry && (!Number.isFinite(ra) || ra <= 5);
             if (Array.isArray(st.paperAlerts) && st.paperAlerts.length > 0) {
               renderPaperAlerts();
@@ -1195,11 +1223,11 @@
             }
             if (canRetry) {
               const waitMs = Math.min(Math.max((Number.isFinite(ra) ? ra * 1000 : 2500), 1500), 5000);
-              alertsRetryTimer = setTimeout(() => { alertsRetryTimer = null; void loadPaperAlerts(true); }, waitMs);
+              alertsRetryTimer = setTimeout(() => { alertsRetryTimer = null; void loadPaperAlerts(true, true); }, waitMs);
             }
             return;
           }
-          if (se) se.textContent = `Paper alerts unavailable (${res.status}).`;
+          if (se) se.textContent = `Paper alerts unavailable (${fetched.status}).`;
           return;
         }
         const all = Array.isArray(d.alerts) ? d.alerts : [];
@@ -1255,9 +1283,9 @@
               showMsg(_authErrMsg(res.status), false);
               return;
             }
-            if (!res.ok) showMsg(d.detail || `Action failed (${res.status})`, false);
+            if (!res.ok) showMsg(_errText(d, res.status), false);
             else showMsg(`${act.toUpperCase()} completed (${id}).`, true);
-            await loadPaperAlerts();
+            await loadPaperAlerts(false, true);
           } catch (err) {
             showMsg(`Action error: ${err.message}`, false);
           }
@@ -1310,8 +1338,8 @@
               showMsg(_authErrMsg(res.status), false);
               return;
             }
-            showMsg(res.ok ? 'All open alerts checked against latest bars.' : (d.detail || `Check failed (${res.status})`), res.ok);
-            await loadPaperAlerts();
+            showMsg(res.ok ? 'All open alerts checked against latest bars.' : _errText(d, res.status), res.ok);
+            await loadPaperAlerts(false, true);
           } catch (err) { showMsg(`Check error: ${err.message}`, false); }
         };
         await runCheckAll();
@@ -1357,10 +1385,10 @@
               showMsg(_authErrMsg(res.status), false);
               return;
             }
-            if (!res.ok) showMsg(`Rejected: ${d.detail || res.status}`, false);
+            if (!res.ok) showMsg(`Rejected: ${_errText(d, res.status)}`, false);
             else {
               showMsg(`Paper trade tracked: ${sym} ${dir} (${d.alert?.id || 'ok'})`, true);
-              await loadPaperAlerts();
+              await loadPaperAlerts(false, true);
             }
           } catch (err) {
             showMsg(`Submit failed: ${err.message}`, false);
@@ -1372,8 +1400,7 @@
       }
     });
 
-    // Silent initial badge sync
-    void loadPaperAlerts();
+    // Lazy-load paper alerts when the Paper dock is opened to avoid Render burst 429s
   }
 
   function _ensureTerminalChrome(st, ids, opts) {
