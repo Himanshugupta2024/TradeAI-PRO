@@ -424,7 +424,47 @@ def test_session_radar_telegram_formatter_batch_dedup_and_cmd(monkeypatch):
     assert "&lt;SCRIPT&gt;" in html_msg
     assert "Entry" in html_msg and "TP2" in html_msg and "2,120.00" in html_msg
     assert "#pa-radar12" in html_msg
+    assert "Not auto-tracked" not in html_msg
     assert "Paper only" in html_msg
+
+    # When tp2 is missing or equal to tp1, caption hides TP2; when auto-track skipped, reason is shown transparently
+    no_tp2_row = dict(row, symbol="SILVER", tp1=42.81, tp2=42.81, track_skip_reason="max_market_cap(COMMODITY:2)")
+    no_tp2_html = tg.format_session_radar_setup_html(no_tp2_row, tracked_id=None)
+    assert "TP2" not in no_tp2_html
+    assert "Not auto-tracked: <code>max_market_cap(COMMODITY:2)</code>" in no_tp2_html
+    missing_tp2_html = tg.format_session_radar_setup_html(dict(row, tp1=42.81, tp2=None), tracked_id=None)
+    assert "TP2" not in missing_tp2_html
+
+    # Snapshot helper omits duplicate/missing TP2 instead of overlapping TP1
+    from agents.notifications import chart_snapshot as cs
+
+    assert cs._has_distinct_tp2(42.81, 0.0) is False
+    assert cs._has_distinct_tp2(42.81, 42.81) is False
+    assert cs._has_distinct_tp2(42.81, 43.85) is True
+
+    drawn_texts: list[str] = []
+    from PIL import ImageDraw
+
+    orig_text = ImageDraw.ImageDraw.text
+
+    def _spy_text(self, xy, text, *a, **kw):
+        drawn_texts.append(str(text))
+        return orig_text(self, xy, text, *a, **kw)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", _spy_text)
+    png_same = cs._render_with_pillow(
+        {"symbol": "SILVER", "market": "COMMODITY", "direction": "LONG", "timeframe": "4h", "entry": 40.73, "original_sl": 39.69, "tp1": 42.81, "tp2": 42.81, "rr_tp1": 2.0},
+        [],
+        [],
+        event_type="RADAR APPROVED",
+        source_label="TEST",
+        focus_price=None,
+        width=960,
+        height=520,
+    )
+    assert png_same[:8] == b"\x89PNG\r\n\x1a\n"
+    assert any("TP1" in t for t in drawn_texts)
+    assert not any("TP2" in t for t in drawn_texts)
 
     # Unmocked HTTP send is hard-blocked in pytest
     assert tg.send_session_radar_batch([row]) == {"sent": 0, "skipped_dedup": 0, "skipped_unapproved": 0, "errors": []}
@@ -454,6 +494,19 @@ def test_session_radar_telegram_formatter_batch_dedup_and_cmd(monkeypatch):
 
     r2 = tg.send_session_radar_batch([clean_row])
     assert r2["sent"] == 0 and r2["skipped_dedup"] == 1
+
+    # Snapshot payload in send_session_radar_batch must NOT copy tp1 into missing tp2
+    captured_snaps: list[dict] = []
+    monkeypatch.setattr(tg, "_is_real_lifecycle_text_fn", lambda: True)
+    monkeypatch.setattr(tg, "_use_outbox_mode", lambda: True)
+    monkeypatch.setattr(
+        tg,
+        "send_paper_lifecycle_text",
+        lambda sym, tag, msg, **kw: captured_snaps.append(kw.get("attach_snapshot_meta") or {}) or {"sent": True},
+    )
+    r_notp2 = tg.send_session_radar_batch([dict(clean_row, symbol="SILVER", tp1=42.81, tp2=None)])
+    assert r_notp2["sent"] == 1
+    assert captured_snaps[0]["alert"]["tp2"] is None
 
     # /radar command reads cached snapshot cleanly and /help advertises it
     assert "/radar" in tg_cmd.handle_telegram_command("/help")

@@ -1031,8 +1031,17 @@ def format_session_radar_setup_html(row: dict, *, tracked_id: Optional[str] = No
     entry_s = _fmt_tg_price(row.get("entry"), sym)
     sl_s = _fmt_tg_price(row.get("sl"), sym)
     tp1_s = _fmt_tg_price(row.get("tp1"), sym)
+    tp1_raw = row.get("tp1")
     tp2_raw = row.get("tp2")
-    tp2_s = _fmt_tg_price(tp2_raw, sym) if tp2_raw not in (None, "", 0, 0.0) else None
+    tp2_distinct = False
+    if tp2_raw not in (None, "", 0, 0.0):
+        try:
+            tp2_f = float(tp2_raw)
+            tp1_f = float(tp1_raw) if tp1_raw not in (None, "", 0, 0.0) else 0.0
+            tp2_distinct = tp2_f > 0 and (tp1_f <= 0 or abs(tp2_f - tp1_f) > max(1e-9, abs(tp1_f) * 1e-6))
+        except (TypeError, ValueError):
+            tp2_distinct = False
+    tp2_s = _fmt_tg_price(tp2_raw, sym) if tp2_distinct else None
     px_w = max(len(entry_s), len(sl_s), len(tp1_s), len(tp2_s) if tp2_s else 0)
 
     tbl = [
@@ -1066,6 +1075,9 @@ def format_session_radar_setup_html(row: dict, *, tracked_id: Optional[str] = No
         lines.append(f"🔎 <i>{html.escape(src)}</i>")
     if tracked_id:
         lines.append(f"📌 Auto-tracked <code>#{html.escape(str(tracked_id)[:10])}</code> (Entry/SL/TP live alerts ON)")
+    elif row.get("track_skip_reason"):
+        skip_rsn = str(row.get("track_skip_reason"))[:100]
+        lines.append(f"⚠️ Not auto-tracked: <code>{html.escape(skip_rsn)}</code> (paper alert only)")
     ts_str = _fmt_event_ist(row.get("scanned_at_utc"))
     lines.append(f"🕐 {html.escape(ts_str)}")
     lines.append("<i>TradeAI PRO · Paper only (not financial advice)</i>")
@@ -1126,7 +1138,7 @@ def send_session_radar_batch(
                 "original_sl": row.get("sl"),
                 "current_sl": row.get("sl"),
                 "tp1": row.get("tp1"),
-                "tp2": row.get("tp2") or row.get("tp1"),
+                "tp2": row.get("tp2"),
                 "rr_tp1": row.get("rr") or row.get("rr_tp1"),
                 "event_risk_active": bool(row.get("event_risk_active")),
             }

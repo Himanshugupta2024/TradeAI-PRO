@@ -1312,6 +1312,65 @@ def _normalize_forex_rows(
     return top, blocked
 
 
+def _evaluate_entry_vs_ltp(
+    direction: str,
+    entry: Optional[float],
+    sl: Optional[float],
+    tp1: Optional[float],
+    ltp_ref: Optional[float],
+    *,
+    max_progress_pct: float = 60.0,
+) -> Optional[tuple[str, str, str]]:
+    """Reject stale pullback entries where LTP has already breached SL or moved too close to/past TP1."""
+    if direction not in ("LONG", "SHORT") or entry is None or ltp_ref is None:
+        return None
+    if entry <= 0 or ltp_ref <= 0:
+        return None
+    if direction == "LONG":
+        if tp1 is not None and tp1 > entry:
+            if ltp_ref >= tp1:
+                return (
+                    "TARGET_ALREADY_HIT",
+                    f"TARGET_ALREADY_HIT (LTP {ltp_ref:g} >= TP1 {tp1:g})",
+                    "TP1_HIT",
+                )
+            progress_pct = (ltp_ref - entry) / (tp1 - entry) * 100.0
+            if progress_pct >= max_progress_pct:
+                return (
+                    "TOO_CLOSE_TO_TP1",
+                    f"TOO_CLOSE_TO_TP1 ({progress_pct:.0f}% of target already moved; LTP {ltp_ref:g}, Entry {entry:g}, TP1 {tp1:g})",
+                    "NEAR_TP1",
+                )
+        if sl is not None and sl < entry and ltp_ref <= sl:
+            return (
+                "SL_ALREADY_BREACHED",
+                f"SL_ALREADY_BREACHED (LTP {ltp_ref:g} <= SL {sl:g})",
+                "SL_HIT",
+            )
+    else:
+        if tp1 is not None and tp1 < entry:
+            if ltp_ref <= tp1:
+                return (
+                    "TARGET_ALREADY_HIT",
+                    f"TARGET_ALREADY_HIT (LTP {ltp_ref:g} <= TP1 {tp1:g})",
+                    "TP1_HIT",
+                )
+            progress_pct = (entry - ltp_ref) / (entry - tp1) * 100.0
+            if progress_pct >= max_progress_pct:
+                return (
+                    "TOO_CLOSE_TO_TP1",
+                    f"TOO_CLOSE_TO_TP1 ({progress_pct:.0f}% of target already moved; LTP {ltp_ref:g}, Entry {entry:g}, TP1 {tp1:g})",
+                    "NEAR_TP1",
+                )
+        if sl is not None and sl > entry and ltp_ref >= sl:
+            return (
+                "SL_ALREADY_BREACHED",
+                f"SL_ALREADY_BREACHED (LTP {ltp_ref:g} >= SL {sl:g})",
+                "SL_HIT",
+            )
+    return None
+
+
 def _normalize_mtf_rows(
     market_key: str,
     raw_setups: List[Dict[str, Any]],
@@ -1341,6 +1400,11 @@ def _normalize_mtf_rows(
         direction = "LONG" if raw_dir in ("LONG", "BULLISH") else ("SHORT" if raw_dir in ("SHORT", "BEARISH") else raw_dir)
         dist_pct = (abs(entry - ltp_ref) / ltp_ref * 100.0) if (entry is not None and ltp_ref is not None and ltp_ref > 0) else None
         far_from_ltp = dist_pct is not None and dist_pct > MAX_ENTRY_DIST_PCT
+        max_prog_pct = float(getattr(settings, "SESSION_RADAR_MAX_TARGET_PROGRESS_PCT", 60.0) or 60.0)
+        ltp_state = _evaluate_entry_vs_ltp(direction, entry, sl, tp1, ltp_ref, max_progress_pct=max_prog_pct)
+        stale_vs_ltp = ltp_state is not None
+        if ltp_state is not None:
+            reasons.insert(0, ltp_state[1])
         if far_from_ltp:
             reasons.insert(0, f"FAR_FROM_LTP ({dist_pct:.1f}% away from LTP {ltp_ref:g} — old pullback OB zone)")
         exec_tf = str(s.get("exec_tf") or "15m").lower()
@@ -1367,6 +1431,7 @@ def _normalize_mtf_rows(
             and market_info["is_open"]
             and not is_15m_blocked
             and not far_from_ltp
+            and not stale_vs_ltp
             and not ev_blackout
             and not cost_blocked
             and dq_ok
@@ -1401,6 +1466,8 @@ def _normalize_mtf_rows(
             badges.append("EVENT")
         if far_from_ltp:
             badges.append("FAR_OB")
+        if ltp_state is not None and ltp_state[2] not in badges:
+            badges.append(ltp_state[2])
         base_score = 72.0 if is_approved else (40.0 if s.get("status") == "ok" else 10.0)
         row = {
             "market": market_key,
@@ -2082,6 +2149,7 @@ def dispatch_session_radar_side_effects(
         return result
 
     tracked_ids: Dict[str, str] = {}
+    track_skip_reasons: Dict[str, str] = {}
     rg_live = snapshot.get("risk_gate") if isinstance(snapshot.get("risk_gate"), dict) else {}
     halt_active = bool(rg_live.get("daily_halt_active")) or bool(rg_live.get("circuit_breaker_active"))
     if not halt_active:
@@ -2197,23 +2265,28 @@ def dispatch_session_radar_side_effects(
                 key = (mkey, sym, direction)
                 if key in open_keys:
                     result["skipped_track"].append(f"{sym}:already_open")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = "already_open"
                     continue
                 if open_count >= cap:
                     result["skipped_track"].append(f"{sym}:max_open_cap({cap})")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = f"max_open_cap({cap})"
                     continue
                 dk = (mkey, direction)
                 if radar_dir_counts.get(dk, 0) >= dir_cap:
                     result["skipped_track"].append(f"{sym}:max_radar_dir_cap({mkey}:{direction}:{dir_cap})")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = f"max_radar_dir_cap({mkey}:{direction}:{dir_cap})"
                     continue
                 mkt_cap = _per_market_open_cap(mkey)
                 if market_open_counts.get(mkey, 0) >= mkt_cap:
                     result["skipped_track"].append(f"{sym}:max_market_cap({mkey}:{mkt_cap})")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = f"max_market_cap({mkey}:{mkt_cap})"
                     continue
                 entry_v = _safe_float(row.get("entry"))
                 sl_v = _safe_float(row.get("sl"))
                 tp1_v = _safe_float(row.get("tp1"))
                 if entry_v is None or sl_v is None or tp1_v is None:
                     result["skipped_track"].append(f"{sym}:missing_levels")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = "missing_levels"
                     continue
                 pr = evaluate_portfolio_risk(
                     symbol=sym,
@@ -2230,12 +2303,14 @@ def dispatch_session_radar_side_effects(
                 if not pr.get("allowed"):
                     blk_msg = (pr.get("blockers") or ["PORTFOLIO_RISK_BLOCKED"])[0]
                     result["skipped_track"].append(f"{sym}:{blk_msg[:96]}")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = blk_msg[:80]
                     continue
                 tf_raw = str(row.get("timeframe") or "1h").lower().split("/")[0]
                 from agents.execution.dynamic_sl_tp import get_rule_switches
 
                 if tf_raw == "15m" and bool(get_rule_switches().get("disable_15m_signals", True)):
                     result["skipped_track"].append(f"{sym}:TIMEFRAME_15M_DISABLED")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = "TIMEFRAME_15M_DISABLED"
                     continue
                 if tf_raw not in ("30m", "1h", "4h", "1d"):
                     tf_raw = "1h"
@@ -2251,6 +2326,7 @@ def dispatch_session_radar_side_effects(
                 )
                 if det_sig_id in open_signal_ids:
                     result["skipped_track"].append(f"{sym}:duplicate_signal_id")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = "duplicate_signal_id"
                     continue
                 raw_reg = str(row.get("regime") or "").strip().upper()
                 clean_reg = raw_reg if raw_reg in _VALID_MARKET_REGIMES else "UNKNOWN"
@@ -2312,6 +2388,7 @@ def dispatch_session_radar_side_effects(
                     result["auto_tracked"] += 1
                 except ValueError as val_exc:
                     result["skipped_track"].append(f"{sym}:{str(val_exc)[:80]}")
+                    track_skip_reasons[f"{mkey}:{sym}:{direction}"] = str(val_exc)[:80]
             result["portfolio_exposure"] = {
                 "open_count": open_count,
                 "max_open_global": cap,
@@ -2326,6 +2403,10 @@ def dispatch_session_radar_side_effects(
 
     result["tracked_ids"] = tracked_ids
     if send_telegram and not halt_active:
+        for row in eligible:
+            rk = f"{str(row.get('market') or '').upper()}:{str(row.get('symbol') or '').upper()}:{str(row.get('direction') or '').upper()}"
+            if rk not in tracked_ids and rk in track_skip_reasons:
+                row["track_skip_reason"] = track_skip_reasons[rk]
         try:
             from agents.notifications.telegram_alerts import send_session_radar_batch
 

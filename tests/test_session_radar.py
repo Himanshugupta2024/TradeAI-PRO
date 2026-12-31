@@ -626,7 +626,7 @@ def test_far_from_ltp_ob_zone_demoted_to_blocked():
                 "exec_tf": "1h",
                 "status": "ok",
                 "decision": "APPROVED_PAPER",
-                "ltp_usd": 1535.0,
+                "ltp_usd": 1570.0,
                 "ltf_15m": {"active_setup": {"direction": "BEARISH", "z_level": 1586.55, "invalidation": 1610.78, "primary_target": 1538.09}},
                 "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
                 "data_quality": {"freshness": "DELAYED"},
@@ -635,10 +635,73 @@ def test_far_from_ltp_ob_zone_demoted_to_blocked():
         market_info,
         "Yahoo COMEX/NYMEX Proxy",
     )
-    assert [r["symbol"] for r in top] == ["ETHUSDT"]  # 3.4% away <= 5%
+    assert [r["symbol"] for r in top] == ["ETHUSDT"]  # 1.1% away <= 5%, 34% progress < 60%
     assert [r["symbol"] for r in blocked] == ["CRUDEOIL"]  # 15.7% away > 5%
     assert "FAR_FROM_LTP" in blocked[0]["reason_codes"][0]
     assert "FAR_OB" in blocked[0]["badges"]
+
+
+def test_stale_near_tp1_past_tp1_and_sl_breached_blocked():
+    market_info = {"is_open": True, "status": "LIVE", "event_risk": {}}
+    top, blocked = sr._normalize_mtf_rows(
+        "COMMODITY",
+        [
+            {
+                # Exact SILVER screenshot regression: 94.2% of target already moved (4.59% < 5% dist_pct!)
+                "symbol": "SILVER",
+                "exec_tf": "4h",
+                "status": "ok",
+                "decision": "APPROVED_PAPER",
+                "ltp_usd": 42.69,
+                "ltf_15m": {"active_setup": {"direction": "BULLISH", "z_level": 40.73, "invalidation": 39.69, "primary_target": 42.81}},
+                "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
+                "data_quality": {"freshness": "DELAYED"},
+            },
+            {
+                # Price already past TP1 on SHORT
+                "symbol": "ETHUSDT",
+                "exec_tf": "1h",
+                "status": "ok",
+                "decision": "APPROVED_PAPER",
+                "ltp_usd": 1535.0,
+                "ltf_15m": {"active_setup": {"direction": "BEARISH", "z_level": 1586.55, "invalidation": 1610.78, "primary_target": 1538.09}},
+                "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
+                "data_quality": {"freshness": "DELAYED"},
+            },
+            {
+                # Price already breached SL on LONG
+                "symbol": "COPPER",
+                "exec_tf": "4h",
+                "status": "ok",
+                "decision": "APPROVED_PAPER",
+                "ltp_usd": 39.50,
+                "ltf_15m": {"active_setup": {"direction": "BULLISH", "z_level": 40.73, "invalidation": 39.69, "primary_target": 42.81}},
+                "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
+                "data_quality": {"freshness": "DELAYED"},
+            },
+            {
+                # Healthy pullback (22.6% progress) remains APPROVED_PAPER
+                "symbol": "GOLD",
+                "exec_tf": "4h",
+                "status": "ok",
+                "decision": "APPROVED_PAPER",
+                "ltp_usd": 41.20,
+                "ltf_15m": {"active_setup": {"direction": "BULLISH", "z_level": 40.73, "invalidation": 39.69, "primary_target": 42.81}},
+                "checklist": {"risk_summary": {"risk_reward": 2.0}, "blocking_reasons": []},
+                "data_quality": {"freshness": "DELAYED"},
+            },
+        ],
+        market_info,
+        "Yahoo COMEX/NYMEX Proxy",
+    )
+    assert [r["symbol"] for r in top] == ["GOLD"]
+    by_sym = {r["symbol"]: r for r in blocked}
+    assert "TOO_CLOSE_TO_TP1" in by_sym["SILVER"]["reason_codes"][0]
+    assert "NEAR_TP1" in by_sym["SILVER"]["badges"]
+    assert "TARGET_ALREADY_HIT" in by_sym["ETHUSDT"]["reason_codes"][0]
+    assert "TP1_HIT" in by_sym["ETHUSDT"]["badges"]
+    assert "SL_ALREADY_BREACHED" in by_sym["COPPER"]["reason_codes"][0]
+    assert "SL_HIT" in by_sym["COPPER"]["badges"]
 
 
 def test_tp2_propagated_across_all_normalizers():
@@ -733,6 +796,10 @@ def test_dispatch_side_effects_respects_gates_caps_and_dedup(monkeypatch):
     # Telegram only received non-NSE APPROVED_PAPER rows, with tracked_id wired for ETHUSDT
     assert [r["symbol"] for r in tg_calls[0][0]] == ["BTCUSDT", "ETHUSDT", "EUR/USD"]
     assert tg_calls[0][2] == {"CRYPTO:ETHUSDT:LONG": "new-1"}
+    by_tg_sym = {r["symbol"]: r for r in tg_calls[0][0]}
+    assert by_tg_sym["BTCUSDT"]["track_skip_reason"] == "already_open"
+    assert by_tg_sym["EUR/USD"]["track_skip_reason"] == "max_open_cap(5)"
+    assert "track_skip_reason" not in by_tg_sym["ETHUSDT"]
 
 
 def test_cron_session_radar_tick_auth_freshness_and_sweep(monkeypatch):

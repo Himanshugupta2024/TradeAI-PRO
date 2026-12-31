@@ -378,6 +378,14 @@ def _resolve_pill_positions(items: List[Dict[str, Any]], y_min: int, y_max: int,
     return placed
 
 
+def _has_distinct_tp2(tp1: float, tp2: float) -> bool:
+    if tp2 <= 0:
+        return False
+    if tp1 <= 0:
+        return True
+    return abs(tp2 - tp1) > max(1e-9, abs(tp1) * 1e-6)
+
+
 def _render_with_pillow(
     alert: Dict[str, Any],
     all_bars: List[Dict[str, Any]],
@@ -405,7 +413,10 @@ def _render_with_pillow(
     sl = float(alert.get("current_sl") if alert.get("current_sl") is not None else (alert.get("original_sl") or 0.0))
     orig_sl = float(alert.get("original_sl") if alert.get("original_sl") is not None else sl)
     tp1 = float(alert.get("tp1") or 0.0)
-    tp2 = float(alert.get("tp2") or tp1 or 0.0)
+    tp2_raw = float(alert.get("tp2") or 0.0)
+    show_tp2 = _has_distinct_tp2(tp1, tp2_raw)
+    tp2 = tp2_raw if show_tp2 else 0.0
+    reward_top = tp2 if show_tp2 else tp1
     rr1 = alert.get("rr_tp1")
     rr2 = alert.get("rr_tp2")
 
@@ -508,8 +519,8 @@ def _render_with_pillow(
             if entry > 0 and sl > 0:
                 y_en, y_sl = py(entry), py(sl)
                 od.rectangle([box_x0, min(y_en, y_sl), box_x1, max(y_en, y_sl)], fill=(*_BEAR, 46), outline=(*_BEAR, 130), width=1)
-            if entry > 0 and tp2 > 0:
-                y_en, y_tp2 = py(entry), py(tp2)
+            if entry > 0 and reward_top > 0:
+                y_en, y_tp2 = py(entry), py(reward_top)
                 od.rectangle([box_x0, min(y_en, y_tp2), box_x1, max(y_en, y_tp2)], fill=(*_BULL, 28), outline=(*_BULL, 120), width=1)
             if entry > 0 and tp1 > 0:
                 y_en, y_tp1 = py(entry), py(tp1)
@@ -630,8 +641,8 @@ def _render_with_pillow(
         box_x1 = plot_x1 - 24
         if entry > 0 and sl > 0:
             od.rectangle([box_x0, min(py(entry), py(sl)), box_x1, max(py(entry), py(sl))], fill=(*_BEAR, 50), outline=(*_BEAR, 150), width=1)
-        if entry > 0 and tp2 > 0:
-            od.rectangle([box_x0, min(py(entry), py(tp2)), box_x1, max(py(entry), py(tp2))], fill=(*_BULL, 34), outline=(*_BULL, 140), width=1)
+        if entry > 0 and reward_top > 0:
+            od.rectangle([box_x0, min(py(entry), py(reward_top)), box_x1, max(py(entry), py(reward_top))], fill=(*_BULL, 34), outline=(*_BULL, 140), width=1)
         if entry > 0 and tp1 > 0:
             od.rectangle([box_x0, min(py(entry), py(tp1)), box_x1, max(py(entry), py(tp1))], fill=(*_BULL, 46))
         img = Image.alpha_composite(img, overlay)
@@ -742,7 +753,9 @@ def _render_with_numpy_fallback(
     entry = float(alert.get("entry") or 0.0)
     sl = float(alert.get("current_sl") if alert.get("current_sl") is not None else (alert.get("original_sl") or 0.0))
     tp1 = float(alert.get("tp1") or 0.0)
-    tp2 = float(alert.get("tp2") or tp1 or 0.0)
+    tp2_raw = float(alert.get("tp2") or 0.0)
+    tp2 = tp2_raw if _has_distinct_tp2(tp1, tp2_raw) else 0.0
+    reward_top = tp2 if tp2 > 0 else tp1
     cv.draw_text(18, 16, f"{sym} {tf} {direction} {str(event_type or alert.get('status') or '')}", _TEXT, scale=2)
     lvls = [v for v in (entry, sl, tp1, tp2) if v > 0]
     if slice_bars:
@@ -756,8 +769,8 @@ def _render_with_numpy_fallback(
     bx0, bx1 = int(width * 0.58), width - 150
     if entry > 0 and sl > 0:
         cv.fill_rect(bx0, py(entry), bx1, py(sl), _BEAR, 0.25)
-    if entry > 0 and tp2 > 0:
-        cv.fill_rect(bx0, py(entry), bx1, py(tp2), _BULL, 0.18)
+    if entry > 0 and reward_top > 0:
+        cv.fill_rect(bx0, py(entry), bx1, py(reward_top), _BULL, 0.18)
     if slice_bars:
         slot = (width - 170) * 0.72 / max(1, len(slice_bars))
         for i, b in enumerate(slice_bars):
