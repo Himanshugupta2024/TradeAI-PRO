@@ -110,10 +110,14 @@
 
   function _getAdminKey() {
     try {
-      const sKey = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tradeai_admin_key')) || '';
-      if (sKey.trim()) return sKey.trim();
-      const lKey = (typeof localStorage !== 'undefined' && (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key'))) || '';
-      return lKey.trim();
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('tradeai_admin_key');
+        localStorage.removeItem('admin_api_key');
+      }
+    } catch (_) {}
+    try {
+      const sKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+      return sKey.trim();
     } catch (_) {
       return '';
     }

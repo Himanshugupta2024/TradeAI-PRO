@@ -62,9 +62,15 @@
   }
 
   function getAdminHeaders() {
-    const key = sessionStorage.getItem('tradeai_admin_key') || localStorage.getItem('tradeai_admin_key') || '';
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('tradeai_admin_key');
+        localStorage.removeItem('admin_api_key');
+      }
+    } catch (_) {}
+    const key = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
     const h = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (key) h['X-Admin-Key'] = key;
+    if (key && key.trim()) h['X-Admin-Key'] = key.trim();
     return h;
   }
 

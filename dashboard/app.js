@@ -614,13 +614,66 @@ function _escHtml(s) {
 
 
 
-function _hasAdminKey() {
+function _readSessionAdminKey() {
     try {
-        const key = localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key');
-        return Boolean(key && key.trim());
+        // Purge any legacy plaintext localStorage keys whenever reading auth state.
+        if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('tradeai_admin_key');
+            localStorage.removeItem('admin_api_key');
+        }
+    } catch (_) {}
+    try {
+        if (typeof sessionStorage === 'undefined') return '';
+        const k = (
+            sessionStorage.getItem('tradeai_admin_key')
+            || sessionStorage.getItem('tradeai_pd_admin_key')
+            || sessionStorage.getItem('admin_api_key')
+            || ''
+        ).trim();
+        return k;
     } catch (_) {
-        return false;
+        return '';
     }
+}
+
+function _saveSessionAdminKey(rawKey) {
+    const clean = String(rawKey || '').trim();
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('tradeai_admin_key');
+            localStorage.removeItem('admin_api_key');
+        }
+    } catch (_) {}
+    try {
+        if (typeof sessionStorage === 'undefined') return;
+        if (clean) {
+            sessionStorage.setItem('tradeai_admin_key', clean);
+            sessionStorage.setItem('tradeai_pd_admin_key', clean);
+        } else {
+            sessionStorage.removeItem('tradeai_admin_key');
+            sessionStorage.removeItem('tradeai_pd_admin_key');
+            sessionStorage.removeItem('admin_api_key');
+        }
+    } catch (_) {}
+}
+
+function _promptAdminKeyWithRetry(retryFn, reasonMsg) {
+    if (window.PaperDesk && typeof window.PaperDesk.promptAdminKey === 'function') {
+        window.PaperDesk.promptAdminKey(retryFn);
+        if (typeof showToast === 'function' && reasonMsg) showToast(reasonMsg, 'warning');
+        return true;
+    }
+    const key = prompt(reasonMsg || 'Operator Admin Key required (stored in sessionStorage only):');
+    if (key && key.trim()) {
+        _saveSessionAdminKey(key);
+        if (typeof retryFn === 'function') void retryFn();
+        return true;
+    }
+    return false;
+}
+
+function _hasAdminKey() {
+    return Boolean(_readSessionAdminKey());
 }
 
 function _parseUtcIso(raw) {
@@ -646,77 +699,24 @@ function _parseUtcIso(raw) {
 }
 
 function _getAuthHeaders(customHeaders = {}) {
-
-
-
     const headers = { 'Content-Type': 'application/json', ...customHeaders };
-
-
-
-    const key = localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key');
-
-
-
-    if (key && key.trim()) {
-
-
-
-        headers['X-API-Key'] = key.trim();
-
-
-
+    const key = _readSessionAdminKey();
+    if (key) {
+        headers['X-Admin-Key'] = key;
     }
-
-
-
     return headers;
-
-
-
 }
 
-
-
-
-
-
-
 function _handleAuthChallenge(status) {
-
-
-
     if (status === 401 || status === 403) {
-
-
-
-        const key = prompt('Admin API authentication required. Please enter your ADMIN_API_KEY:');
-
-
-
+        if (status === 403) _saveSessionAdminKey('');
+        const key = prompt('Admin API authentication required (sessionStorage only). Please enter your ADMIN_API_KEY:');
         if (key && key.trim()) {
-
-
-
-            localStorage.setItem('tradeai_admin_key', key.trim());
-
-
-
+            _saveSessionAdminKey(key);
             if (typeof showToast === 'function') {
-
-
-
-                showToast('Admin API key saved. Please retry your action.', 'info');
-
-
-
+                showToast('Admin API key saved for this tab. Please retry your action.', 'info');
             }
-
-
-
             return true;
-
-
-
         }
 
 
@@ -2828,8 +2828,12 @@ async function fetchAutonomousStatus({ isManual = false } = {}) {
 
     try {
         const reqHeaders = {};
-        const adminKey = (typeof localStorage !== 'undefined') ? (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key')) : null;
-        if (adminKey && adminKey.trim()) reqHeaders['X-API-Key'] = adminKey.trim();
+        const adminKey = (typeof _readSessionAdminKey === 'function')
+            ? _readSessionAdminKey()
+            : ((typeof sessionStorage !== 'undefined')
+                ? (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim()
+                : '');
+        if (adminKey) reqHeaders['X-Admin-Key'] = adminKey;
 
         const targetUrl = `${API}/api/autonomous/status`;
         const res = await fetchWithTimeout(targetUrl, {
@@ -2946,8 +2950,12 @@ async function fetchAutonomousFeed({ isManual = false } = {}) {
 
     try {
         const reqHeaders = {};
-        const adminKey = (typeof localStorage !== 'undefined') ? (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key')) : null;
-        if (adminKey && adminKey.trim()) reqHeaders['X-API-Key'] = adminKey.trim();
+        const adminKey = (typeof _readSessionAdminKey === 'function')
+            ? _readSessionAdminKey()
+            : ((typeof sessionStorage !== 'undefined')
+                ? (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim()
+                : '');
+        if (adminKey) reqHeaders['X-Admin-Key'] = adminKey;
 
         const targetUrl = `${API}/api/autonomous/feed?limit=25`;
         const res = await fetchWithTimeout(targetUrl, {
@@ -3133,10 +3141,8 @@ async function runAutonomousCycleNow() {
         // key the request always 403s, which used to surface as a generic
         // "Error triggering autonomous cycle" toast.
         const reqHeaders = { 'Content-Type': 'application/json' };
-        const adminKey = (typeof localStorage !== 'undefined')
-            ? (localStorage.getItem('tradeai_admin_key') || localStorage.getItem('admin_api_key'))
-            : null;
-        if (adminKey && adminKey.trim()) reqHeaders['X-API-Key'] = adminKey.trim();
+        const adminKey = _readSessionAdminKey();
+        if (adminKey) reqHeaders['X-Admin-Key'] = adminKey;
         const res = await fetchWithTimeout(targetApi + '/api/autonomous/run-cycle', {
             method: 'POST',
             headers: reqHeaders,
@@ -3149,12 +3155,11 @@ async function runAutonomousCycleNow() {
             data = null;
         }
         if (res && (res.status === 401 || res.status === 403)) {
-            const enteredKey = prompt('Admin API Key required to trigger autonomous worker cycle.\nPlease enter your ADMIN_API_KEY:');
+            const enteredKey = prompt('Admin API Key required to trigger autonomous worker cycle (sessionStorage only).\nPlease enter your ADMIN_API_KEY:');
             if (enteredKey && enteredKey.trim()) {
-                localStorage.setItem('tradeai_admin_key', enteredKey.trim());
-                localStorage.setItem('admin_api_key', enteredKey.trim());
-                if (typeof showToast === 'function') showToast('Admin key saved! Triggering cycle...', 'info');
-                reqHeaders['X-API-Key'] = enteredKey.trim();
+                _saveSessionAdminKey(enteredKey);
+                if (typeof showToast === 'function') showToast('Admin key saved for this tab! Triggering cycle...', 'info');
+                reqHeaders['X-Admin-Key'] = enteredKey.trim();
                 const retryRes = await fetchWithTimeout(targetApi + '/api/autonomous/run-cycle', {
                     method: 'POST',
                     headers: reqHeaders,
@@ -26809,6 +26814,11 @@ window.applyNewCapital = async function() {
         if (fb) fb.textContent = 'Please enter a valid amount (min ₹1,000)';
         return;
     }
+    if (!_hasAdminKey()) {
+        if (fb) fb.textContent = 'Enter Operator Admin Key to update capital (sessionStorage only).';
+        _promptAdminKeyWithRetry(() => window.applyNewCapital(), 'Enter Operator Admin Key to update paper capital.');
+        return;
+    }
     try {
         if (fb) fb.textContent = 'Updating capital...';
         const res = await fetchWithTimeout(`${API}/api/paper/capital`, {
@@ -26825,6 +26835,12 @@ window.applyNewCapital = async function() {
             throw new Error(`Server returned HTTP ${res.status} (Backend unreachable or starting up)`);
         }
 
+        if (res.status === 401 || res.status === 403) {
+            if (res.status === 403) _saveSessionAdminKey('');
+            if (fb) fb.textContent = data?.detail || data?.error || `Admin key rejected (HTTP ${res.status})`;
+            _promptAdminKeyWithRetry(() => window.applyNewCapital(), 'Admin key rejected — re-enter to update capital.');
+            return;
+        }
         if (res.ok && data.status === 'ok') {
             if (fb) fb.textContent = data.message || 'Capital updated';
             loadOverviewFast();
@@ -26844,6 +26860,11 @@ window.resetLearningAccount = async function() {
     const inp = document.getElementById('inputLearningCapital');
     const fb = document.getElementById('slModalFeedback');
     const cap = parseFloat(inp ? inp.value : 100000);
+    if (!_hasAdminKey()) {
+        if (fb) fb.textContent = 'Enter Operator Admin Key to reset paper account (sessionStorage only).';
+        _promptAdminKeyWithRetry(() => window.resetLearningAccount(), 'Enter Operator Admin Key to reset paper account.');
+        return;
+    }
     try {
         if (fb) fb.textContent = 'Resetting paper account...';
         const res = await fetchWithTimeout(`${API}/api/paper/reset?capital=${cap}`, {
@@ -26859,6 +26880,12 @@ window.resetLearningAccount = async function() {
             throw new Error(`Server returned HTTP ${res.status} (Backend unreachable or starting up)`);
         }
 
+        if (res.status === 401 || res.status === 403) {
+            if (res.status === 403) _saveSessionAdminKey('');
+            if (fb) fb.textContent = data?.detail || data?.error || `Admin key rejected (HTTP ${res.status})`;
+            _promptAdminKeyWithRetry(() => window.resetLearningAccount(), 'Admin key rejected — re-enter to reset account.');
+            return;
+        }
         if (res.ok && data.status === 'ok') {
             if (fb) fb.textContent = data.message || 'Account reset';
             loadOverviewFast();
@@ -26875,6 +26902,11 @@ window.resetLearningAccount = async function() {
 
 window.triggerLearningCycleNow = async function() {
     const fb = document.getElementById('slModalFeedback');
+    if (!_hasAdminKey()) {
+        if (fb) fb.textContent = 'Enter Operator Admin Key to run scan & review (sessionStorage only).';
+        _promptAdminKeyWithRetry(() => window.triggerLearningCycleNow(), 'Enter Operator Admin Key to trigger scan & review.');
+        return;
+    }
     try {
         if (fb) fb.textContent = 'Triggering scan and autonomous trade evaluation...';
         const res = await fetchWithTimeout(`${API}/api/autonomous/review-now`, {
@@ -26893,6 +26925,12 @@ window.triggerLearningCycleNow = async function() {
             throw new Error(`Invalid response from server (HTTP ${res.status})`);
         }
 
+        if (res.status === 401 || res.status === 403) {
+            if (res.status === 403) _saveSessionAdminKey('');
+            if (fb) fb.textContent = data?.detail || data?.error || `Admin key rejected (HTTP ${res.status})`;
+            _promptAdminKeyWithRetry(() => window.triggerLearningCycleNow(), 'Admin key rejected — re-enter to trigger review.');
+            return;
+        }
         if (!res.ok) {
             throw new Error(data?.detail || data?.message || `HTTP ${res.status}`);
         }
@@ -27416,10 +27454,7 @@ async function submitMarketControlPassword() {
 
         if (res.ok && data.success) {
             closeMarketControlModal();
-            try {
-                localStorage.setItem('tradeai_admin_key', pwd);
-                localStorage.setItem('admin_api_key', pwd);
-            } catch (_) {}
+            _saveSessionAdminKey(pwd);
             _marketControlState = { ...(data.state || {}), _loaded: true };
             renderMarketControlUI(_marketControlState);
             fetchMarketControlStatus();

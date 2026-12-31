@@ -175,12 +175,13 @@ const b403 = ui._buildAuthBannerHtml(403);
 assert.ok(b403.includes('data-sr-action="clear-key"'), '403 banner missing clear-key button');
 assert.ok(b403.includes('HTTP 403'), '403 banner missing rejected-key status');
 assert.ok(!/on(click|change|input)\s*=/i.test(src), 'session_radar.js must have zero inline handlers');
-assert.ok(src.includes("localStorage.getItem('tradeai_admin_key')"), 'Missing localStorage fallback for admin key');
+assert.ok(!/localStorage\.(get|set)Item\(['"](tradeai_admin_key|admin_api_key)/.test(src), 'session_radar.js must use sessionStorage only (never localStorage)');
+assert.ok(src.includes("localStorage.removeItem('tradeai_admin_key')"), 'session_radar.js must purge legacy localStorage admin key');
 assert.ok(src.includes('Backend temporarily unreachable'), 'Missing prod-friendly unreachable message');
 assert.ok(!src.includes('restart local backend'), 'Stale local-only error text still present');
 
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'index.html'), 'utf8');
-assert.match(indexHtml, /\/static\/session_radar\.js\?v=9\b/, 'index.html must reference session_radar.js?v=9');
+assert.match(indexHtml, /\/static\/session_radar\.js\?v=10\b/, 'index.html must reference session_radar.js?v=10');
 
 // 9. Phase 8 additive UI checks (EVENT_BLACKOUT, intel pills, Net R:R/cost_R, health strip, analytics summary, XSS)
 const boCards = ui._renderMarketCards([
