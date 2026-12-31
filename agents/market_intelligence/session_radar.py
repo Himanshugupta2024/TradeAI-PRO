@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -104,11 +105,41 @@ def reset_session_radar_state() -> None:
         _TG_RETRY_QUEUE = []
 
 
+_STEP_PREFIX_RE = re.compile(r"^(?:MTF Discipline Gate:\s*|SKIP\s*[—–-]\s*)", re.IGNORECASE)
+_STEP_HEAD_RE = re.compile(r"^Step\s+\d+\s*\(", re.IGNORECASE)
+
+
+def _strip_step_prefix(txt: str) -> str:
+    """Strip 'Step N (...): ' with nested parens and internal colons like 'R:R', plus gate labels."""
+    s = str(txt or "").strip()
+    for _ in range(3):
+        prev = s
+        s = _STEP_PREFIX_RE.sub("", s).strip()
+        m = _STEP_HEAD_RE.match(s)
+        if m:
+            depth = 0
+            for idx in range(m.end() - 1, len(s)):
+                ch = s[idx]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        tail = s[idx + 1:].lstrip()
+                        if tail.startswith(":"):
+                            s = tail[1:].strip()
+                        break
+        if s == prev:
+            break
+    return s
+
+
 def _count_blocker_codes(blocked_rows: List[Dict[str, Any]]) -> Dict[str, int]:
     counts: Dict[str, int] = {}
     for row in blocked_rows or ():
         for raw_rc in (row.get("reason_codes") or []):
-            code = str(raw_rc or "").strip().split(":", 1)[0].split(" (", 1)[0][:48]
+            txt = _strip_step_prefix(str(raw_rc or ""))
+            code = txt.split(":", 1)[0].split(" (", 1)[0].strip()[:48]
             if code:
                 counts[code] = counts.get(code, 0) + 1
     return counts
@@ -1018,6 +1049,56 @@ def _per_market_open_cap(market_key: str) -> int:
     return max(1, int(mapping.get(mk, 2)))
 
 
+_FX_SERVICE_SINGLETON: Optional[Any] = None
+
+
+def _resolve_quote_currency(symbol: str, market: str) -> str:
+    mkt = str(market or "").strip().upper()
+    sym = str(symbol or "").strip().upper()
+    if mkt == "NSE" or sym.endswith(".NS"):
+        return "INR"
+    if mkt == "FOREX":
+        if "/" in sym:
+            parts = sym.split("/", 1)
+            if len(parts[1]) == 3 and parts[1].isalpha():
+                return parts[1]
+        clean = sym.replace("_", "").replace("-", "")
+        if len(clean) == 6 and clean.isalpha():
+            return clean[3:]
+        return "USD"
+    if mkt == "CRYPTO":
+        for suffix in ("USDT", "USDC", "FDUSD", "BUSD", "USD"):
+            if sym.endswith(suffix):
+                return "USDT" if suffix == "USDT" else "USD"
+        return "USD"
+    if mkt == "COMMODITY":
+        return "USD"
+    return "INR"
+
+
+def _resolve_fx_to_inr(quote_ccy: str) -> Optional[float]:
+    """Return verified FX rate quote_ccy -> INR, or None when unavailable (never accepts hardcoded fallback)."""
+    global _FX_SERVICE_SINGLETON
+    ccy = str(quote_ccy or "INR").strip().upper()
+    if ccy == "INR":
+        return 1.0
+    try:
+        from agents.execution.currency import FXRateService
+
+        if _FX_SERVICE_SINGLETON is None:
+            _FX_SERVICE_SINGLETON = FXRateService()
+        rec = _FX_SERVICE_SINGLETON.get_fx_rate(ccy, "INR", allow_stale=True)
+        src = str(getattr(rec, "source", "") or "").upper()
+        if "CONFIG_FALLBACK_DEFAULT" in src:
+            logger.debug("[SessionRadar] Skipping hardcoded FX fallback for %s/INR", ccy)
+            return None
+        rate = float(rec.rate)
+        return rate if rate > 0 else None
+    except Exception as exc:
+        logger.debug("[SessionRadar] FX lookup unavailable for %s/INR: %s", ccy, exc)
+        return None
+
+
 def _compute_paper_risk_sizing(
     entry: Optional[float],
     sl: Optional[float],
@@ -1025,8 +1106,16 @@ def _compute_paper_risk_sizing(
     capital_inr: float,
     risk_pct: float,
     size_multiplier: float = 1.0,
-) -> tuple[float, float]:
-    """Return (suggested_qty_units, risk_inr) using Decimal INR precision; (0, 0) on invalid inputs."""
+    market: str = "NSE",
+    symbol: str = "",
+    fx_rate_to_inr: Optional[float] = None,
+) -> tuple[Optional[float], float]:
+    """Return (suggested_qty_units, risk_inr) with Decimal INR quote-currency conversion.
+
+    Returns (None, risk_inr) if a non-INR quote currency lacks a verified FX rate
+    so INR risk is never divided directly by USD/JPY SL distance.
+    """
+    from decimal import Decimal
     from agents.execution.currency import quantize_inr, to_decimal
 
     if entry is None or sl is None or entry <= 0 or sl <= 0 or capital_inr <= 0 or risk_pct <= 0 or size_multiplier <= 0:
@@ -1035,7 +1124,19 @@ def _compute_paper_risk_sizing(
     if dist <= 0:
         return 0.0, 0.0
     risk_inr_d = quantize_inr(to_decimal(capital_inr) * to_decimal(risk_pct) * to_decimal(size_multiplier) / to_decimal(100))
-    qty = float((risk_inr_d / dist).quantize(to_decimal("0.0001")))
+    quote_ccy = _resolve_quote_currency(symbol, market)
+    if quote_ccy == "INR":
+        fx_val: Optional[float] = 1.0
+    elif fx_rate_to_inr is not None and fx_rate_to_inr > 0:
+        fx_val = float(fx_rate_to_inr)
+    else:
+        fx_val = _resolve_fx_to_inr(quote_ccy)
+    if fx_val is None or fx_val <= 0:
+        return None, float(risk_inr_d)
+    dist_inr_d = dist * to_decimal(fx_val)
+    if dist_inr_d <= Decimal("0"):
+        return None, float(risk_inr_d)
+    qty = float((risk_inr_d / dist_inr_d).quantize(to_decimal("0.0001")))
     return qty, float(risk_inr_d)
 
 
@@ -2142,7 +2243,13 @@ def dispatch_session_radar_side_effects(
                 clean_reg = raw_reg if raw_reg in _VALID_MARKET_REGIMES else "UNKNOWN"
                 eff_mult = float(pr.get("size_multiplier") or 1.0)
                 sug_qty, risk_inr = _compute_paper_risk_sizing(
-                    entry_v, sl_v, capital_inr=cap_inr, risk_pct=cand_risk_pct, size_multiplier=eff_mult
+                    entry_v,
+                    sl_v,
+                    capital_inr=cap_inr,
+                    risk_pct=cand_risk_pct,
+                    size_multiplier=eff_mult,
+                    market=mkey,
+                    symbol=sym,
                 )
                 payload: Dict[str, Any] = {
                     "signal_id": det_sig_id,

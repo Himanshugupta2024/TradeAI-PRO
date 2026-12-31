@@ -155,6 +155,7 @@ def test_phase4_portfolio_risk_cluster_heat_per_market_and_deterministic_id(monk
     monkeypatch.setattr(settings, "SESSION_RADAR_MAX_HEAT_PCT", 2.5)
     monkeypatch.setattr(settings, "SESSION_RADAR_RISK_PCT_PER_TRADE", 0.5)
     monkeypatch.setattr(settings, "PAPER_TRADING_CAPITAL", 100000.0)
+    monkeypatch.setattr(sr, "_resolve_fx_to_inr", lambda ccy: 1.0 if ccy == "INR" else 85.0)
 
     # 2 open CRYPTO LONG -> 3rd CRYPTO LONG blocked by CORRELATED_EXPOSURE_LIMIT!
     open_alerts = [
@@ -182,7 +183,7 @@ def test_phase4_portfolio_risk_cluster_heat_per_market_and_deterministic_id(monk
     assert fx_payload["atr"] == 0.002
     assert fx_payload["quality_score"] == 75.0
     assert fx_payload["risk_inr"] == 500.0  # 0.5% of ₹100,000 exact Decimal INR
-    assert fx_payload["suggested_qty"] > 0
+    assert fx_payload["suggested_qty"] == pytest.approx(500.0 / (0.005 * 85.0), rel=1e-3)
     assert out["portfolio_exposure"]["open_heat_pct"] == 1.5
 
     # Heat cap test: 2.2% open + 0.5% candidate > 2.5% -> blocked!
@@ -214,3 +215,44 @@ def test_phase4_portfolio_risk_cluster_heat_per_market_and_deterministic_id(monk
     }, auto_track=True, send_telegram=False, max_open_global=10)
     assert out_dd["auto_tracked"] == 0
     assert any("DRAWDOWN_HALT" in s for s in out_dd["skipped_track"])
+
+
+def test_multicurrency_paper_risk_sizing_and_blocker_code_cleanup(monkeypatch):
+    # Live ETHUSDT regression: ₹2,500 risk on $36.23 SL @ 85 USDT/INR must be ~0.8118 ETH, NOT 69.0036!
+    qty_eth, risk_eth = sr._compute_paper_risk_sizing(
+        1562.55, 1526.32, capital_inr=500000.0, risk_pct=0.5,
+        market="CRYPTO", symbol="ETHUSDT", fx_rate_to_inr=85.0,
+    )
+    assert risk_eth == 2500.0
+    assert qty_eth == pytest.approx(0.8118, abs=1e-3)
+
+    # NSE uses INR identity (1.0)
+    qty_nse, risk_nse = sr._compute_paper_risk_sizing(
+        1300.0, 1275.0, capital_inr=500000.0, risk_pct=0.5,
+        market="NSE", symbol="RELIANCE",
+    )
+    assert risk_nse == 2500.0 and qty_nse == 100.0
+
+    # Unavailable FX returns None instead of dividing INR directly by USD distance
+    monkeypatch.setattr(sr, "_resolve_fx_to_inr", lambda _ccy: None)
+    qty_na, risk_na = sr._compute_paper_risk_sizing(
+        1562.55, 1526.32, capital_inr=500000.0, risk_pct=0.5,
+        market="CRYPTO", symbol="ETHUSDT",
+    )
+    assert risk_na == 2500.0 and qty_na is None
+
+    # Blocker code cleanup strips Step N (...) / MTF Discipline Gate / SKIP prefixes
+    counts = sr._count_blocker_codes([
+        {"reason_codes": [
+            "Step 5 (Risk, R:R & Costs): NET_RR_BELOW_MIN: net R:R 1.2x < 1.5x",
+            "Step 2 (HTF Structure (1D / 4H)): MTF_HARD_CONFLICT: 1D BEARISH vs 4H BULLISH",
+            "Step 6 (Execution): EVENT_BLACKOUT: FOMC",
+            "MTF Discipline Gate: COST_R_EXCEEDS_MAX: 0.27R > 0.20R",
+        ]}
+    ])
+    assert counts == {
+        "NET_RR_BELOW_MIN": 1,
+        "MTF_HARD_CONFLICT": 1,
+        "EVENT_BLACKOUT": 1,
+        "COST_R_EXCEEDS_MAX": 1,
+    }

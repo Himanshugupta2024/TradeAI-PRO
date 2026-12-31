@@ -39,6 +39,104 @@ _MCX_END = dtime(23, 30, 0)
 _CACHE_LOCK = threading.Lock()
 _FRAME_CACHE: Dict[str, Any] = {"timestamp": 0.0, "frames": {}, "sources": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
 _MODE_CACHES: Dict[str, Dict[str, Any]] = {}
+_SINGLE_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+# Lock ordering invariant: flight locks -> _CACHE_LOCK (leaf only; never nested across flight locks).
+_MODE_FLIGHT_LOCKS: Dict[str, threading.Lock] = {}
+_SINGLE_FLIGHT_LOCKS: Dict[Tuple[str, str, str], threading.Lock] = {}
+
+
+def _get_mode_flight_lock(mode: str) -> threading.Lock:
+    with _CACHE_LOCK:
+        lock = _MODE_FLIGHT_LOCKS.get(mode)
+        if lock is None:
+            lock = threading.Lock()
+            _MODE_FLIGHT_LOCKS[mode] = lock
+        return lock
+
+
+def _get_single_flight_lock(key: Tuple[str, str, str]) -> threading.Lock:
+    with _CACHE_LOCK:
+        lock = _SINGLE_FLIGHT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _SINGLE_FLIGHT_LOCKS[key] = lock
+        return lock
+
+
+def _resolve_source_mode(source_mode: str) -> str:
+    mode = str(source_mode or "auto").strip().lower()
+    if mode not in ("auto", "binance", "yfinance"):
+        mode = "auto"
+    if mode == "auto" and not bool(getattr(settings, "COMMODITY_BINANCE_ENABLED", True)):
+        return "yfinance"
+    return mode
+
+
+def _mode_ttl(mode: str) -> float:
+    default_ttl = float(getattr(settings, "COMMODITY_CACHE_TTL_SEC", 300.0))
+    return min(default_ttl, 60.0) if mode in ("auto", "binance") else default_ttl
+
+
+def _check_mode_cache(mode: str, target_syms: List[str], ttl: float, now_ts: float) -> Optional[Dict[str, Any]]:
+    with _CACHE_LOCK:
+        bucket = _MODE_CACHES.get(mode) or {}
+        cached_frames = bucket.get("frames") or {}
+        cached_sources = bucket.get("sources") or {}
+        age = now_ts - float(bucket.get("timestamp") or 0.0)
+        if cached_frames and age < ttl and all(s in cached_frames for s in target_syms):
+            return {
+                "frames": {s: cached_frames[s] for s in target_syms if s in cached_frames},
+                "sources": {s: cached_sources.get(s, YFINANCE_SOURCE) for s in target_syms},
+                "dxy_1d": bucket.get("dxy_1d", pd.DataFrame()),
+                "errors": dict(bucket.get("errors") or {}),
+                "source_mode": mode,
+                "cache_hit": True,
+            }
+    return None
+
+
+def _check_single_cache(mode: str, sym: str, iv: str, lim: int, ttl: float, now_ts: float) -> Optional[Dict[str, Any]]:
+    with _CACHE_LOCK:
+        bucket = _MODE_CACHES.get(mode) or {}
+        cached_frames = bucket.get("frames") or {}
+        cached_sources = bucket.get("sources") or {}
+        age_mode = now_ts - float(bucket.get("timestamp") or 0.0)
+        if age_mode < ttl and sym in cached_frames:
+            mode_df = (cached_frames.get(sym) or {}).get(iv)
+            mode_src = str(cached_sources.get(sym) or YFINANCE_SOURCE)
+            if (
+                isinstance(mode_df, pd.DataFrame)
+                and not mode_df.empty
+                and (mode_src == YFINANCE_SOURCE or len(mode_df) >= lim or lim <= 200)
+            ):
+                return {
+                    "symbol": sym,
+                    "interval": iv,
+                    "df": mode_df.tail(lim).copy(),
+                    "source": mode_src,
+                    "error": (bucket.get("errors") or {}).get(f"{sym}_fallback"),
+                    "source_mode": mode,
+                    "cache_hit": True,
+                }
+
+        entry = _SINGLE_CACHE.get((mode, sym, iv))
+        if entry is not None:
+            age_single = now_ts - float(entry.get("timestamp") or 0.0)
+            src = str(entry.get("source") or "UNAVAILABLE")
+            fetch_lim = int(entry.get("fetch_limit") or 0)
+            if age_single < ttl and (src in (YFINANCE_SOURCE, "UNAVAILABLE") or fetch_lim >= lim):
+                sdf = entry.get("df")
+                out_df = sdf.tail(lim).copy() if isinstance(sdf, pd.DataFrame) else pd.DataFrame()
+                return {
+                    "symbol": sym,
+                    "interval": iv,
+                    "df": out_df,
+                    "source": src,
+                    "error": entry.get("error"),
+                    "source_mode": mode,
+                    "cache_hit": True,
+                }
+    return None
 
 
 def reset_commodity_cache() -> None:
@@ -50,6 +148,7 @@ def reset_commodity_cache() -> None:
         _FRAME_CACHE["dxy_1d"] = pd.DataFrame()
         _FRAME_CACHE["errors"] = {}
         _MODE_CACHES.clear()
+        _SINGLE_CACHE.clear()
 
 
 def get_mcx_session_status(dt: Optional[datetime] = None) -> Dict[str, Any]:
@@ -229,57 +328,60 @@ def _default_yf_downloader(ticker: str, interval: str, period: str) -> pd.DataFr
     import httpx
 
     enc = quote(str(ticker), safe="")
-    # Map friendly range labels to universally supported Yahoo Chart v8 ranges
-    range_map = {"7d": "5d", "30d": "1mo"}
+    # Preserve "7d": Yahoo Chart v8 returns HTTP 200 with ts=[] for 15m&range=5d on futures (GC=F, SI=F, etc.).
+    # Fallback to "10d" only when 15m&range=7d returns no valid bars (e.g., extended holiday closure).
+    range_map = {"30d": "1mo"}
     rng = range_map.get(str(period), str(period))
+    candidate_ranges = (rng, "10d") if (str(interval) == "15m" and rng == "7d") else (rng,)
     headers = {"User-Agent": "Mozilla/5.0"}
     last_err: Optional[Exception] = None
 
-    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
-        url = f"https://{host}/v8/finance/chart/{enc}?range={rng}&interval={interval}"
-        try:
-            resp = httpx.get(url, headers=headers, timeout=8.0)
-            if resp.status_code != 200:
-                last_err = RuntimeError(f"Yahoo HTTP {resp.status_code} ({host})")
-                continue
-            payload = resp.json()
-            results = ((payload or {}).get("chart") or {}).get("result") or []
-            if not results:
-                last_err = RuntimeError(f"Empty chart result ({host})")
-                continue
-            r0 = results[0] or {}
-            ts_list = r0.get("timestamp") or []
-            quotes = ((r0.get("indicators") or {}).get("quote") or [{}])[0] or {}
-            opens = quotes.get("open") or []
-            highs = quotes.get("high") or []
-            lows = quotes.get("low") or []
-            closes = quotes.get("close") or []
-            vols = quotes.get("volume") or []
-            rows = []
-            for i, ts in enumerate(ts_list):
-                if i >= len(closes):
-                    break
-                o = opens[i] if i < len(opens) else None
-                h = highs[i] if i < len(highs) else None
-                l = lows[i] if i < len(lows) else None
-                c = closes[i]
-                if o is None or h is None or l is None or c is None:
+    for candidate_rng in candidate_ranges:
+        for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+            url = f"https://{host}/v8/finance/chart/{enc}?range={candidate_rng}&interval={interval}"
+            try:
+                resp = httpx.get(url, headers=headers, timeout=8.0)
+                if resp.status_code != 200:
+                    last_err = RuntimeError(f"Yahoo HTTP {resp.status_code} ({host})")
                     continue
-                v = vols[i] if (i < len(vols) and vols[i] is not None) else 0.0
-                rows.append({
-                    "timestamp": pd.to_datetime(int(ts), unit="s", utc=True),
-                    "open": float(o),
-                    "high": float(h),
-                    "low": float(l),
-                    "close": float(c),
-                    "volume": float(v),
-                })
-            if not rows:
-                last_err = RuntimeError(f"No valid OHLCV bars ({host})")
-                continue
-            return pd.DataFrame(rows)
-        except Exception as exc:
-            last_err = exc
+                payload = resp.json()
+                results = ((payload or {}).get("chart") or {}).get("result") or []
+                if not results:
+                    last_err = RuntimeError(f"Empty chart result ({host})")
+                    continue
+                r0 = results[0] or {}
+                ts_list = r0.get("timestamp") or []
+                quotes = ((r0.get("indicators") or {}).get("quote") or [{}])[0] or {}
+                opens = quotes.get("open") or []
+                highs = quotes.get("high") or []
+                lows = quotes.get("low") or []
+                closes = quotes.get("close") or []
+                vols = quotes.get("volume") or []
+                rows = []
+                for i, ts in enumerate(ts_list):
+                    if i >= len(closes):
+                        break
+                    o = opens[i] if i < len(opens) else None
+                    h = highs[i] if i < len(highs) else None
+                    l = lows[i] if i < len(lows) else None
+                    c = closes[i]
+                    if o is None or h is None or l is None or c is None:
+                        continue
+                    v = vols[i] if (i < len(vols) and vols[i] is not None) else 0.0
+                    rows.append({
+                        "timestamp": pd.to_datetime(int(ts), unit="s", utc=True),
+                        "open": float(o),
+                        "high": float(h),
+                        "low": float(l),
+                        "close": float(c),
+                        "volume": float(v),
+                    })
+                if not rows:
+                    last_err = RuntimeError(f"No valid OHLCV bars ({host}, range={candidate_rng})")
+                    continue
+                return pd.DataFrame(rows)
+            except Exception as exc:
+                last_err = exc
 
     if last_err is not None:
         raise last_err
@@ -349,6 +451,137 @@ def fetch_binance_commodity_klines(
     return out
 
 
+def fetch_commodity_single_ohlcv(
+    symbol: str,
+    interval: str = "1h",
+    *,
+    limit: int = 200,
+    source_mode: str = "auto",
+    force_refresh: bool = False,
+    yf_downloader: Optional[Callable[[str, str, str], pd.DataFrame]] = None,
+    binance_fetcher: Optional[Callable[[str, float], Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Fast path: fetch completed OHLCV bars for ONE commodity symbol and ONE interval.
+    - Never fetches extra timeframes or DX-Y.NYB.
+    - Reuses fresh entries in `_MODE_CACHES[mode]` or `_SINGLE_CACHE[(mode, symbol, interval)]`.
+    - Coalesces concurrent misses via a per-(mode, symbol, interval) single-flight lock.
+    - Strict single-source discipline: `auto` tries Binance USD-M first and falls back
+      cleanly to Yahoo Chart v8 (4h resampled from Yahoo 1h only — never mixed).
+      `binance` never falls back to Yahoo; `yfinance` never calls Binance.
+    """
+    catalog: Dict[str, Dict[str, Any]] = dict(getattr(settings, "COMMODITY_SYMBOLS", {}))
+    sym = str(symbol or "").strip().upper()
+    iv = str(interval or "1h").strip().lower()
+    if iv == "1day":
+        iv = "1d"
+    mode = _resolve_source_mode(source_mode)
+    if sym not in catalog or iv not in ("15m", "1h", "4h", "1d"):
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "df": pd.DataFrame(),
+            "source": "UNAVAILABLE",
+            "error": f"Unsupported commodity symbol/interval: {sym} {iv}",
+            "source_mode": mode,
+            "cache_hit": False,
+        }
+
+    lim = max(10, min(500, int(limit or 200)))
+    try_binance = (
+        (mode in ("auto", "binance"))
+        and (yf_downloader is None or binance_fetcher is not None or mode == "binance")
+    )
+    allow_yf_fallback = mode in ("auto", "yfinance")
+    ttl = _mode_ttl(mode)
+    use_cache = (yf_downloader is None and binance_fetcher is None)
+
+    def _fetch_once() -> Dict[str, Any]:
+        meta = catalog[sym]
+        ticker = str(meta["yahoo_ticker"])
+        bn_sym = str(meta.get("binance_symbol") or "").strip().upper()
+        downloader = yf_downloader or _default_yf_downloader
+        df = pd.DataFrame()
+        used_src = ""
+        err: Optional[str] = None
+
+        if try_binance and bn_sym:
+            try:
+                bn_df = fetch_binance_commodity_klines(bn_sym, iv, lim, fetcher=binance_fetcher)
+                if not bn_df.empty:
+                    df = bn_df
+                    used_src = BINANCE_SOURCE
+                else:
+                    err = "BINANCE_EMPTY"
+            except Exception as exc:
+                logger.warning("[Commodity] Binance single-TF fetch failed for %s %s (%s): %s", sym, iv, bn_sym, exc)
+                err = f"BINANCE_ERR: {str(exc)[:100]}"
+
+        if not used_src and allow_yf_fallback:
+            try:
+                if iv == "1d":
+                    yf_df = _normalize_yf_df(downloader(ticker, "1d", "6mo"), drop_last_forming=True)
+                elif iv == "4h":
+                    h1_df = _normalize_yf_df(downloader(ticker, "1h", "30d"), drop_last_forming=True)
+                    yf_df = resample_1h_to_4h(h1_df)
+                elif iv == "1h":
+                    yf_df = _normalize_yf_df(downloader(ticker, "1h", "30d"), drop_last_forming=True)
+                else:
+                    yf_df = _normalize_yf_df(downloader(ticker, "15m", "7d"), drop_last_forming=True)
+
+                if not yf_df.empty:
+                    df = yf_df
+                    used_src = YFINANCE_SOURCE
+                    if err and err.startswith("BINANCE_"):
+                        err = f"{err} -> {YFINANCE_SOURCE}"
+                else:
+                    used_src = "UNAVAILABLE"
+                    err = "EMPTY_YFINANCE_RESPONSE"
+            except Exception as exc:
+                logger.warning("[Commodity] yFinance single-TF fetch failed for %s %s (%s): %s", sym, iv, ticker, exc)
+                used_src = "UNAVAILABLE"
+                err = str(exc)[:140]
+        elif not used_src:
+            used_src = "UNAVAILABLE"
+            err = err or "BINANCE_UNAVAILABLE"
+
+        if use_cache:
+            with _CACHE_LOCK:
+                _SINGLE_CACHE[(mode, sym, iv)] = {
+                    "df": df.copy(),
+                    "source": used_src,
+                    "error": err,
+                    "fetch_limit": lim,
+                    "timestamp": time.time(),
+                }
+
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "df": df.tail(lim).copy() if not df.empty else df,
+            "source": used_src,
+            "error": err,
+            "source_mode": mode,
+            "cache_hit": False,
+        }
+
+    if not use_cache:
+        return _fetch_once()
+
+    if not force_refresh:
+        hit = _check_single_cache(mode, sym, iv, lim, ttl, time.time())
+        if hit is not None:
+            return hit
+
+    flight_lock = _get_single_flight_lock((mode, sym, iv))
+    with flight_lock:
+        if not force_refresh:
+            hit = _check_single_cache(mode, sym, iv, lim, ttl, time.time())
+            if hit is not None:
+                return hit
+        return _fetch_once()
+
+
 def fetch_commodity_frames(
     symbols: Optional[List[str]] = None,
     *,
@@ -369,139 +602,145 @@ def fetch_commodity_frames(
     """
     catalog: Dict[str, Dict[str, Any]] = dict(getattr(settings, "COMMODITY_SYMBOLS", {}))
     target_syms = [s for s in (symbols or list(catalog.keys())) if s in catalog]
-    mode = str(source_mode or "auto").strip().lower()
-    if mode not in ("auto", "binance", "yfinance"):
-        mode = "auto"
-
-    bn_enabled = bool(getattr(settings, "COMMODITY_BINANCE_ENABLED", True))
-    if mode == "auto" and not bn_enabled:
-        mode = "yfinance"
+    mode = _resolve_source_mode(source_mode)
     # Keep unit tests passing custom yf_downloader offline unless binance_fetcher is also supplied.
     try_binance = (
         (mode in ("auto", "binance"))
         and (yf_downloader is None or binance_fetcher is not None or mode == "binance")
     )
     allow_yf_fallback = mode in ("auto", "yfinance")
-
-    default_ttl = float(getattr(settings, "COMMODITY_CACHE_TTL_SEC", 300.0))
-    ttl = min(default_ttl, 60.0) if mode in ("auto", "binance") else default_ttl
-    now_ts = time.time()
+    ttl = _mode_ttl(mode)
     use_cache = (yf_downloader is None and binance_fetcher is None)
 
-    if use_cache and not force_refresh:
-        with _CACHE_LOCK:
-            bucket = _MODE_CACHES.get(mode) or {}
-            cached_frames = bucket.get("frames") or {}
-            cached_sources = bucket.get("sources") or {}
-            age = now_ts - float(bucket.get("timestamp") or 0.0)
-            if cached_frames and age < ttl and all(s in cached_frames for s in target_syms):
-                return {
-                    "frames": {s: cached_frames[s] for s in target_syms if s in cached_frames},
-                    "sources": {s: cached_sources.get(s, YFINANCE_SOURCE) for s in target_syms},
-                    "dxy_1d": bucket.get("dxy_1d", pd.DataFrame()),
-                    "errors": dict(bucket.get("errors") or {}),
-                    "source_mode": mode,
-                    "cache_hit": True,
-                }
+    def _fetch_all() -> Dict[str, Any]:
+        downloader = yf_downloader or _default_yf_downloader
+        frames: Dict[str, Dict[str, pd.DataFrame]] = {}
+        sources: Dict[str, str] = {}
+        errors: Dict[str, str] = {}
 
-    downloader = yf_downloader or _default_yf_downloader
-    frames: Dict[str, Dict[str, pd.DataFrame]] = {}
-    sources: Dict[str, str] = {}
-    errors: Dict[str, str] = {}
+        for sym in target_syms:
+            meta = catalog[sym]
+            ticker = str(meta["yahoo_ticker"])
+            bn_sym = str(meta.get("binance_symbol") or "").strip().upper()
+            sym_bundle: Dict[str, pd.DataFrame] = {}
+            used_src = ""
 
-    for sym in target_syms:
-        meta = catalog[sym]
-        ticker = str(meta["yahoo_ticker"])
-        bn_sym = str(meta.get("binance_symbol") or "").strip().upper()
-        sym_bundle: Dict[str, pd.DataFrame] = {}
-        used_src = ""
+            if try_binance and bn_sym:
+                try:
+                    bn_d1 = fetch_binance_commodity_klines(bn_sym, "1d", 260, fetcher=binance_fetcher)
+                    bn_h4 = fetch_binance_commodity_klines(bn_sym, "4h", 200, fetcher=binance_fetcher)
+                    bn_h1 = fetch_binance_commodity_klines(bn_sym, "1h", 200, fetcher=binance_fetcher)
+                    bn_m15 = fetch_binance_commodity_klines(bn_sym, "15m", 200, fetcher=binance_fetcher)
+                    if not bn_d1.empty and not bn_h4.empty and not bn_h1.empty and not bn_m15.empty:
+                        sym_bundle = {"1d": bn_d1, "4h": bn_h4, "1h": bn_h1, "15m": bn_m15}
+                        used_src = BINANCE_SOURCE
+                    else:
+                        missing = [k for k, v in (("1d", bn_d1), ("4h", bn_h4), ("1h", bn_h1), ("15m", bn_m15)) if v.empty]
+                        errors[sym] = f"BINANCE_INCOMPLETE({','.join(missing)})"
+                except Exception as exc:
+                    logger.warning("[Commodity] Binance USD-M fetch failed for %s (%s): %s", sym, bn_sym, exc)
+                    errors[sym] = f"BINANCE_ERR: {str(exc)[:100]}"
 
-        if try_binance and bn_sym:
-            try:
-                bn_d1 = fetch_binance_commodity_klines(bn_sym, "1d", 260, fetcher=binance_fetcher)
-                bn_h4 = fetch_binance_commodity_klines(bn_sym, "4h", 200, fetcher=binance_fetcher)
-                bn_h1 = fetch_binance_commodity_klines(bn_sym, "1h", 200, fetcher=binance_fetcher)
-                bn_m15 = fetch_binance_commodity_klines(bn_sym, "15m", 200, fetcher=binance_fetcher)
-                if not bn_d1.empty and not bn_h4.empty and not bn_h1.empty and not bn_m15.empty:
-                    sym_bundle = {"1d": bn_d1, "4h": bn_h4, "1h": bn_h1, "15m": bn_m15}
-                    used_src = BINANCE_SOURCE
-                else:
-                    missing = [k for k, v in (("1d", bn_d1), ("4h", bn_h4), ("1h", bn_h1), ("15m", bn_m15)) if v.empty]
-                    errors[sym] = f"BINANCE_INCOMPLETE({','.join(missing)})"
-            except Exception as exc:
-                logger.warning("[Commodity] Binance USD-M fetch failed for %s (%s): %s", sym, bn_sym, exc)
-                errors[sym] = f"BINANCE_ERR: {str(exc)[:100]}"
+            if not used_src and allow_yf_fallback:
+                tf_errors: List[str] = []
+                d1 = pd.DataFrame()
+                h1 = pd.DataFrame()
+                m15 = pd.DataFrame()
 
-        if not used_src and allow_yf_fallback:
-            try:
-                d1_raw = downloader(ticker, "1d", "6mo")
-                d1 = _normalize_yf_df(d1_raw, drop_last_forming=True)
-                h1_raw = downloader(ticker, "1h", "30d")
-                h1 = _normalize_yf_df(h1_raw, drop_last_forming=True)
-                m15_raw = downloader(ticker, "15m", "7d")
-                m15 = _normalize_yf_df(m15_raw, drop_last_forming=True)
+                # Isolate per-timeframe Yahoo fetches (still strictly Yahoo-only for this symbol)
+                # so a transient/empty 15m response never wipes out 1d/4h/1h bars.
+                for tf_key, tf_period in (("1d", "6mo"), ("1h", "30d"), ("15m", "7d")):
+                    try:
+                        raw = downloader(ticker, tf_key, tf_period)
+                        norm = _normalize_yf_df(raw, drop_last_forming=True)
+                        if tf_key == "1d":
+                            d1 = norm
+                        elif tf_key == "1h":
+                            h1 = norm
+                        else:
+                            m15 = norm
+                    except Exception as exc:
+                        logger.warning("[Commodity] yFinance %s fetch failed for %s (%s): %s", tf_key, sym, ticker, exc)
+                        tf_errors.append(f"{tf_key}:{str(exc)[:80]}")
+
                 sym_bundle = {
                     "1d": d1,
                     "1h": h1,
                     "4h": resample_1h_to_4h(h1),
                     "15m": m15,
                 }
-                used_src = YFINANCE_SOURCE
                 if d1.empty and h1.empty and m15.empty:
-                    errors[sym] = "EMPTY_YFINANCE_RESPONSE"
+                    errors[sym] = "; ".join(tf_errors)[:140] or "EMPTY_YFINANCE_RESPONSE"
                     used_src = "UNAVAILABLE"
-                elif sym in errors and errors[sym].startswith("BINANCE_"):
-                    # Fallback succeeded cleanly; preserve diagnostic note without failing symbol
-                    errors[f"{sym}_fallback"] = f"{errors.pop(sym)} -> {YFINANCE_SOURCE}"
-            except Exception as exc:
-                logger.warning("[Commodity] yFinance fetch failed for %s (%s): %s", sym, ticker, exc)
-                errors[sym] = str(exc)[:140]
+                else:
+                    used_src = YFINANCE_SOURCE
+                    if sym in errors and errors[sym].startswith("BINANCE_"):
+                        # Fallback succeeded cleanly; preserve diagnostic note without failing symbol
+                        errors[f"{sym}_fallback"] = f"{errors.pop(sym)} -> {YFINANCE_SOURCE}"
+                    if tf_errors:
+                        errors[f"{sym}_partial_yf"] = "; ".join(tf_errors)[:140]
+            elif not used_src:
                 sym_bundle = {"1d": pd.DataFrame(), "1h": pd.DataFrame(), "4h": pd.DataFrame(), "15m": pd.DataFrame()}
                 used_src = "UNAVAILABLE"
-        elif not used_src:
-            sym_bundle = {"1d": pd.DataFrame(), "1h": pd.DataFrame(), "4h": pd.DataFrame(), "15m": pd.DataFrame()}
-            used_src = "UNAVAILABLE"
-            errors.setdefault(sym, "BINANCE_UNAVAILABLE")
+                errors.setdefault(sym, "BINANCE_UNAVAILABLE")
 
-        frames[sym] = sym_bundle
-        sources[sym] = used_src
+            frames[sym] = sym_bundle
+            sources[sym] = used_src
 
-    dxy_1d = pd.DataFrame()
-    if mode != "binance":
-        try:
-            dxy_raw = downloader("DX-Y.NYB", "1d", "6mo")
-            dxy_1d = _normalize_yf_df(dxy_raw, drop_last_forming=True)
-        except Exception as exc:
-            logger.debug("[Commodity] DX-Y.NYB fetch failed: %s", exc)
-            errors["DXY"] = str(exc)[:140]
+        dxy_1d = pd.DataFrame()
+        if mode != "binance":
+            try:
+                dxy_raw = downloader("DX-Y.NYB", "1d", "6mo")
+                dxy_1d = _normalize_yf_df(dxy_raw, drop_last_forming=True)
+            except Exception as exc:
+                logger.debug("[Commodity] DX-Y.NYB fetch failed: %s", exc)
+                errors["DXY"] = str(exc)[:140]
 
-    if use_cache:
-        with _CACHE_LOCK:
-            prev = _MODE_CACHES.get(mode) or {"frames": {}, "sources": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
-            merged_f = dict(prev.get("frames") or {})
-            merged_f.update(frames)
-            merged_s = dict(prev.get("sources") or {})
-            merged_s.update(sources)
-            saved_dxy = dxy_1d if not dxy_1d.empty else prev.get("dxy_1d", pd.DataFrame())
-            _MODE_CACHES[mode] = {
-                "frames": merged_f,
-                "sources": merged_s,
-                "dxy_1d": saved_dxy,
-                "errors": errors,
-                "timestamp": now_ts,
-            }
-            if mode == "auto":
-                _FRAME_CACHE["frames"] = merged_f
-                _FRAME_CACHE["sources"] = merged_s
-                _FRAME_CACHE["dxy_1d"] = saved_dxy
-                _FRAME_CACHE["errors"] = errors
-                _FRAME_CACHE["timestamp"] = now_ts
+        if use_cache:
+            done_ts = time.time()
+            with _CACHE_LOCK:
+                prev = _MODE_CACHES.get(mode) or {"frames": {}, "sources": {}, "dxy_1d": pd.DataFrame(), "errors": {}}
+                merged_f = dict(prev.get("frames") or {})
+                merged_f.update(frames)
+                merged_s = dict(prev.get("sources") or {})
+                merged_s.update(sources)
+                saved_dxy = dxy_1d if not dxy_1d.empty else prev.get("dxy_1d", pd.DataFrame())
+                _MODE_CACHES[mode] = {
+                    "frames": merged_f,
+                    "sources": merged_s,
+                    "dxy_1d": saved_dxy,
+                    "errors": errors,
+                    "timestamp": done_ts,
+                }
+                if mode == "auto":
+                    _FRAME_CACHE["frames"] = merged_f
+                    _FRAME_CACHE["sources"] = merged_s
+                    _FRAME_CACHE["dxy_1d"] = saved_dxy
+                    _FRAME_CACHE["errors"] = errors
+                    _FRAME_CACHE["timestamp"] = done_ts
 
-    return {
-        "frames": frames,
-        "sources": sources,
-        "dxy_1d": dxy_1d,
-        "errors": errors,
-        "source_mode": mode,
-        "cache_hit": False,
-    }
+        return {
+            "frames": frames,
+            "sources": sources,
+            "dxy_1d": dxy_1d,
+            "errors": errors,
+            "source_mode": mode,
+            "cache_hit": False,
+        }
+
+    if not use_cache:
+        return _fetch_all()
+
+    if not force_refresh:
+        hit = _check_mode_cache(mode, target_syms, ttl, time.time())
+        if hit is not None:
+            return hit
+
+    # Per-mode single-flight lock coalesces simultaneous /overview + /mtf-setups misses.
+    flight_lock = _get_mode_flight_lock(mode)
+    with flight_lock:
+        if not force_refresh:
+            hit = _check_mode_cache(mode, target_syms, ttl, time.time())
+            if hit is not None:
+                return hit
+        return _fetch_all()

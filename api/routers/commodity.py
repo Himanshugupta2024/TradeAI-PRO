@@ -122,7 +122,7 @@ async def get_commodity_ohlcv(
     from agents.data_ingestion.commodity_fetcher import (
         BINANCE_SOURCE,
         YFINANCE_SOURCE,
-        fetch_commodity_frames,
+        fetch_commodity_single_ohlcv,
     )
     from agents.market_intelligence.commodity_scanner import normalize_commodity_symbols
 
@@ -140,9 +140,16 @@ async def get_commodity_ohlcv(
     bn_sym = str(meta.get("binance_symbol") or "")
     yf_ticker = str(meta.get("yahoo_ticker") or "")
 
-    bundle = await asyncio.to_thread(fetch_commodity_frames, [sym], force_refresh=False, source_mode=src_mode)
-    df = ((bundle.get("frames") or {}).get(sym) or {}).get(iv)
-    actual_src = str((bundle.get("sources") or {}).get(sym) or ("UNAVAILABLE" if (df is None or getattr(df, "empty", True)) else YFINANCE_SOURCE))
+    result = await asyncio.to_thread(
+        fetch_commodity_single_ohlcv,
+        sym,
+        iv,
+        limit=bars,
+        source_mode=src_mode,
+        force_refresh=False,
+    )
+    df = result.get("df")
+    actual_src = str(result.get("source") or ("UNAVAILABLE" if (df is None or getattr(df, "empty", True)) else YFINANCE_SOURCE))
     if df is None or getattr(df, "empty", True):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         return {

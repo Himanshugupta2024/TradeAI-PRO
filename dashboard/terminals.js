@@ -439,6 +439,7 @@
 
   // ── Interactive Commodity Candlestick Chart (shared TradeAIChartEngine) ──
   const _commChart = { symbol: 'GOLD', tf: '1h', candles: [], dataSource: '', wsStream: '', wsLive: false, lastTickMs: 0, ws: null, wsTimer: null, wsGen: 0, wsRaf: false, visBars: 90, panOffset: 0, yScale: 1, yOffset: 0, hoverIx: null, layout: null, bound: false, oscMode: 'none', overlays: { ema: true, tl: true, rr: true, sr: true, ob: true, bb: false, vol: true } };
+  let _commChartReqId = 0;
   const _commChartOpts = { decFn: _commDec, activeTabId: 'commodityTab', market: 'COMMODITY', pricePrefix: '$', emptyText: 'No commodity OHLCV candles available right now.' };
   function _drawOhlcvChart(st, ids) {
     if (window.TradeAIChartEngine) window.TradeAIChartEngine.drawOhlcvChart(st, ids, _commChartOpts);
@@ -449,6 +450,30 @@
   function _setCommChartBadge(text, tone) {
     const badge = document.getElementById('commChartSourceBadge');
     if (badge) { badge.textContent = text; badge.className = `ob-badge ${tone}`; }
+  }
+
+  function _drawCommChartLoading(symbol, tf) {
+    const cv = document.getElementById(_commChartIds.canvas);
+    if (!cv || typeof cv.getContext !== 'function') return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const wrap = document.getElementById(_commChartIds.wrap);
+    const hud = document.getElementById(_commChartIds.hud);
+    const dpr = window.devicePixelRatio || 1;
+    const wrapW = wrap ? (wrap.clientWidth || (typeof wrap.getBoundingClientRect === 'function' ? wrap.getBoundingClientRect().width : 0)) : 0;
+    const cssW = Math.max(260, Math.floor(wrapW || cv.clientWidth || cv.width || 700));
+    const cssH = Math.max(260, Math.floor((wrap && wrap.clientHeight) || cv.clientHeight || cv.height || 440));
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`Loading ${symbol} ${tf} chart…`, cssW / 2, cssH / 2);
+    if (hud) hud.style.display = 'none';
   }
 
   function _stopCommWs() {
@@ -591,26 +616,42 @@
   window.stopCommodityLiveStream = _stopCommWs;
 
   window.loadCommodityChart = async function (symbolOverride, tfOverride, opts = {}) {
+    const reqId = ++_commChartReqId;
     const sel = document.getElementById('commChartSymbolSelect');
     const title = document.getElementById('commChartTitle');
     const reqSource = String((opts && opts.source) || 'auto').trim().toLowerCase();
     const skipTerminalReload = Boolean(opts && opts.skipTerminalReload);
     const prevSource = _commChart.dataSource;
+    const prevSymbol = _commChart.symbol;
+    const prevTf = _commChart.tf;
 
     _stopCommWs();
     if (symbolOverride) _commChart.symbol = String(symbolOverride).trim().toUpperCase();
     else if (sel && sel.value) _commChart.symbol = String(sel.value).trim().toUpperCase();
     if (tfOverride) _commChart.tf = String(tfOverride).trim();
-    if (sel) sel.value = _commChart.symbol;
-    if (title) title.textContent = `${_commChart.symbol} Chart`;
+    const reqSymbol = _commChart.symbol;
+    const reqTf = _commChart.tf;
+    const switchingSeries = (reqSymbol !== prevSymbol)
+      || (reqTf !== prevTf)
+      || (Boolean(prevSource) && reqSource !== 'auto' && prevSource !== (reqSource === 'binance' ? _COMM_BINANCE_SRC : _COMM_YAHOO_SRC));
+    if (sel) sel.value = reqSymbol;
+    if (title) title.textContent = `${reqSymbol} Chart`;
     document.querySelectorAll('#commChartTfBtns [data-comm-tf]').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-comm-tf') === _commChart.tf);
+      b.classList.toggle('active', b.getAttribute('data-comm-tf') === reqTf);
     });
     _setCommChartBadge('LOADING…', 'muted');
+    if (switchingSeries) {
+      _commChart.candles = [];
+    }
+    if (!_commChart.candles.length || switchingSeries) {
+      _drawCommChartLoading(reqSymbol, reqTf);
+    }
     try {
       const srcQ = reqSource && reqSource !== 'auto' ? `&source=${encodeURIComponent(reqSource)}` : '';
-      const res = await fetch(`${API_BASE}/api/commodity/ohlcv/${encodeURIComponent(_commChart.symbol)}?interval=${encodeURIComponent(_commChart.tf)}&bars=160${srcQ}`, { cache: 'no-store' });
+      const res = await fetch(`${API_BASE}/api/commodity/ohlcv/${encodeURIComponent(reqSymbol)}?interval=${encodeURIComponent(reqTf)}&bars=160${srcQ}`, { cache: 'no-store' });
+      if (reqId !== _commChartReqId) return;
       const data = await res.json().catch(() => ({}));
+      if (reqId !== _commChartReqId) return;
       const nextCandles = res.ok && Array.isArray(data.candles) ? data.candles : [];
       const nextSource = nextCandles.length ? String(data.source || _COMM_YAHOO_SRC) : 'UNAVAILABLE';
       const sourceChanged = Boolean(prevSource && nextCandles.length && prevSource !== nextSource);
@@ -623,18 +664,19 @@
         _setCommChartBadge('UNAVAILABLE', 'bear');
       } else if (nextSource === _COMM_BINANCE_SRC && data.ws_stream) {
         // Never show LIVE until WS updates actually arrive.
-        _startCommWs(data.ws_stream, _commChart.symbol, _commChart.tf);
+        _startCommWs(data.ws_stream, reqSymbol, reqTf);
       } else {
         _setCommChartBadge('DELAYED · PROXY', 'warn');
       }
 
       _drawOhlcvChart(_commChart, _commChartIds, _commDec, 'commodityTab');
       const taSrcMode = nextSource === _COMM_BINANCE_SRC ? 'binance' : (nextSource === _COMM_YAHOO_SRC ? 'yfinance' : 'auto');
-      void _loadTaIntelStrip('COMMODITY', _commChart.symbol, _commChart.tf, 'commTaIntelStrip', _commDec, { source: taSrcMode });
+      void _loadTaIntelStrip('COMMODITY', reqSymbol, reqTf, 'commTaIntelStrip', _commDec, { source: taSrcMode });
       if (sourceChanged && !skipTerminalReload && typeof window.loadCommodityTerminal === 'function') {
         void window.loadCommodityTerminal(false, { source: taSrcMode, skipChartReload: true });
       }
     } catch (_) {
+      if (reqId !== _commChartReqId) return;
       _commChart.candles = [];
       _commChart.dataSource = 'UNAVAILABLE';
       _setCommChartBadge('OFFLINE', 'bear');
@@ -654,6 +696,9 @@
 
     const reqSource = String((opts && opts.source) || 'auto').trim().toLowerCase();
     const skipChartReload = Boolean(opts && opts.skipChartReload);
+    if (!skipChartReload && typeof window.loadCommodityChart === 'function') {
+      void window.loadCommodityChart(undefined, undefined, { source: reqSource, skipTerminalReload: true });
+    }
     const params = [];
     if (forceRefresh) params.push('force_refresh=true');
     if (reqSource && reqSource !== 'auto') params.push(`source=${encodeURIComponent(reqSource)}`);
@@ -816,9 +861,6 @@
             </article>`;
         }).join('') || '<div class="ob-empty">No MTF setup results returned.</div>';
       }
-    }
-    if (!skipChartReload && typeof window.loadCommodityChart === 'function') {
-      void window.loadCommodityChart(undefined, undefined, { source: reqSource, skipTerminalReload: true });
     }
   };
 

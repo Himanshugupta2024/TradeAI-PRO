@@ -531,15 +531,15 @@ async function run() {
   assert.match(cryptoHtml, /\/static\/breakout_overlay\.js\?v=21\b/, 'crypto.html must reference breakout_overlay.js?v=21');
   assert.match(indexHtml, /\/static\/crypto_pro_tools\.js\?v=4\b/, 'index.html must reference crypto_pro_tools.js?v=4');
   assert.match(indexHtml, /\/static\/chart_engine\.js\?v=9\b/, 'index.html must reference chart_engine.js?v=9');
-  assert.match(indexHtml, /\/static\/terminals\.js\?v=19\b/, 'index.html must reference terminals.js?v=19');
-  assert.ok(!/\/static\/terminals\.js\?v=(?!19\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.match(indexHtml, /\/static\/terminals\.js\?v=20\b/, 'index.html must reference terminals.js?v=20');
+  assert.ok(!/\/static\/terminals\.js\?v=(?!20\b)/.test(indexHtml), 'stale terminals.js version in index.html');
   assert.ok(
     indexHtml.indexOf('/static/crypto_pro_tools.js?v=4') < indexHtml.indexOf('/static/chart_engine.js?v=9'),
     'crypto_pro_tools.js must load before chart_engine.js in index.html',
   );
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(indexHtml), 'stale breakout_overlay.js version in index.html');
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!21\b)/.test(cryptoHtml), 'stale breakout_overlay.js version in crypto.html');
-  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, crypto_pro_tools.js?v=4, chart_engine.js?v=9, terminals.js?v=19)');
+  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=21, crypto_pro_tools.js?v=4, chart_engine.js?v=9, terminals.js?v=20)');
 
   // Test 8: Commodity Binance USD-M WebSocket live badge & 60s silence fallback to yfinance
   {

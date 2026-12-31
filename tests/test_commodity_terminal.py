@@ -287,17 +287,16 @@ def test_commodity_ohlcv_route_source_and_ws_stream(monkeypatch):
     now_utc = datetime.now(timezone.utc)
     sample_df = _make_df(30, 5.43, 60, now_utc, seed=21)
 
-    def _fake_frames(syms, force_refresh=False, source_mode="auto"):
+    def _fake_single(sym, interval="1h", *, limit=200, source_mode="auto", force_refresh=False):
         src = YFINANCE_SOURCE if source_mode == "yfinance" else BINANCE_SOURCE
         return {
-            "frames": {syms[0]: {"1h": sample_df}},
-            "sources": {syms[0]: src},
-            "dxy_1d": pd.DataFrame(),
-            "errors": {},
-            "source_mode": source_mode,
+            "df": sample_df,
+            "source": src,
+            "error": None,
+            "cache_hit": False,
         }
 
-    monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_commodity_frames", _fake_frames)
+    monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_commodity_single_ohlcv", _fake_single)
     client = TestClient(app)
 
     r_bn = client.get("/api/commodity/ohlcv/COPPER?interval=1h&bars=20")
@@ -337,3 +336,78 @@ def test_signal_lifecycle_respects_binance_commodity_source(monkeypatch):
     # Empty Binance bar must NOT silently mix Yahoo bars
     monkeypatch.setattr("agents.data_ingestion.commodity_fetcher.fetch_binance_commodity_klines", lambda *a, **kw: pd.DataFrame())
     assert fetch_latest_market_bar("GOLD", "1h", "COMMODITY", source="BINANCE_USDM_PROXY") is None
+
+
+def test_default_yf_downloader_preserves_7d_and_retries_10d(monkeypatch):
+    from agents.data_ingestion.commodity_fetcher import _default_yf_downloader
+
+    seen_urls = []
+    now_ts = int(datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc).timestamp())
+
+    class _FakeResp:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._payload
+
+    def _fake_get(url, headers=None, timeout=8.0):
+        seen_urls.append(url)
+        assert "range=5d" not in url, f"Must not remap 7d -> 5d: {url}"
+        if "range=7d" in url:
+            # Simulate Yahoo returning HTTP 200 with empty bars for 7d
+            return _FakeResp({"chart": {"result": [{"timestamp": [], "indicators": {"quote": [{}]}}]}})
+        return _FakeResp({
+            "chart": {
+                "result": [{
+                    "timestamp": [now_ts - 900, now_ts],
+                    "indicators": {
+                        "quote": [{
+                            "open": [3500.0, 3501.0],
+                            "high": [3505.0, 3506.0],
+                            "low": [3498.0, 3499.0],
+                            "close": [3501.0, 3504.0],
+                            "volume": [10.0, 12.0],
+                        }]
+                    },
+                }]
+            }
+        })
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    df = _default_yf_downloader("GC=F", "15m", "7d")
+    assert len(df) == 2
+    assert any("range=7d" in u for u in seen_urls)
+    assert any("range=10d" in u for u in seen_urls)
+    assert all("range=5d" not in u for u in seen_urls)
+
+
+def test_yfinance_partial_15m_failure_preserves_1d_4h_1h():
+    from agents.data_ingestion.commodity_fetcher import (
+        YFINANCE_SOURCE,
+        fetch_commodity_frames,
+        reset_commodity_cache,
+    )
+
+    reset_commodity_cache()
+    now_utc = datetime.now(timezone.utc)
+
+    def _yf_15m_broken(ticker, interval, period):
+        if ticker == "GC=F" and interval == "15m":
+            raise RuntimeError("No valid OHLCV bars (query2.finance.yahoo.com)")
+        step = {"1d": 1440, "1h": 60, "15m": 15}.get(interval, 60)
+        return _make_df(40, 3550.0, step, now_utc, seed=77)
+
+    out = fetch_commodity_frames(["GOLD"], source_mode="yfinance", yf_downloader=_yf_15m_broken)
+    assert out["sources"]["GOLD"] == YFINANCE_SOURCE
+    assert not out["frames"]["GOLD"]["1d"].empty
+    assert not out["frames"]["GOLD"]["1h"].empty
+    assert not out["frames"]["GOLD"]["4h"].empty
+    assert out["frames"]["GOLD"]["15m"].empty
+    assert "GOLD_partial_yf" in out["errors"]
+    assert "15m:" in out["errors"]["GOLD_partial_yf"]
+    assert "GOLD" not in out["errors"]
+    reset_commodity_cache()
+
