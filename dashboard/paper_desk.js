@@ -291,8 +291,23 @@
     });
   }
 
-  function _matchesMarket(bucket) {
-    return state.market === 'ALL' || String(bucket || 'NSE').toUpperCase() === state.market;
+  function _isMarketEnabled(bucket) {
+    const mf = (state.desk && state.desk.market_focus) || null;
+    if (!mf) return true;
+    const b = String(bucket || 'NSE').toUpperCase();
+    if (b === 'NSE') return mf.nse_enabled !== false;
+    if (b === 'CRYPTO') return mf.crypto_enabled !== false;
+    if (b === 'FOREX') return mf.forex_enabled !== false;
+    if (b === 'COMMODITY') return mf.commodity_enabled !== false;
+    return true;
+  }
+
+  function _matchesMarket(bucket, kind) {
+    const b = String(bucket || 'NSE').toUpperCase();
+    const k = String(kind || 'TRADE').toUpperCase();
+    if (state.market === 'ALERTS') return k === 'ALERT' && _isMarketEnabled(b);
+    if (state.market === 'ALL') return _isMarketEnabled(b);
+    return b === state.market && _isMarketEnabled(b);
   }
 
   function _renderSummary(d) {
@@ -391,15 +406,16 @@
     const cOpen = document.getElementById('pdCntOpen');
     const cAlert = document.getElementById('pdCntAlerts');
     const cHist = document.getElementById('pdCntHistory');
-    if (cOpen) cOpen.textContent = String((d.open_trades || []).filter(r => _matchesMarket(r.market_bucket)).length);
-    if (cAlert) cAlert.textContent = String(((d.paper_alerts || {}).active || []).filter(a => _matchesMarket(a.market_bucket)).length);
+    if (cOpen) cOpen.textContent = String((d.open_trades || []).filter(r => _matchesMarket(r.market_bucket, 'TRADE')).length);
+    if (cAlert) cAlert.textContent = String(((d.paper_alerts || {}).active || []).filter(a => _matchesMarket(a.market_bucket, 'ALERT')).length);
     if (cHist) {
-      const tn = (d.closed_history || []).filter(r => _matchesMarket(r.market_bucket)).length;
-      const an = ((d.paper_alerts || {}).closed || []).filter(a => _matchesMarket(a.market_bucket)).length;
+      const tn = (d.closed_history || []).filter(r => _matchesMarket(r.market_bucket, 'TRADE')).length;
+      const an = ((d.paper_alerts || {}).closed || []).filter(a => _matchesMarket(a.market_bucket, 'ALERT')).length;
       const totalClosedAll = Number(d.total_closed_trades || 0);
-      cHist.textContent = (state.market === 'ALL' && totalClosedAll > tn)
+      const nseHiddenNote = !_isMarketEnabled('NSE') ? ' · NSE off' : '';
+      cHist.textContent = (state.market === 'ALL' && totalClosedAll > tn && _isMarketEnabled('NSE'))
         ? `${tn} of ${totalClosedAll} + ${an} alerts`
-        : String(tn + an);
+        : `${tn + an}${nseHiddenNote}`;
     }
     _renderAdminBadge();
   }
@@ -407,7 +423,7 @@
   function _renderOpenPositions(d) {
     const tbody = document.getElementById('positionsBody');
     if (!tbody) return;
-    const rows = (d.open_trades || []).filter(r => _matchesMarket(r.market_bucket));
+    const rows = (d.open_trades || []).filter(r => _matchesMarket(r.market_bucket, 'TRADE'));
     window._cachedOpenPositions = d.open_trades || [];
     if (!rows.length) {
       tbody.innerHTML = '<tr><td colspan="10" class="empty-row">No open paper positions for this filter. Use + Order Ticket or Track Paper Alert.</td></tr>';
@@ -448,7 +464,7 @@
   function _renderAlerts(d) {
     const tbody = document.getElementById('pdAlertsBody');
     if (!tbody) return;
-    const rows = ((d.paper_alerts || {}).active || []).filter(a => _matchesMarket(a.market_bucket));
+    const rows = ((d.paper_alerts || {}).active || []).filter(a => _matchesMarket(a.market_bucket, 'ALERT'));
     if (!rows.length) {
       tbody.innerHTML = '<tr><td colspan="9" class="empty-row">No active or pending paper alerts. Track setups from Crypto, Forex, Commodities, or the Order Ticket.</td></tr>';
       return;
@@ -482,24 +498,31 @@
     const cntEl = document.getElementById('historyTradeCount');
     const fxRate = Number((d.fx || {}).usd_inr_rate || 85.0) || 85.0;
     const tradeRows = (d.closed_history || [])
-      .filter(t => _matchesMarket(t.market_bucket))
-      .map(t => ({
-        kind: 'TRADE',
-        ts: t.exit_time || t.timestamp || '',
-        symbol: t.symbol,
-        bucket: t.market_bucket,
-        dir: String(t.direction || 'LONG').toUpperCase(),
-        qty: t.quantity,
-        entry: t.entry_price,
-        exit: t.exit_price,
-        pnlInr: Number(t.pnl_inr != null ? t.pnl_inr : (t.net_pnl != null ? t.net_pnl : t.pnl || 0)),
-        retPct: t.pnl_pct != null ? Number(t.pnl_pct) : null,
-        curr: 'INR',
-        reason: t.exit_reason || t.status || '',
-        tag: t.data_quality || 'OK',
-      }));
+      .filter(t => _matchesMarket(t.market_bucket, 'TRADE'))
+      .map(t => {
+        const netPct = t.net_pnl_pct != null ? Number(t.net_pnl_pct) : (t.pnl_pct != null ? Number(t.pnl_pct) : null);
+        const grossPct = t.gross_pnl_pct != null ? Number(t.gross_pnl_pct) : (t.pnl_pct != null ? Number(t.pnl_pct) : null);
+        return {
+          kind: 'TRADE',
+          ts: t.exit_time || t.timestamp || '',
+          symbol: t.symbol,
+          bucket: t.market_bucket,
+          dir: String(t.direction || 'LONG').toUpperCase(),
+          qty: t.quantity,
+          entry: t.entry_price,
+          exit: t.exit_price,
+          pnlInr: Number(t.pnl_inr != null ? t.pnl_inr : (t.net_pnl != null ? t.net_pnl : t.pnl || 0)),
+          retPct: netPct,
+          grossRetPct: grossPct,
+          retBasis: t.return_basis || 'NET',
+          curr: 'INR',
+          reason: t.exit_reason || t.status || '',
+          tag: t.data_quality || 'OK',
+          strategyVariant: '',
+        };
+      });
     const alertRows = ((d.paper_alerts || {}).closed || [])
-      .filter(a => _matchesMarket(a.market_bucket))
+      .filter(a => _matchesMarket(a.market_bucket, 'ALERT'))
       .map(a => {
         const curr = a.market_bucket === 'NSE' ? 'INR' : 'USDT';
         const pts = Number(a.points_booked || 0);
@@ -519,37 +542,45 @@
           exit: exitPx,
           pnlInr,
           retPct,
+          grossRetPct: retPct,
+          retBasis: 'GROSS_PTS',
           curr,
           reason: a.status,
           tag: a.journal_status || 'UNIT_REF',
+          strategyVariant: String(a.strategy_variant || '').toUpperCase(),
         };
       });
     const merged = tradeRows.concat(alertRows).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
     if (cntEl) {
       const totalClosedAll = Number(d.total_closed_trades || 0);
-      const tradeLabel = (state.market === 'ALL' && totalClosedAll > tradeRows.length)
+      const tradeLabel = (state.market === 'ALL' && totalClosedAll > tradeRows.length && _isMarketEnabled('NSE'))
         ? `${tradeRows.length} shown of ${totalClosedAll} trades`
         : `${tradeRows.length} trades`;
-      cntEl.textContent = `${merged.length} records (${tradeLabel} · ${alertRows.length} alerts)`;
+      const focusNote = !_isMarketEnabled('NSE') ? ' · NSE hidden (Market Focus OFF — ledger equity still includes all closed trades)' : '';
+      cntEl.textContent = `${merged.length} records (${tradeLabel} · ${alertRows.length} alerts)${focusNote}`;
     }
     if (!tbody) return;
     if (!merged.length) {
-      tbody.innerHTML = '<tr><td colspan="11" class="empty-row">No closed trade or alert history yet</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11" class="empty-row">No closed trade or alert history yet for this filter</td></tr>';
       return;
     }
     tbody.innerHTML = merged.map((r, i) => {
       const cls = r.pnlInr >= 0 ? 'pd-pos' : 'pd-neg';
       const tsShort = r.ts ? String(r.ts).replace('T', ' ').slice(0, 16) : '—';
+      const retTitle = (r.grossRetPct != null && r.retPct != null && Math.abs(r.grossRetPct - r.retPct) > 0.005)
+        ? `Net: ${r.retPct >= 0 ? '+' : ''}${r.retPct.toFixed(2)}% | Gross: ${r.grossRetPct >= 0 ? '+' : ''}${r.grossRetPct.toFixed(2)}%`
+        : `Basis: ${r.retBasis}`;
+      const radarBadge = r.strategyVariant === 'SESSION_RADAR' ? ' · <span class="pd-pill" data-tone="info">RADAR</span>' : '';
       return `<tr>
         <td class="pd-num">${i + 1}</td>
         <td class="pd-num pd-sub">${_esc(tsShort)}</td>
-        <td><strong>${_esc(r.symbol)}</strong><div class="pd-sub">${_esc(r.bucket)} · <span class="pd-pill" data-tone="${r.kind === 'TRADE' ? 'info' : 'muted'}">${r.kind}</span></div></td>
+        <td><strong>${_esc(r.symbol)}</strong><div class="pd-sub">${_esc(r.bucket)} · <span class="pd-pill" data-tone="${r.kind === 'TRADE' ? 'info' : 'muted'}">${r.kind}</span>${radarBadge}</div></td>
         <td><span class="${r.dir === 'LONG' ? 'badge-buy' : 'badge-sell'}">${r.dir}</span></td>
         <td class="pd-num">${_fmtNum(r.qty, r.qty % 1 ? 4 : 0)}</td>
         <td class="pd-num">${_fmtPx(r.entry, r.curr)}</td>
         <td class="pd-num">${_fmtPx(r.exit, r.curr)}</td>
         <td class="pd-num ${cls}">${_fmtSignedInr(r.pnlInr)}<div class="pd-sub">${_fmtSignedUsd(r.pnlInr / fxRate)}</div></td>
-        <td class="pd-num ${cls}">${r.retPct != null ? (r.retPct >= 0 ? '+' : '') + r.retPct.toFixed(2) + '%' : '—'}</td>
+        <td class="pd-num ${cls}" title="${_esc(retTitle)}">${r.retPct != null ? (r.retPct >= 0 ? '+' : '') + r.retPct.toFixed(2) + '%' : '—'}</td>
         <td class="pd-sub">${_esc(r.tag)}</td>
         <td class="pd-sub">${_esc(r.reason)}</td>
       </tr>`;
@@ -605,6 +636,11 @@
   }
 
   function _renderAll() {
+    if (state.desk && state.desk.market_focus) {
+      if (state.market !== 'ALL' && state.market !== 'ALERTS' && !_isMarketEnabled(state.market)) {
+        state.market = 'ALL';
+      }
+    }
     document.querySelectorAll('.pd-subtab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.pdSubtab === state.subTab);
     });
@@ -612,7 +648,11 @@
       p.style.display = p.dataset.pdPane === state.subTab ? 'block' : 'none';
     });
     document.querySelectorAll('.pd-mkt-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.pdMkt === state.market);
+      const m = btn.dataset.pdMkt;
+      if (m && m !== 'ALL' && m !== 'ALERTS') {
+        btn.style.display = _isMarketEnabled(m) ? '' : 'none';
+      }
+      btn.classList.toggle('active', m === state.market);
     });
     const tk = document.getElementById('pdOrderTicket');
     if (tk) tk.style.display = state.ticketOpen ? 'block' : 'none';

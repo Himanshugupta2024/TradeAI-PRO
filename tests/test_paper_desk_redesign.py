@@ -260,12 +260,15 @@ def test_index_html_preserves_legacy_portfolio_hooks_and_loads_paper_desk():
         'id="portAttribTotal"',
         'id="portAttribSignalBars"',
         'id="portAttribRegimeBars"',
-        'paper_desk.js?v=5',
+        'paper_desk.js?v=6',
+        'data-pd-mkt="ALERTS"',
+        'Return (Net)',
         'id="pdOrderTicket"',
         'id="pdAlertsBody"',
         'id="pdLearningGrid"',
     ]:
         assert hook in html, f"Missing DOM hook: {hook}"
+    assert "Paper Alerts work without a key" not in html
 
 
 def test_fx_rate_service_yahoo_chart_v8_primary(monkeypatch):
@@ -369,3 +372,85 @@ def test_paper_desk_fx_risk_sector_and_stale_rebase_drawdown(monkeypatch):
         assert d["open_trades"][0]["current_price"] == pytest.approx(0.07123, abs=1e-5)
     finally:
         fx_svc.clear_test_rates()
+
+
+def test_paper_desk_market_focus_alerts_200_liquidated_and_net_return_pct(monkeypatch):
+    from api.routers import portfolio as pf
+
+    seen_limits = []
+
+    def _fake_list_alerts(limit=50):
+        seen_limits.append(limit)
+        return {
+            "alerts": [
+                {"id": "liq1", "symbol": "SOLUSDT", "market": "CRYPTO", "status": "LIQUIDATED", "strategy_variant": "SESSION_RADAR"},
+                {"id": "act1", "symbol": "BTCUSDT", "market": "CRYPTO", "status": "ACTIVE", "strategy_variant": "SESSION_RADAR"},
+            ],
+            "stats": {},
+        }
+
+    class _FakeEng:
+        initial_capital = 100000.0
+        capital = 99996.17
+
+        def get_open_trades(self):
+            return []
+
+        def get_history(self, limit=1000):
+            return [
+                {
+                    "id": 1,
+                    "symbol": "HINDALCO",
+                    "direction": "LONG",
+                    "quantity": 2,
+                    "entry_price": 908.60,
+                    "exit_price": 909.35,
+                    "total_pnl": 1.50,
+                    "estimated_costs": 5.33,
+                    "net_pnl": -3.83,
+                    "pnl_pct": 0.08,
+                    "cost_profile": "NSE_INTRADAY",
+                    "exit_time": "2026-12-31T15:32:00+05:30",
+                    "status": "CLOSED_EOD_SQUAREOFF",
+                }
+            ]
+
+        def get_stats(self):
+            return {"total_trades": 1, "capital": 99996.17, "initial_capital": 100000.0}
+
+        def get_risk_state(self):
+            return {}
+
+        def get_equity_curve(self):
+            return [{"timestamp": "2026-12-31T15:32:00+05:30", "equity": 99996.17}]
+
+        def get_portfolio_heat_pct(self):
+            return 0.0
+
+    async def _fake_eng(_account_id="default"):
+        return _FakeEng()
+
+    async def _fake_val(engine, svc, refresh_stale=True):
+        return {"open_trades": [], "summary": {"total_equity": 99996.17, "unrealized_pnl": 0.0, "valuation_status": "LIVE"}}
+
+    monkeypatch.setattr(pf, "_get_account_engine", _fake_eng)
+    monkeypatch.setattr("api.valuation.resolve_open_trades_valuation", _fake_val)
+    monkeypatch.setattr("agents.execution.signal_lifecycle.list_paper_alerts", _fake_list_alerts)
+    monkeypatch.setattr(
+        "agents.execution.market_control.get_market_focus_state",
+        lambda: {"active_focus": "crypto", "nse_enabled": False, "crypto_enabled": True, "forex_enabled": True, "commodity_enabled": True},
+    )
+
+    client = TestClient(app)
+    res = client.get("/api/paper/desk?limit=10")
+    assert res.status_code == 200
+    d = res.json()
+    assert seen_limits[0] == 200
+    assert d["market_focus"]["nse_enabled"] is False
+    closed_ids = [a["id"] for a in d["paper_alerts"]["closed"]]
+    assert "liq1" in closed_ids
+    row = d["closed_history"][0]
+    assert row["gross_pnl_pct"] == 0.08
+    assert row["net_pnl_pct"] < 0  # -3.83 / (908.60 * 2) * 100 = -0.2108%
+    assert row["return_basis"] == "NET"
+

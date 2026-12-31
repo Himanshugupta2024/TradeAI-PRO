@@ -1747,9 +1747,9 @@ async def get_paper_desk(
         try:
             from agents.execution.signal_lifecycle import list_paper_alerts
 
-            al_res = list_paper_alerts(limit=50)
+            al_res = list_paper_alerts(limit=200)
             alerts_stats = al_res.get("stats") or {}
-            closed_set = {"TP2_HIT", "SL_HIT", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
+            closed_set = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT", "CANCELLED", "EXPIRED"}
             for a in (al_res.get("alerts") or []):
                 ac = dict(a)
                 bkt = _classify_desk_market(ac.get("symbol", ""), ac.get("market", ""))
@@ -1761,6 +1761,27 @@ async def get_paper_desk(
                     alerts_active.append(ac)
         except Exception as exc:
             logger.debug("[PaperDesk] paper_alerts unavailable: %s", exc)
+
+        market_focus = {
+            "nse_enabled": True,
+            "crypto_enabled": True,
+            "forex_enabled": True,
+            "commodity_enabled": True,
+        }
+        try:
+            from agents.execution.market_control import get_market_focus_state
+
+            mf = get_market_focus_state()
+            if isinstance(mf, dict):
+                market_focus = {
+                    "active_focus": mf.get("active_focus", "all"),
+                    "nse_enabled": bool(mf.get("nse_enabled", True)),
+                    "crypto_enabled": bool(mf.get("crypto_enabled", True)),
+                    "forex_enabled": bool(mf.get("forex_enabled", True)),
+                    "commodity_enabled": bool(mf.get("commodity_enabled", True)),
+                }
+        except Exception as exc:
+            logger.debug("[PaperDesk] market_focus read skipped: %s", exc)
 
         learning_summary = {"status": "unavailable", "markets": [], "ml_gate": {"approved": False}}
         try:
@@ -1782,12 +1803,30 @@ async def get_paper_desk(
             td = dict(t)
             td["market_bucket"] = _classify_desk_market(td.get("symbol", ""), td.get("market") or td.get("asset_class") or "")
             td["record_kind"] = "TRADE"
+            gross_pct = _safe_float(td.get("pnl_pct"), 0.0) if td.get("pnl_pct") is not None else None
+            entry_v = _safe_float(td.get("entry_price"), 0.0)
+            qty_v = _safe_float(td.get("quantity"), 0.0)
+            fx_e = _safe_float(td.get("fx_rate_entry") or td.get("fx_rate_at_entry") or 1.0, 1.0)
+            if td["market_bucket"] == "NSE" or fx_e <= 0:
+                fx_e = 1.0
+            notional_inr = entry_v * qty_v * fx_e
+            net_v = td.get("net_pnl")
+            if net_v is None and td.get("pnl_inr") is not None:
+                net_v = td.get("pnl_inr")
+            td["gross_pnl_pct"] = round(gross_pct, 4) if gross_pct is not None else None
+            if net_v is not None and notional_inr > 1e-6:
+                td["net_pnl_pct"] = round((_safe_float(net_v, 0.0) / notional_inr) * 100.0, 4)
+                td["return_basis"] = "NET"
+            else:
+                td["net_pnl_pct"] = td["gross_pnl_pct"]
+                td["return_basis"] = "GROSS_FALLBACK"
             closed_hist.append(td)
 
         return {
             "status": "ok",
             "paper_only": True,
             "account_id": account_id,
+            "market_focus": market_focus,
             "fx": fx_meta,
             "equity": {
                 "initial_capital_inr": float(base_cap_d),

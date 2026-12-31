@@ -5739,6 +5739,7 @@
                 </div>
                 <div class="pd-group">
                     <button type="button" class="pd-mkt-btn active" data-pd-mkt="ALL" onclick="window.PaperDesk.setMarket('ALL')">All</button>
+                    <button type="button" class="pd-mkt-btn" data-pd-mkt="ALERTS" onclick="window.PaperDesk.setMarket('ALERTS')">Radar / Alerts</button>
                     <button type="button" class="pd-mkt-btn" data-pd-mkt="CRYPTO" onclick="window.PaperDesk.setMarket('CRYPTO')">Crypto</button>
                     <button type="button" class="pd-mkt-btn" data-pd-mkt="FOREX" onclick="window.PaperDesk.setMarket('FOREX')">Forex</button>
                     <button type="button" class="pd-mkt-btn" data-pd-mkt="COMMODITY" onclick="window.PaperDesk.setMarket('COMMODITY')">Commodities</button>
@@ -5793,7 +5794,7 @@
                             <tr>
                                 <th>#</th><th>Closed Time</th><th>Symbol</th><th>Side</th>
                                 <th>Qty</th><th>Entry</th><th>Exit</th><th>P&amp;L (INR / USD)</th>
-                                <th>Return</th><th>Audit</th><th>Reason</th>
+                                <th title="Net return after modeled trading costs (hover cell for gross %)">Return (Net)</th><th>Audit</th><th>Reason</th>
                             </tr>
                         </thead>
                         <tbody id="historyBody">
@@ -5855,7 +5856,7 @@
                         <strong style="font-size:14px;">Admin Key (Session Only)</strong>
                         <button type="button" class="pd-act-btn" onclick="document.getElementById('pdAdminModal').style.display='none'">✕</button>
                     </div>
-                    <p class="pd-sub" style="margin:0 0 10px 0;">Used only for <code>PaperTrade</code> &amp; <code>Journal</code> writes. Stored in <code>sessionStorage</code> (cleared on tab close). Paper Alerts work without a key.</p>
+                    <p class="pd-sub" style="margin:0 0 10px 0;">Required for <code>PaperTrade</code>, <code>Paper Alerts</code> mutations &amp; <code>Journal</code> writes. Stored in <code>sessionStorage</code> only (cleared on tab close).</p>
                     <form onsubmit="window.PaperDesk.saveAdminKey(event);">
                         <input id="pdAdminInput" type="password" autocomplete="off" placeholder="X-Admin-Key (leave blank to clear)" style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--surface-input);color:var(--text-1);margin-bottom:10px;" />
                         <div style="display:flex;justify-content:flex-end;gap:6px;">
@@ -9875,7 +9876,7 @@
 <script src="/static/crypto_pro_tools.js?v=4"></script>
 <script src="/static/chart_engine.js?v=9"></script>
 <script src="/static/terminals.js?v=20"></script>
-<script src="/static/paper_desk.js?v=5"></script>
+<script src="/static/paper_desk.js?v=6"></script>
 <script src="/static/session_radar.js?v=9"></script>
 <script src="/static/global_markets_news.js?v=2"></script>
 <script src="/static/vibe_lab.js?v=5"></script>
