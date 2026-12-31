@@ -69,12 +69,17 @@ def _hydrate_engine_risk_state(payload: dict) -> dict:
             else:
                 open_pos = getattr(engine, "open_trades", [])
             open_list = list(open_pos or [])
-            # Also include active/pending alerts from paper_signal_lifecycle:v1 so split stores never hide open risk.
+            # Also include unlinked active/pending alerts from paper_signal_lifecycle:v1 so split stores
+            # never hide open risk while linked alerts (paper_trade_id set) are never double-counted.
             try:
                 from agents.execution.signal_lifecycle import list_paper_alerts
+                _raw_pa = list_paper_alerts()
+                _pa_rows = _raw_pa.get("alerts") if isinstance(_raw_pa, dict) else (_raw_pa or [])
                 active_alerts = [
-                    a for a in (list_paper_alerts() or [])
-                    if str(a.get("status") or "").upper() in ("PENDING", "ACTIVE", "TP1_HIT")
+                    a for a in _pa_rows
+                    if isinstance(a, dict)
+                    and a.get("paper_trade_id") is None
+                    and str(a.get("status") or "").upper() in ("PENDING", "ACTIVE", "TP1_HIT")
                 ]
             except Exception:
                 active_alerts = []
@@ -324,6 +329,8 @@ class TrackPaperAlertRequest(BaseModel):
     max_cost_r: Optional[float] = None
     min_net_rr: Optional[float] = None
     data_source: Optional[str] = None
+    risk_pct: Optional[float] = None
+    engine_settle_enabled: Optional[bool] = None
 
 
 class DynamicSlTpRequest(BaseModel):
@@ -347,7 +354,7 @@ class DynamicSlTpRequest(BaseModel):
     pwl: Optional[float] = None
     vwap: Optional[float] = None
     htf_trend: Optional[str] = None
-    capital_inr: float = 100000.0
+    capital_inr: Optional[float] = None
     risk_pct: float = 0.5
     leverage: float = 1.0
     strategy_mode: str = "INTRADAY"
@@ -392,6 +399,14 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
     if req.include_live_news:
         news_ctx = await asyncio.to_thread(get_market_news_intelligence, market=req.market, symbol=req.symbol)
     eff_require_news = req.require_news_feed if req.require_news_feed is not None else bool(req.include_live_news)
+    capital_source = "CALLER_OVERRIDE"
+    eff_capital_inr = req.capital_inr
+    if eff_capital_inr is None or float(eff_capital_inr) <= 0:
+        cap_info = await asyncio.to_thread(svc.get_authoritative_paper_capital_inr, "default")
+        eff_capital_inr = float(cap_info.get("capital_inr") or 100000.0)
+        capital_source = str(cap_info.get("source") or "ENGINE_LIVE")
+    else:
+        eff_capital_inr = float(eff_capital_inr)
     plan = await asyncio.to_thread(
         build_dynamic_sl_tp_plan,
         market=req.market,
@@ -414,7 +429,7 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
         pwl=req.pwl,
         vwap=req.vwap,
         htf_trend=req.htf_trend,
-        capital_inr=req.capital_inr,
+        capital_inr=eff_capital_inr,
         risk_pct=req.risk_pct,
         leverage=req.leverage,
         strategy_mode=req.strategy_mode,
@@ -481,6 +496,8 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
                         plan["blocking_reasons"].insert(0, r)
             else:
                 plan["blocking_reasons"] = list(gate["reasons"])
+        plan["capital_source"] = capital_source
+        plan["capital_inr_used"] = round(eff_capital_inr, 2)
     return plan
 
 

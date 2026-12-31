@@ -17,30 +17,30 @@ def _engine() -> tuple[PaperTradingEngine, str]:
 
 
 def test_blocks_trade_when_portfolio_heat_exceeds_limit(monkeypatch):
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 2.0)
-    monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 2.0)
-    monkeypatch.setattr(settings, "MAX_PORTFOLIO_HEAT_PCT", 0.03)
+    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.5)
+    monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 0.5)
+    monkeypatch.setattr(settings, "MAX_PORTFOLIO_HEAT_PCT", 0.008)
     monkeypatch.setattr(settings, "MAX_POSITION_LEVERAGE", 5.0)
     monkeypatch.setattr(settings, "MAX_PORTFOLIO_LEVERAGE", 5.0)
 
     engine, path = _engine()
     try:
-        # First trade uses ~2% risk and should pass.
+        # First trade uses ~0.5% risk and should pass.
         t1 = engine.execute("BTC/USDT", "LONG", 100, 99, 103)
         assert t1 is not None
 
-        # Second equivalent trade would push total projected heat to ~4% and be blocked.
+        # Second equivalent trade would push total projected heat to ~1.0% (> 0.8%) and be blocked.
         t2 = engine.execute("RELIANCE", "LONG", 100, 99, 103)
         assert t2 is None
 
-        assert 0.015 <= engine.get_portfolio_heat_pct() <= 0.025
+        assert 0.004 <= engine.get_portfolio_heat_pct() <= 0.006
     finally:
         os.unlink(path)
 
 
 def test_halves_position_size_for_correlated_open_trade(monkeypatch):
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 2.0)
-    monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 2.0)
+    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.5)
+    monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 0.5)
     monkeypatch.setattr(settings, "CORRELATION_GROUPS", [["BTCUSDT", "ETHUSDT"]])
     monkeypatch.setattr(settings, "MAX_PORTFOLIO_HEAT_PCT", 0.10)
     monkeypatch.setattr(settings, "MAX_POSITION_LEVERAGE", 5.0)

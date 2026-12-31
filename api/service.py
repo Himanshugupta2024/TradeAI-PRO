@@ -1305,6 +1305,42 @@ def _get_engine() -> PaperTradingEngine:
     return _engine
 
 
+def get_authoritative_paper_capital_inr(account_id: str = "default") -> dict[str, Any]:
+    """Return authoritative paper capital in INR from PaperTradingEngine with explicit source tag."""
+    mode = str(getattr(settings, "PAPER_CAPITAL_SOURCE_OF_TRUTH", "ENGINE") or "ENGINE").strip().upper()
+    fallback_cap = float(getattr(settings, "PAPER_TRADING_CAPITAL", 500000.0) or 500000.0)
+    if mode != "ENGINE":
+        return {
+            "capital_inr": fallback_cap,
+            "initial_capital_inr": fallback_cap,
+            "source": "CONFIG_FALLBACK",
+            "account_id": account_id,
+            "fallback_reason": f"PAPER_CAPITAL_SOURCE_OF_TRUTH={mode}",
+        }
+    try:
+        engine = get_engine_for_account(account_id)
+        cap = float(getattr(engine, "capital", 0.0) or 0.0)
+        init_cap = float(getattr(engine, "initial_capital", cap) or cap)
+        if not math.isfinite(cap) or cap <= 0:
+            raise ValueError(f"non-positive engine capital: {cap}")
+        safe_init = init_cap if (math.isfinite(init_cap) and init_cap > 0) else cap
+        return {
+            "capital_inr": round(cap, 2),
+            "initial_capital_inr": round(safe_init, 2),
+            "source": "ENGINE_LIVE",
+            "account_id": str(getattr(engine, "account_id", account_id) or account_id),
+            "fallback_reason": "",
+        }
+    except Exception as exc:
+        return {
+            "capital_inr": fallback_cap,
+            "initial_capital_inr": fallback_cap,
+            "source": "CONFIG_FALLBACK",
+            "account_id": account_id,
+            "fallback_reason": f"{exc.__class__.__name__}: {exc}",
+        }
+
+
 async def _reconcile_open_positions_on_startup() -> None:
     """Replay bars missed while the process was down so stops are enforced on boot.
 

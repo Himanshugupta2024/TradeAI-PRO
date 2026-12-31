@@ -591,6 +591,14 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
     sig_id = str(payload.get("signal_id") or "").strip() or make_signal_id(
         symbol, timeframe, direction, entry, sl, tp1, payload.get("last_candle_ts") or ""
     )
+    from config import settings as _cfg
+
+    raw_settle = payload.get("engine_settle_enabled")
+    engine_settle_enabled = (
+        bool(raw_settle)
+        if raw_settle is not None
+        else bool(getattr(_cfg, "PAPER_LIFECYCLE_SETTLE_TO_ENGINE", True))
+    )
     alert: Dict[str, Any] = {
         "id": alert_id,
         "signal_id": sig_id,
@@ -620,6 +628,17 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "risk_pct": float(payload["risk_pct"]) if payload.get("risk_pct") is not None else None,
         "suggested_qty": float(payload["suggested_qty"]) if payload.get("suggested_qty") is not None else None,
         "risk_inr": float(payload["risk_inr"]) if payload.get("risk_inr") is not None else None,
+        "capital_source": str(payload.get("capital_source") or "").strip().upper() or None,
+        "engine_settle_enabled": engine_settle_enabled,
+        "paper_trade_id": None,
+        "engine_sync_status": "PENDING_ENTRY" if engine_settle_enabled else "DISABLED",
+        "engine_capital_snapshot_inr": (
+            float(payload["engine_capital_snapshot_inr"])
+            if payload.get("engine_capital_snapshot_inr") not in (None, "")
+            else None
+        ),
+        "engine_qty": None,
+        "engine_margin_mode": None,
         "spread_bps": cost_assess.get("spread_bps_rt"),
         "slippage_bps": cost_assess.get("slippage_bps_rt"),
         "realistic_fills_enabled": bool(
@@ -739,6 +758,15 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
         alerts.insert(0, alert)
         _save_alerts(alerts)
+    if payload.get("trigger_immediately") and alert.get("engine_settle_enabled"):
+        _sync_alert_open_to_engine(alert, entry_price=entry, entry_time=now)
+        with _LOCK:
+            alerts = _load_alerts()
+            for i, a in enumerate(alerts):
+                if a.get("id") == alert_id:
+                    alerts[i] = alert
+                    break
+            _save_alerts(alerts)
     return alert
 
 
@@ -807,10 +835,15 @@ def count_today_radar_consecutive_losses(now_utc: Optional[datetime] = None) -> 
     return streak
 
 
-def read_lifecycle_risk_snapshot(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+def read_lifecycle_risk_snapshot(
+    now_utc: Optional[datetime] = None,
+    exclude_alert_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Strictly read `paper_signal_lifecycle:v1` risk state without swallowing DB errors.
 
     Raises on unreadable persistence so callers (entry_gate) fail closed with NO_TRADE.
+    Alerts linked to a `PaperTrade` (`paper_trade_id` set) and `exclude_alert_id` are skipped
+    so PaperTradingEngine never double-counts or self-blocks an alert promoting into an open trade.
     """
     raw = get_runtime_state(STATE_KEY)
     if raw is None:
@@ -828,11 +861,16 @@ def read_lifecycle_risk_snapshot(now_utc: Optional[datetime] = None) -> Dict[str
     today_ist = ref_utc.astimezone(_IST).date()
     open_statuses = {"PENDING", "ACTIVE", "TP1_HIT"}
     closed_statuses = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT"}
+    excl_id = str(exclude_alert_id or "").strip()
 
     open_count = 0
     open_alerts_detail: List[Dict[str, Any]] = []
     closed_today: List[Tuple[datetime, str, Optional[float], Optional[float], Optional[float]]] = []
     for a in alerts:
+        if a.get("paper_trade_id") is not None:
+            continue
+        if excl_id and str(a.get("id") or "").strip() == excl_id:
+            continue
         st = str(a.get("status") or "").strip().upper()
         if st in open_statuses:
             open_count += 1
@@ -1623,6 +1661,14 @@ def manual_close_paper_alert(
             "timestamp": ts,
         }
         alert["events"].append(exit_ev)
+        if alert.get("paper_trade_id") is not None:
+            _sync_alert_close_to_engine(
+                alert,
+                exit_price=px,
+                exit_status="MANUAL_EXIT",
+                exit_time=ts,
+                is_replay=False,
+            )
         _maybe_log_closed_alert_to_feedback(alert)
         _maybe_auto_import_alert_to_journal(alert)
 
@@ -2171,8 +2217,160 @@ def classify_failure_tag(alert: Dict[str, Any]) -> str:
     return "OK" if r_mult > 0 else "SL_INVALID_SETUP"
 
 
+def _resolve_paper_engine():
+    from api.service import get_engine_for_account
+
+    return get_engine_for_account("default")
+
+
+def _sync_alert_open_to_engine(
+    alert: Dict[str, Any],
+    *,
+    entry_price: Optional[float] = None,
+    entry_time: Optional[str] = None,
+) -> None:
+    """Open a linked PaperTrade when a newly enabled alert becomes ACTIVE (idempotent, never raises)."""
+    if not alert.get("engine_settle_enabled"):
+        return
+    if alert.get("paper_trade_id") is not None:
+        return
+    try:
+        engine = _resolve_paper_engine()
+        cap_snap = float(getattr(engine, "capital", 0.0) or 0.0)
+        lev = float(alert.get("leverage") or 1.0)
+        req_rp = float(alert["risk_pct"]) if alert.get("risk_pct") not in (None, "") else None
+        trade = engine.execute(
+            symbol=str(alert["symbol"]),
+            direction=str(alert["direction"]),
+            entry=float(entry_price if entry_price is not None else alert["entry"]),
+            sl=float(alert.get("original_sl") or alert["current_sl"]),
+            tp=float(alert.get("tp2") or alert["tp1"]),
+            atr=float(alert.get("atr") or 0.0),
+            signal_type=str(alert.get("strategy_variant") or "SIGNAL_LIFECYCLE"),
+            regime=str(alert.get("regime_at_entry") or "UNKNOWN"),
+            confidence=float(alert.get("quality_score") or 0.0),
+            min_rr=1.5,
+            allow_duplicate_symbol=False,
+            timeframe=str(alert.get("timeframe") or "1h"),
+            external_alert_id=str(alert["id"]),
+            exclude_alert_id=str(alert["id"]),
+            requested_risk_pct=req_rp,
+            entry_time_override=entry_time,
+            suppress_close_telegram=True,
+        )
+        alert["engine_capital_snapshot_inr"] = round(cap_snap, 2) if cap_snap > 0 else alert.get("engine_capital_snapshot_inr")
+        if trade is None:
+            rej = str(getattr(engine, "last_rejection_reason", "") or "ENGINE_REJECTED")[:120]
+            alert["engine_sync_status"] = f"BLOCKED:{rej}"
+            return
+        alert["paper_trade_id"] = int(trade.id)
+        alert["engine_sync_status"] = "LINKED_OPEN"
+        alert["engine_qty"] = float(trade.quantity)
+        alert["engine_margin_mode"] = "SPOT_CAPPED_BY_ENGINE" if lev > 1.0 else "SPOT_1X"
+        if not alert.get("capital_source"):
+            alert["capital_source"] = "ENGINE_LIVE"
+    except Exception as exc:
+        logger.warning("[SignalLifecycle] Engine open sync blocked for %s: %s", alert.get("id"), exc)
+        alert["engine_sync_status"] = f"BLOCKED:{exc.__class__.__name__}"
+
+
+def _sync_alert_partial_to_engine(
+    alert: Dict[str, Any],
+    *,
+    exit_price: float,
+    close_fraction: float,
+    exit_time: Optional[str] = None,
+    move_sl_to: Optional[float] = None,
+) -> None:
+    """Apply idempotent TP1 partial scale-out to the linked PaperTrade (never raises)."""
+    trade_id = alert.get("paper_trade_id")
+    if trade_id is None or close_fraction <= 0:
+        return
+    try:
+        engine = _resolve_paper_engine()
+        res = engine.apply_external_partial_exit(
+            int(trade_id),
+            exit_price=float(exit_price),
+            close_fraction=float(close_fraction),
+            exit_time=exit_time,
+            move_sl_to=move_sl_to,
+        )
+        if res.get("ok") or res.get("reason") == "ALREADY_PARTIAL":
+            alert["engine_sync_status"] = "LINKED_PARTIAL"
+    except Exception as exc:
+        logger.warning("[SignalLifecycle] Engine partial sync skipped for %s: %s", alert.get("id"), exc)
+
+
+def _sync_alert_close_to_engine(
+    alert: Dict[str, Any],
+    *,
+    exit_price: float,
+    exit_status: str,
+    exit_time: Optional[str] = None,
+    is_replay: bool = False,
+) -> None:
+    """Idempotently close the linked PaperTrade at replay fill price & timestamp (never raises)."""
+    trade_id = alert.get("paper_trade_id")
+    if trade_id is None:
+        return
+    try:
+        engine = _resolve_paper_engine()
+        res = engine.close_trade_external(
+            int(trade_id),
+            exit_price=float(exit_price),
+            status=str(exit_status),
+            exit_time=exit_time,
+            is_replay=is_replay,
+            suppress_telegram=True,
+        )
+        if res.get("ok") or res.get("reason") == "ALREADY_CLOSED":
+            alert["engine_sync_status"] = "SETTLED_CLOSED"
+    except Exception as exc:
+        logger.warning("[SignalLifecycle] Engine close sync skipped for %s: %s", alert.get("id"), exc)
+
+
+def _sync_alert_events_to_engine(
+    alert: Dict[str, Any],
+    new_events: List[Dict[str, Any]],
+    *,
+    is_replay: bool = False,
+) -> None:
+    """Walk newly emitted lifecycle events in order and settle against PaperTradingEngine."""
+    if not new_events or not alert.get("engine_settle_enabled"):
+        return
+    terminal_exit_types = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT"}
+    scale_pct = max(0, min(90, int(alert.get("scaled_out_pct") or 0)))
+    for ev in new_events:
+        if not isinstance(ev, dict):
+            continue
+        ev_type = str(ev.get("type") or "").upper()
+        ev_px = float(ev.get("price") or alert.get("entry") or 0.0)
+        ev_ts = ev.get("timestamp")
+        if ev_type == "ENTRY_TRIGGERED":
+            _sync_alert_open_to_engine(alert, entry_price=ev_px, entry_time=ev_ts)
+        elif ev_type == "TP1_HIT" and scale_pct > 0:
+            _sync_alert_partial_to_engine(
+                alert,
+                exit_price=ev_px,
+                close_fraction=scale_pct / 100.0,
+                exit_time=ev_ts,
+                move_sl_to=float(alert.get("current_sl") or 0.0) or None,
+            )
+        elif ev_type in terminal_exit_types:
+            _sync_alert_close_to_engine(
+                alert,
+                exit_price=ev_px,
+                exit_status=ev_type,
+                exit_time=ev_ts,
+                is_replay=is_replay,
+            )
+
+
 def _maybe_log_closed_alert_to_feedback(alert: Dict[str, Any]) -> None:
     """Persist closed paper alert outcome to TradeOutcomeLogger, bucketed by market terminal."""
+    if alert.get("paper_trade_id") is not None:
+        alert["feedback_status"] = "DELEGATED_TO_ENGINE"
+        return
     if not alert.get("auto_log_feedback", True):
         return
     if alert.get("feedback_logged_id") is not None:
@@ -2272,6 +2470,9 @@ def _maybe_auto_import_alert_to_journal(
     """Auto-import finalized paper alerts into ManualJournal (`alert:<id>`); never breaks lifecycle."""
     import os
 
+    if alert.get("paper_trade_id") is not None:
+        alert["journal_status"] = "DELEGATED_TO_ENGINE"
+        return
     if alert.get("journal_status") == "IMPORTED":
         return
     status = str(alert.get("status") or "").upper()
@@ -2345,6 +2546,7 @@ def check_paper_alert(
             alert, high=h, low=l, close=c, atr=atr, bar_open=bar_open
         )
         if new_events:
+            _sync_alert_events_to_engine(updated, new_events, is_replay=False)
             if updated.get("status") in terminal_statuses:
                 _maybe_log_closed_alert_to_feedback(updated)
                 _maybe_auto_import_alert_to_journal(updated)
@@ -2428,6 +2630,8 @@ def check_paper_alert(
                 f"BINANCE_{replay_tf_used.upper()}_REPLAY_V3" if bucket == "CRYPTO" else "TIMESTAMPED_BARS_V2"
             )
         if all_new_events or updated.get("last_checked_bar_close_ms") != alert.get("last_checked_bar_close_ms"):
+            if all_new_events:
+                _sync_alert_events_to_engine(updated, all_new_events, is_replay=True)
             if all_new_events and updated.get("status") in terminal_statuses:
                 _maybe_log_closed_alert_to_feedback(updated)
                 _maybe_auto_import_alert_to_journal(updated)

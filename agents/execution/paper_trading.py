@@ -400,6 +400,9 @@ class PaperTrade:
     initial_stop_loss: float = 0.0
     data_quality: str = "VALID"  # VALID | LEGACY_EXCLUDED
     exclusion_reason: str = ""
+    # ── Signal Lifecycle linkage & notification dedup ─────────────────────
+    external_alert_id: str = ""
+    suppress_close_telegram: bool = False
 
 
 def _with_state_lock(fn):
@@ -498,6 +501,16 @@ class PaperTradingEngine:
 
     # ── Public API ───────────────────────────────────────
 
+    def find_trade_by_external_alert_id(self, alert_id: str) -> PaperTrade | None:
+        """Return the most recent trade linked to a signal_lifecycle alert ID, or None."""
+        clean_id = str(alert_id or "").strip()
+        if not clean_id:
+            return None
+        for trade in reversed(self.trades):
+            if str(getattr(trade, "external_alert_id", "") or "").strip() == clean_id:
+                return trade
+        return None
+
     @_with_state_lock
     def execute(
         self,
@@ -518,6 +531,13 @@ class PaperTradingEngine:
         p_source: str = "",
         min_rr: float | None = None,
         allow_duplicate_symbol: bool = False,
+        timeframe: str = "1h",
+        # ── Signal Lifecycle linkage (optional) ─────────────────────────────
+        external_alert_id: str = "",
+        exclude_alert_id: str = "",
+        requested_risk_pct: float | None = None,
+        entry_time_override: str | None = None,
+        suppress_close_telegram: bool = False,
     ) -> PaperTrade | None:
         """
         Execute a paper trade if risk rules allow it.
@@ -533,6 +553,13 @@ class PaperTradingEngine:
         """
         self.last_rejection_reason = ""
         self._last_attempted_qty = 0
+
+        # Idempotency: return existing trade if this lifecycle alert was already linked
+        clean_ext_id = str(external_alert_id or "").strip()
+        if clean_ext_id:
+            existing_ext = self.find_trade_by_external_alert_id(clean_ext_id)
+            if existing_ext is not None:
+                return existing_ext
 
         # Daily reset: clear consecutive losses at start of new day (IST)
         today = _today_ist()
@@ -854,6 +881,16 @@ class PaperTradingEngine:
         # Dynamic risk: regime scaling → ATR vol-targeting → fractional-Kelly cap
         risk_plan = self._plan_risk_pct(symbol, regime=regime, atr=atr, historical_atr=historical_atr)
         risk_pct = float(risk_plan["risk_pct"])
+        if requested_risk_pct is not None:
+            try:
+                req_r = float(requested_risk_pct)
+                if math.isfinite(req_r) and req_r > 0:
+                    max_r_cap = max(float(getattr(settings, "RISK_PER_TRADE_PCT", 1.0) or 1.0), 0.1)
+                    clamped_req = min(req_r, max_r_cap)
+                    risk_pct = min(risk_pct, clamped_req) if risk_pct > 0 else clamped_req
+                    risk_plan["binding"] = f"{risk_plan.get('binding', 'base')}+requested({clamped_req:.2f}%)"
+            except (TypeError, ValueError):
+                pass
         if risk_pct <= 0:
             self.last_rejection_reason = (
                 f"SKIP_INVALID_RISK: effective risk {risk_pct:.4f}% (binding={risk_plan['binding']})"
@@ -910,6 +947,94 @@ class PaperTradingEngine:
             )
             return None
 
+        # Enforce unified entry_gate inside engine.execute() for entries only
+        # so /api/paper/trade, autonomous_daemon, and direct callers cannot bypass it.
+        from agents.execution.entry_gate import evaluate_entry_gate
+
+        _comm_syms = {str(k).upper() for k in (getattr(settings, "COMMODITY_SYMBOLS", {}) or {}).keys()}
+        _sig_u = str(signal_type or "").upper()
+        if str(asset_class or "").upper() == "COMMODITY" or _sig_u.startswith("COMMODITY") or str(symbol or "").upper() in _comm_syms:
+            _gate_mkt = "COMMODITY"
+            asset_class = "COMMODITY"
+        elif str(asset_class or "").upper() == "EQUITY":
+            _gate_mkt = "NSE"
+        else:
+            _gate_mkt = str(asset_class or "NSE").upper()
+
+        _risk_u = abs(float(entry) - float(sl))
+        _rr_entry = round(abs(float(adjusted_tp) - float(entry)) / _risk_u, 4) if _risk_u > 0 else 0.0
+
+        def _self_risk_reader() -> dict:
+            from agents.execution.signal_lifecycle import read_lifecycle_risk_snapshot
+
+            open_list = list(self.open_trades)
+            cap_v = max(float(self.capital or self.initial_capital or 0.0), 1.0)
+            detail = []
+            for t_o in open_list:
+                t_en = float(getattr(t_o, "entry_price", 0.0) or 0.0)
+                t_sl = float(getattr(t_o, "stop_loss", 0.0) or 0.0)
+                t_qty = float(getattr(t_o, "quantity", 0.0) or 0.0)
+                t_ac = str(getattr(t_o, "asset_class", "") or "").upper()
+                t_fx = float(getattr(t_o, "fx_rate_entry", 1.0) or 1.0)
+                if t_fx <= 0 or t_ac == "EQUITY":
+                    t_fx = 1.0
+                t_rp = round((abs(t_en - t_sl) * t_qty * t_fx / cap_v) * 100.0, 4) if (t_en > 0 and t_sl > 0 and t_qty > 0) else None
+                if getattr(t_o, "symbol", ""):
+                    detail.append({
+                        "symbol": str(t_o.symbol).upper(),
+                        "direction": str(getattr(t_o, "direction", "LONG") or "LONG").upper(),
+                        "market": t_ac,
+                        "risk_pct": t_rp,
+                    })
+            alerts_open = 0
+            alerts_consec = 0
+            alerts_loss = 0.0
+            try:
+                excl_aid = str(exclude_alert_id or clean_ext_id or "").strip() or None
+                lc = read_lifecycle_risk_snapshot(exclude_alert_id=excl_aid)
+                alerts_open = int(lc.get("open_alerts_count") or 0)
+                alerts_consec = int(lc.get("consecutive_losses_today") or 0)
+                alerts_loss = max(0.0, float(lc.get("daily_loss_inr_est") or 0.0))
+                for ad in (lc.get("open_alerts_detail") or []):
+                    if isinstance(ad, dict) and ad.get("symbol"):
+                        detail.append(dict(ad))
+            except Exception as lc_err:
+                raise RuntimeError(f"lifecycle risk snapshot unavailable: {lc_err}") from lc_err
+            today_d = _today_ist()
+            eng_loss = abs(min(0.0, float(self._daily_pnl.get(today_d, 0.0) or 0.0)))
+            max_open_lim = int(self._max_open_positions_limit() or 5)
+            return {
+                "open_positions_count": len(open_list) + alerts_open,
+                "open_positions_detail": detail,
+                "max_open_positions": max_open_lim,
+                "consecutive_losses": max(int(self._effective_consecutive_losses()), alerts_consec),
+                "max_consecutive_losses": int(effective_int("MAX_CONSECUTIVE_LOSSES", int(settings.MAX_CONSECUTIVE_LOSSES))),
+                "daily_loss_pct": round(((eng_loss + alerts_loss) / cap_v) * 100.0, 4),
+                "daily_loss_limit_pct": float(effective_float("DAILY_LOSS_LIMIT_PCT", float(settings.DAILY_LOSS_LIMIT_PCT))),
+                "circuit_breaker_active": bool(self._circuit_breaker_active),
+                "circuit_breaker_reason": str(self._circuit_breaker_reason or ""),
+            }
+
+        gate = evaluate_entry_gate(
+            symbol=symbol,
+            market=_gate_mkt,
+            direction=direction,
+            timeframe=str(timeframe or "1h"),
+            entry=float(entry),
+            sl=float(sl),
+            tp1=float(adjusted_tp),
+            strategy=str(signal_type or ""),
+            regime=str(regime or "UNKNOWN"),
+            risk_pct=float(risk_pct),
+            rr_at_fill=_rr_entry,
+            read_live_risk_state=True,
+            risk_state_reader=_self_risk_reader,
+        )
+        if not gate["allowed"]:
+            self.last_rejection_reason = str(gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED")
+            log.warning("BLOCKED by entry_gate: %s", self.last_rejection_reason)
+            return None
+
         # Hard invariant check right before creating PaperTrade
         assert (direction == "LONG" and sl < entry < adjusted_tp) or (
             direction == "SHORT" and adjusted_tp < entry < sl
@@ -917,6 +1042,8 @@ class PaperTradingEngine:
 
         # Execute
         self._trade_counter += 1
+        _parsed_entry_ts = _parse_ist_ts(entry_time_override) if entry_time_override else None
+        _final_entry_time = _parsed_entry_ts.isoformat() if _parsed_entry_ts is not None else _now_ist_isoformat()
         trade = PaperTrade(
             id=self._trade_counter,
             symbol=symbol,
@@ -929,7 +1056,7 @@ class PaperTradingEngine:
             original_target=tp,
             target_multiplier=target_multiplier,
             partial_target=partial_target,
-            entry_time=_now_ist_isoformat(),
+            entry_time=_final_entry_time,
             signal_type=signal_type,
             regime=regime,
             rsi_at_entry=rsi_at_entry,
@@ -957,6 +1084,8 @@ class PaperTradingEngine:
             mfe_price=entry,
             mae_price=entry,
             risk_pct_applied=risk_pct,
+            external_alert_id=clean_ext_id,
+            suppress_close_telegram=bool(suppress_close_telegram),
         )
 
         self.trades.append(trade)
@@ -1066,6 +1195,10 @@ class PaperTradingEngine:
             )
 
         for trade in list(self.open_trades):
+            # Linked lifecycle alerts replay timestamped completed bars via signal_lifecycle;
+            # skip background update_prices() so exits/partials never double-fire or diverge.
+            if str(getattr(trade, "external_alert_id", "") or "").strip():
+                continue
             price = prices.get(trade.symbol)
             if not price:
                 continue
@@ -1264,7 +1397,7 @@ class PaperTradingEngine:
                         "🩹 Reconciliation: %s %s #%d breached SL %.2f (%s) on bar %s — closing at %.2f",
                         trade.direction, trade.symbol, trade.id, trade.stop_loss, exit_reason, bar_ts, fill,
                     )
-                    self._close_trade(trade, fill, exit_reason, exit_time=bar_ts)
+                    self._close_trade(trade, fill, exit_reason, exit_time=bar_ts, is_replay=True)
                     closed.append(trade)
                     state_changed = True
                     break
@@ -1278,7 +1411,7 @@ class PaperTradingEngine:
                 )
                 if hit_target:
                     fill = self._target_fill_price(trade.direction, trade.target, bar_open)
-                    self._close_trade(trade, fill, "CLOSED_TP", exit_time=bar_ts)
+                    self._close_trade(trade, fill, "CLOSED_TP", exit_time=bar_ts, is_replay=True)
                     closed.append(trade)
                     state_changed = True
                     break
@@ -2245,6 +2378,145 @@ class PaperTradingEngine:
         )
         return True
 
+    @_with_state_lock
+    def apply_external_partial_exit(
+        self,
+        trade_id: int,
+        exit_price: float,
+        close_fraction: float,
+        exit_time: str | None = None,
+        move_sl_to: float | None = None,
+    ) -> dict[str, Any]:
+        """Apply an idempotent partial scale-out driven by signal_lifecycle (e.g. TP1_HIT)."""
+        trade = next((t for t in self.trades if int(getattr(t, "id", -1)) == int(trade_id)), None)
+        if trade is None:
+            return {"ok": False, "reason": "NOT_FOUND", "realized_inr": 0.0, "remaining_qty": 0.0}
+        if trade.status != "OPEN":
+            return {"ok": False, "reason": "ALREADY_CLOSED", "realized_inr": 0.0, "remaining_qty": float(trade.quantity)}
+        if trade.partial_taken:
+            return {"ok": False, "reason": "ALREADY_PARTIAL", "realized_inr": 0.0, "remaining_qty": float(trade.quantity)}
+        try:
+            px = float(exit_price)
+            frac = float(close_fraction)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "INVALID_INPUT", "realized_inr": 0.0, "remaining_qty": float(trade.quantity)}
+        if not math.isfinite(px) or px <= 0 or not math.isfinite(frac) or frac <= 0:
+            return {"ok": False, "reason": "INVALID_INPUT", "realized_inr": 0.0, "remaining_qty": float(trade.quantity)}
+        frac = min(0.9, max(0.05, frac))
+        close_qty = max(0.0, float(trade.quantity) * frac)
+        if close_qty <= 0:
+            return {"ok": False, "reason": "ZERO_QTY", "realized_inr": 0.0, "remaining_qty": float(trade.quantity)}
+
+        if trade.direction in ("LONG", "BUY"):
+            pnl_per_unit = px - float(trade.entry_price)
+        else:
+            pnl_per_unit = float(trade.entry_price) - px
+        realized_native = pnl_per_unit * close_qty
+
+        from agents.execution.currency import FXRateService, to_decimal, quantize_inr
+        try:
+            fx_rec = FXRateService.get_instance().get_fx_rate(
+                getattr(trade, "quote_currency", "INR"),
+                getattr(trade, "base_currency", "INR"),
+            )
+            fx_rate_partial = float(fx_rec.rate)
+        except Exception:
+            fx_rate_partial = float(getattr(trade, "fx_rate_entry", 1.0) or 1.0)
+
+        realized_base = float(quantize_inr(to_decimal(realized_native) * to_decimal(fx_rate_partial)))
+        parsed_ts = _parse_ist_ts(exit_time) if exit_time else None
+        partial_ts = parsed_ts.isoformat() if parsed_ts is not None else _now_ist_isoformat()
+        exit_day = parsed_ts.astimezone(_IST).strftime("%Y-%m-%d") if parsed_ts is not None else _today_ist()
+
+        trade.partial_taken = True
+        trade.partial_exit_price = px
+        trade.partial_exit_time = partial_ts
+        trade.partial_closed_qty = close_qty
+        trade.fx_rate_partial = float(fx_rate_partial)
+        trade.realized_pnl_native = float(getattr(trade, "realized_pnl_native", 0.0) or 0.0) + realized_native
+        trade.total_pnl_native = trade.realized_pnl_native
+        trade.realized_pnl = float(getattr(trade, "realized_pnl", 0.0) or 0.0) + realized_base
+        trade.total_pnl = trade.realized_pnl
+        trade.quantity = max(0.0, float(trade.quantity) - close_qty)
+
+        self.capital = float(quantize_inr(to_decimal(self.capital) + to_decimal(realized_base)))
+        self._daily_pnl[exit_day] = self._daily_pnl.get(exit_day, 0.0) + realized_base
+        self.equity_history.append({
+            "timestamp": partial_ts,
+            "equity": round(self.capital, 2),
+        })
+
+        if move_sl_to is not None:
+            try:
+                sl_new = float(move_sl_to)
+                if math.isfinite(sl_new) and sl_new > 0:
+                    if trade.direction in ("LONG", "BUY"):
+                        trade.stop_loss = max(float(trade.stop_loss), sl_new)
+                    else:
+                        trade.stop_loss = min(float(trade.stop_loss), sl_new)
+                    self.trailing_manager.tighten_to(trade.id, trade.stop_loss, direction=trade.direction)
+            except Exception:
+                pass
+
+        self._save()
+        log.info(
+            "📌 #%d external partial @ %.2f | qty=%.4f | realized=%+.2f | remaining=%.4f",
+            trade.id, px, close_qty, realized_base, trade.quantity,
+        )
+        return {
+            "ok": True,
+            "reason": "PARTIAL_CLOSED",
+            "realized_inr": realized_base,
+            "remaining_qty": float(trade.quantity),
+        }
+
+    @_with_state_lock
+    def close_trade_external(
+        self,
+        trade_id: int,
+        exit_price: float,
+        status: str,
+        exit_time: str | None = None,
+        is_replay: bool = False,
+        suppress_telegram: bool = True,
+    ) -> dict[str, Any]:
+        """Idempotently close a linked trade using signal_lifecycle replay exit price and timestamp."""
+        trade = next((t for t in self.trades if int(getattr(t, "id", -1)) == int(trade_id)), None)
+        if trade is None:
+            return {"ok": False, "reason": "NOT_FOUND", "status": "", "total_pnl_inr": 0.0, "fees_inr": 0.0}
+        closed_set = ("CLOSED_TP", "CLOSED_SL", "CLOSED_TRAIL", "CLOSED_MANUAL", "CLOSED_EOD_SQUAREOFF")
+        if trade.status in closed_set:
+            return {
+                "ok": False,
+                "reason": "ALREADY_CLOSED",
+                "status": trade.status,
+                "total_pnl_inr": float(trade.net_pnl if trade.fees_posted_to_capital else trade.total_pnl),
+                "fees_inr": float(trade.estimated_costs or 0.0),
+            }
+        status_map = {
+            "TP2_HIT": "CLOSED_TP",
+            "CLOSED_TP": "CLOSED_TP",
+            "SL_HIT": "CLOSED_SL",
+            "LIQUIDATED": "CLOSED_SL",
+            "CLOSED_SL": "CLOSED_SL",
+            "BE_TRAIL_EXIT": "CLOSED_TRAIL",
+            "CLOSED_TRAIL": "CLOSED_TRAIL",
+            "MANUAL_EXIT": "CLOSED_MANUAL",
+            "CLOSED_MANUAL": "CLOSED_MANUAL",
+        }
+        mapped_status = status_map.get(str(status or "").strip().upper(), "CLOSED_MANUAL")
+        trade.suppress_close_telegram = bool(suppress_telegram or getattr(trade, "suppress_close_telegram", False))
+        self._close_trade(trade, float(exit_price), mapped_status, exit_time=exit_time, is_replay=is_replay)
+        self._save()
+        return {
+            "ok": True,
+            "reason": "CLOSED",
+            "status": trade.status,
+            "total_pnl_inr": float(trade.net_pnl if trade.fees_posted_to_capital else trade.total_pnl),
+            "gross_pnl_inr": float(trade.total_pnl),
+            "fees_inr": float(trade.estimated_costs or 0.0),
+        }
+
     def _update_circuit_breaker_state(self) -> None:
         if self.initial_capital <= 0:
             return
@@ -2256,7 +2528,14 @@ class PaperTradingEngine:
             )
 
     @_with_state_lock
-    def _close_trade(self, trade: PaperTrade, exit_price: float, status: str, exit_time: str | None = None):
+    def _close_trade(
+        self,
+        trade: PaperTrade,
+        exit_price: float,
+        status: str,
+        exit_time: str | None = None,
+        is_replay: bool = False,
+    ):
         """Close a trade and update metrics.
 
         ``exit_time`` lets reconciliation stamp the bar timestamp that actually
@@ -2319,18 +2598,46 @@ class PaperTradingEngine:
         # from config/risk_profiles.json if primary estimator fails or returns 0).
         qc_up = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
         sym_up = str(getattr(trade, "symbol", "") or "").upper()
-        is_crypto_trade = qc_up in ("USDT", "USDC") or ("/" in sym_up and not sym_up.endswith("/USD") and "INR" not in sym_up) or sym_up.endswith("USDT")
+        sig_up = str(getattr(trade, "signal_type", "") or "").upper()
+        from agents.execution.currency import resolve_instrument_identity as _resolve_id
+        _ac_close, _, _ = _resolve_id(sym_up)
+        _comm_syms_close = {str(k).upper() for k in (getattr(settings, "COMMODITY_SYMBOLS", {}) or {}).keys()}
+        if str(getattr(trade, "asset_class", "") or "").upper() == "COMMODITY" or sig_up.startswith("COMMODITY") or sym_up in _comm_syms_close:
+            close_asset_class = "COMMODITY"
+        else:
+            close_asset_class = str(_ac_close or "EQUITY").upper()
+        is_crypto_trade = close_asset_class == "CRYPTO"
+        is_global_cost_trade = close_asset_class in ("CRYPTO", "FOREX", "COMMODITY")
 
-        def _crypto_fallback_cost_native(ep: float, xp: float, q: float) -> float:
+        def _global_fallback_cost_native(ac_kind: str, ep: float, xp: float, q: float) -> float:
+            nights = 0
             try:
-                import json as _json
-                from pathlib import Path as _Path
-                cfg = _json.loads((_Path(__file__).resolve().parents[2] / "config" / "risk_profiles.json").read_text(encoding="utf-8"))
-                rt_bps = float(((cfg.get("market_profiles") or {}).get("CRYPTO") or {}).get("roundtrip_cost_bps") or 20.0)
+                en_dt = _parse_ist_ts(getattr(trade, "entry_time", ""))
+                ex_dt = _parse_ist_ts(getattr(trade, "exit_time", ""))
+                if en_dt is not None and ex_dt is not None:
+                    nights = max(0, (ex_dt.astimezone(timezone.utc).date() - en_dt.astimezone(timezone.utc).date()).days)
             except Exception:
-                rt_bps = 20.0
-            side_bps = max(rt_bps, 20.0) / 2.0
-            return round(((abs(ep) + abs(xp)) * max(abs(q), 0.0)) * side_bps / 10_000.0, 6)
+                nights = 0
+            if ac_kind == "FOREX":
+                fee_rt = 1.0
+                spread_bps = 1.5
+                swap_bps = float(os.getenv("FOREX_SWAP_BPS_PER_DAY", "0.75")) * nights
+            elif ac_kind == "COMMODITY":
+                fee_rt = 5.0
+                spread_bps = 3.0
+                swap_bps = float(os.getenv("COMMODITY_SWAP_BPS_PER_DAY", "0.50")) * nights
+            else:
+                try:
+                    import json as _json
+                    from pathlib import Path as _Path
+                    cfg = _json.loads((_Path(__file__).resolve().parents[2] / "config" / "risk_profiles.json").read_text(encoding="utf-8"))
+                    fee_rt = max(float(((cfg.get("market_profiles") or {}).get("CRYPTO") or {}).get("roundtrip_cost_bps") or 20.0), 20.0)
+                except Exception:
+                    fee_rt = 20.0
+                spread_bps = 0.0
+                swap_bps = 0.0
+            avg_notional = ((abs(ep) + abs(xp)) / 2.0) * max(abs(q), 0.0)
+            return round(avg_notional * (fee_rt + spread_bps + swap_bps) / 10_000.0, 6)
 
         try:
             from agents.execution.trade_costs import estimate_trade_costs
@@ -2346,6 +2653,9 @@ class PaperTradingEngine:
                     symbol=str(trade.symbol),
                     signal_type=str(getattr(trade, "signal_type", "") or ""),
                     include_crypto_ref=True,
+                    include_global_ref=True,
+                    entry_time=str(getattr(trade, "entry_time", "") or ""),
+                    exit_time=str(getattr(trade, "partial_exit_time", "") or trade.exit_time or ""),
                 )
                 cost_leg2 = estimate_trade_costs(
                     entry_price=float(trade.entry_price),
@@ -2354,16 +2664,19 @@ class PaperTradingEngine:
                     symbol=str(trade.symbol),
                     signal_type=str(getattr(trade, "signal_type", "") or ""),
                     include_crypto_ref=True,
+                    include_global_ref=True,
+                    entry_time=str(getattr(trade, "entry_time", "") or ""),
+                    exit_time=str(trade.exit_time or ""),
                 )
                 l1_native = float(cost_leg1["total_cost"])
                 l2_native = float(cost_leg2["total_cost"])
                 prof_used = str(cost_leg2["profile"])
-                if is_crypto_trade and (l1_native <= 0 or l2_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
+                if is_global_cost_trade and (l1_native <= 0 or l2_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
                     if l1_native <= 0:
-                        l1_native = _crypto_fallback_cost_native(float(trade.entry_price), partial_px, partial_qty)
+                        l1_native = _global_fallback_cost_native(close_asset_class, float(trade.entry_price), partial_px, partial_qty)
                     if l2_native <= 0 and remaining_qty > 0:
-                        l2_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), float(remaining_qty))
-                    prof_used = "CRYPTO_ESTIMATED_REF_FALLBACK"
+                        l2_native = _global_fallback_cost_native(close_asset_class, float(trade.entry_price), float(exit_price), float(remaining_qty))
+                    prof_used = f"{close_asset_class}_ESTIMATED_REF_FALLBACK"
                 if qc_up != "INR":
                     c1 = quantize_inr(to_decimal(l1_native) * to_decimal(fx_part))
                     c2 = quantize_inr(to_decimal(l2_native) * to_decimal(fx_rate_exit))
@@ -2380,12 +2693,15 @@ class PaperTradingEngine:
                     symbol=str(trade.symbol),
                     signal_type=str(getattr(trade, "signal_type", "") or ""),
                     include_crypto_ref=True,
+                    include_global_ref=True,
+                    entry_time=str(getattr(trade, "entry_time", "") or ""),
+                    exit_time=str(trade.exit_time or ""),
                 )
                 cost_total_native = float(cost_est["total_cost"])
                 prof_used = str(cost_est["profile"])
-                if is_crypto_trade and (cost_total_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
-                    cost_total_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), q_cost)
-                    prof_used = "CRYPTO_ESTIMATED_REF_FALLBACK"
+                if is_global_cost_trade and (cost_total_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
+                    cost_total_native = _global_fallback_cost_native(close_asset_class, float(trade.entry_price), float(exit_price), q_cost)
+                    prof_used = f"{close_asset_class}_ESTIMATED_REF_FALLBACK"
                 if qc_up != "INR" and fx_rate_exit > 0 and cost_total_native > 0:
                     trade.estimated_costs = float(quantize_inr(to_decimal(cost_total_native) * to_decimal(fx_rate_exit)))
                 else:
@@ -2394,11 +2710,11 @@ class PaperTradingEngine:
             trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
         except Exception as cost_err:
             log.warning("Cost estimate failed for trade #%s (%s): %s", trade.id, trade.symbol, cost_err)
-            if is_crypto_trade:
+            if is_global_cost_trade:
                 q_fb = float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0)
-                fb_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), q_fb)
+                fb_native = _global_fallback_cost_native(close_asset_class, float(trade.entry_price), float(exit_price), q_fb)
                 trade.estimated_costs = float(quantize_inr(to_decimal(fb_native) * to_decimal(fx_rate_exit))) if qc_up != "INR" else round(fb_native, 2)
-                trade.cost_profile = "CRYPTO_ESTIMATED_REF_FALLBACK"
+                trade.cost_profile = f"{close_asset_class}_ESTIMATED_REF_FALLBACK"
                 trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
             else:
                 trade.estimated_costs = 0.0
@@ -2454,9 +2770,15 @@ class PaperTradingEngine:
             self._cooldowns.pop(norm_cd_sym, None)
             self._cooldown_until.pop(norm_cd_sym, None)
 
-        # Track daily PnL (keyed by IST date, net of posted close costs)
+        # Track daily PnL & consecutive losses on the ACTUAL exit date (IST),
+        # so delayed replays never pollute today's loss limits or streak.
         today = _today_ist()
-        self._daily_pnl[today] = self._daily_pnl.get(today, 0.0) + cash_delta_close
+        try:
+            exit_dt_parsed = _parse_ist_ts(trade.exit_time)
+        except Exception:
+            exit_dt_parsed = None
+        exit_day = exit_dt_parsed.astimezone(_IST).strftime("%Y-%m-%d") if exit_dt_parsed is not None else today
+        self._daily_pnl[exit_day] = self._daily_pnl.get(exit_day, 0.0) + cash_delta_close
 
         # Track equity history
         self.equity_history.append({
@@ -2464,11 +2786,16 @@ class PaperTradingEngine:
             "equity": round(self.capital, 2),
         })
 
-        # Track consecutive losses (strict loss: pnl < -1e-6; breakeven doesn't count as loss)
-        if trade.total_pnl < -1e-6:
-            self._consecutive_losses += 1
-        elif trade.total_pnl > 1e-6:
-            self._consecutive_losses = 0
+        # Update today's live consecutive-loss streak ONLY for exits on today's IST date
+        # (replayed prior-day exits stay attributed to their own exit date).
+        if exit_day == today:
+            if self._last_trade_date and self._last_trade_date != today:
+                self._consecutive_losses = 0
+            self._last_trade_date = today
+            if trade.total_pnl < -1e-6:
+                self._consecutive_losses += 1
+            elif trade.total_pnl > 1e-6:
+                self._consecutive_losses = 0
 
         if trade.total_pnl > 1e-6:
             log.info("🎯 #%d %s @ %.2f | Total PnL: %+.2f (%+.2f%%) | Qty: %.4f",
@@ -2484,7 +2811,7 @@ class PaperTradingEngine:
         try:
             from agents.analytics.feedback_loop import build_canonical_paper_trade_id
             logger = _get_outcome_logger()
-            asset_class = "CRYPTO" if "/" in trade.symbol else ("FOREX" if any(fx in trade.symbol for fx in ("INR", "USD", "EUR", "GBP", "JPY")) and "/" in trade.symbol else "EQUITY")
+            asset_class = close_asset_class
             canonical_trade_id = build_canonical_paper_trade_id(
                 trade_pk=trade.id,
                 symbol=trade.symbol,
@@ -2570,10 +2897,17 @@ class PaperTradingEngine:
             except Exception:
                 pass
 
-        self._maybe_push_closed_trade_telegram(trade, status)
+        delayed_replay = bool(is_replay) or (
+            exit_dt_parsed is not None
+            and (datetime.now(timezone.utc) - exit_dt_parsed.astimezone(timezone.utc)).total_seconds() > 2 * 3600
+        )
+        if not bool(getattr(trade, "suppress_close_telegram", False)):
+            self._maybe_push_closed_trade_telegram(trade, status, delayed_replay=delayed_replay)
 
-    def _maybe_push_closed_trade_telegram(self, trade: PaperTrade, status: str) -> None:
+    def _maybe_push_closed_trade_telegram(self, trade: PaperTrade, status: str, *, delayed_replay: bool = False) -> None:
         """Best-effort daemon-thread Telegram profit/loss alert (never blocks state lock)."""
+        if bool(getattr(trade, "suppress_close_telegram", False)):
+            return
         sym_u = str(getattr(trade, "symbol", "") or "").upper()
         if not sym_u or sym_u.startswith(("TEST", "MOCK", "DEMO", "SIM_")):
             return
@@ -2583,6 +2917,7 @@ class PaperTradingEngine:
             payload = asdict(trade)
             payload["status"] = status
             payload["account_id"] = self.account_id
+            payload["delayed_replay"] = bool(delayed_replay)
 
             def _send() -> None:
                 try:

@@ -8805,6 +8805,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initCryptoSearch();
 
   fetchAll(true);
+  _ensureSyncedPaperCapital(true);
   initBinanceMiniTickerStream();
   initBinanceKlineStream(selectedCoinSymbol, signalTimeframe);
 });
@@ -10543,6 +10544,29 @@ function _ensureLiveUsdInr() {
     }
   }).catch(() => { _fxFetchStarted = false; });
 }
+let _paperCapitalSync = { synced: false, source: 'DEFAULT', capitalInr: null, fetching: false };
+function _ensureSyncedPaperCapital(force = false) {
+  if (_paperCapitalSync.fetching) return;
+  if (_paperCapitalSync.synced && !force) return;
+  _paperCapitalSync.fetching = true;
+  fetch(`${API}/api/stats`).then(r => (r.ok ? r.json() : null)).then(d => {
+    const cap = Number((d && (d.capital != null ? d.capital : d.total_equity)) || 0);
+    if (Number.isFinite(cap) && cap > 0) {
+      const rounded = Math.round(cap * 100) / 100;
+      _paperCapitalSync = { synced: true, source: 'ENGINE_LIVE', capitalInr: rounded, fetching: false };
+      if (!_slTpPrefs.capitalOverride) {
+        _slTpPrefs.capitalInr = rounded;
+        try { localStorage.setItem(_SLTP_PREFS_KEY, JSON.stringify(_slTpPrefs)); } catch (_) {}
+      }
+      _lastCardSig = '';
+      if (typeof updateCustomFormPreview === 'function') updateCustomFormPreview();
+      const cv = document.getElementById('coinDetailCanvas');
+      if (cv && detailChartLastKd) drawDetailChart(cv, detailChartLastKd);
+      return;
+    }
+    _paperCapitalSync.fetching = false;
+  }).catch(() => { _paperCapitalSync.fetching = false; });
+}
 let _slTpPrefs = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(_SLTP_PREFS_KEY) || '{}');
@@ -10552,18 +10576,32 @@ let _slTpPrefs = (() => {
       trailMode: ['ATR', 'EMA20', 'STRUCTURE'].includes(raw.trailMode) ? raw.trailMode : 'ATR',
       riskPct: Number.isFinite(Number(raw.riskPct)) ? Math.max(0.5, Math.min(1.0, Number(raw.riskPct))) : 0.5,
       capitalInr: Number.isFinite(Number(raw.capitalInr)) && Number(raw.capitalInr) > 0 ? Number(raw.capitalInr) : 100000,
+      capitalOverride: Boolean(raw.capitalOverride),
       leverage: Number.isFinite(rawLev) ? Math.max(1, Math.min(20, Math.round(rawLev))) : 1,
       executionMode: ['TAKER', 'MAKER_LIMIT'].includes(raw.executionMode) ? raw.executionMode : 'TAKER',
     };
   } catch (_) {
-    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000, leverage: 1, executionMode: 'TAKER' };
+    return { mode: 'HYBRID', trailMode: 'ATR', riskPct: 0.5, capitalInr: 100000, capitalOverride: false, leverage: 1, executionMode: 'TAKER' };
   }
 })();
 function updateSlTpPref(key, val) {
   if (key === 'mode' && ['HYBRID', 'ATR_ONLY'].includes(val)) _slTpPrefs.mode = val;
   if (key === 'trailMode' && ['ATR', 'EMA20', 'STRUCTURE'].includes(val)) _slTpPrefs.trailMode = val;
   if (key === 'riskPct') _slTpPrefs.riskPct = Math.max(0.5, Math.min(1.0, Number(val) || 0.5));
-  if (key === 'capitalInr') _slTpPrefs.capitalInr = Math.max(1000, Number(val) || 100000);
+  if (key === 'capitalInr') {
+    _slTpPrefs.capitalInr = Math.max(1000, Number(val) || 100000);
+    _slTpPrefs.capitalOverride = true;
+  }
+  if (key === 'capitalOverride') {
+    _slTpPrefs.capitalOverride = Boolean(val);
+    if (!_slTpPrefs.capitalOverride) {
+      if (_paperCapitalSync.synced && _paperCapitalSync.capitalInr > 0) {
+        _slTpPrefs.capitalInr = _paperCapitalSync.capitalInr;
+      } else {
+        _ensureSyncedPaperCapital(true);
+      }
+    }
+  }
   if (key === 'leverage') _slTpPrefs.leverage = Math.max(1, Math.min(20, Math.round(Number(val) || 1)));
   if (key === 'executionMode' && ['TAKER', 'MAKER_LIMIT'].includes(val)) _slTpPrefs.executionMode = val;
   try { localStorage.setItem(_SLTP_PREFS_KEY, JSON.stringify(_slTpPrefs)); } catch (_) {}
@@ -11070,7 +11108,11 @@ function renderTvSignalCard(sym, tf, box, tl) {
           <option value="EMA20"${_slTpPrefs.trailMode === 'EMA20' ? ' selected' : ''}>Trail: EMA20</option>
           <option value="STRUCTURE"${_slTpPrefs.trailMode === 'STRUCTURE' ? ' selected' : ''}>Trail: Swing</option>
         </select>
-        <input type="number" min="1000" step="1000" value="${_slTpPrefs.capitalInr}" aria-label="Paper capital INR" style="padding:2px 4px;font-size:.64rem;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:3px;" onchange="updateSlTpPref('capitalInr', this.value)" />
+        <div style="grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:.58rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--text-2,#94a3b8);">
+          <span>${_slTpPrefs.capitalOverride ? 'What-if preview only (settlement uses Paper Portfolio)' : (_paperCapitalSync.synced ? `Synced ₹${Number(_paperCapitalSync.capitalInr || _slTpPrefs.capitalInr).toLocaleString('en-IN')}` : 'Capital (syncing /api/stats…)')}</span>
+          <label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox"${_slTpPrefs.capitalOverride ? ' checked' : ''} onchange="updateSlTpPref('capitalOverride', this.checked)" />Override</label>
+        </div>
+        <input type="number" min="1000" step="1000" value="${_slTpPrefs.capitalInr}"${_slTpPrefs.capitalOverride ? '' : ' readonly'} aria-label="Paper capital INR" style="padding:2px 4px;font-size:.64rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:3px;${_slTpPrefs.capitalOverride ? '' : 'opacity:0.82;'}" onchange="updateSlTpPref('capitalInr', this.value)" />
         <input type="number" min="0.5" max="1.0" step="0.25" value="${Math.min(1.0, _slTpPrefs.riskPct)}" aria-label="Risk percent (0.5-1.0%)" style="padding:2px 4px;font-size:.64rem;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-subtle);border-radius:3px;" onchange="updateSlTpPref('riskPct', this.value)" />
         <select class="tv-wl-select" style="grid-column:1/-1;" aria-label="Isolated leverage" onchange="updateSlTpPref('leverage', this.value)">
           <option value="1"${levVal === 1 ? ' selected' : ''}>Leverage: 1× Spot (No Liq)</option>
@@ -11269,6 +11311,7 @@ async function trackCurrentSignalCard() {
           regime_at_entry: (_lastTradeBox.quality && _lastTradeBox.quality.regime) || 'UNKNOWN',
           quality_score: (_lastTradeBox.quality && Number.isFinite(Number(_lastTradeBox.quality.score)) && Number(_lastTradeBox.quality.score) > 0) ? Number(_lastTradeBox.quality.score) : null,
           trigger_immediately: inEntryBand,
+          risk_pct: _slTpPrefs.riskPct,
           leverage: Number(_slTpPrefs.leverage || 1),
           margin_mode: Number(_slTpPrefs.leverage || 1) > 1 ? 'ISOLATED' : 'SPOT',
         };
@@ -11903,8 +11946,8 @@ async function autoFillCustomSlTp(opts) {
       lows: closedL.slice(-120),
       closes: closedC.slice(-120),
       atr_override: atr > 0 ? atr : null,
-      capital_inr: 100000,
-      risk_pct: 0.5,
+      capital_inr: (_slTpPrefs.capitalOverride ? _slTpPrefs.capitalInr : (_paperCapitalSync.synced ? _paperCapitalSync.capitalInr : null)),
+      risk_pct: _slTpPrefs.riskPct || 0.5,
       mode: 'HYBRID',
       timeframe: tf,
       current_price: entry,

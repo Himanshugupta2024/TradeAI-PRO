@@ -649,6 +649,8 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
 
         min_rr=min_rr,
 
+        timeframe=_gate_tf,
+
     )
 
     if not trade:
@@ -1860,6 +1862,13 @@ async def get_paper_desk(
                 bkt = _classify_desk_market(ac.get("symbol", ""), ac.get("market", ""))
                 ac["market_bucket"] = bkt
                 ac["live_stream_symbol"] = _binance_stream_sym(ac.get("symbol", ""), bkt)
+                if ac.get("paper_trade_id") is None:
+                    ac.setdefault("paper_trade_id", None)
+                if not ac.get("engine_sync_status"):
+                    ac["engine_sync_status"] = (
+                        "LINKED_OPEN" if ac.get("paper_trade_id") is not None else "LEGACY_UNLINKED"
+                    )
+                ac.setdefault("capital_source", None)
                 if ac.get("status") in closed_set:
                     alerts_closed.append(ac)
                 else:

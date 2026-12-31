@@ -228,13 +228,14 @@ def test_partitioned_slot_buckets_prevent_crypto_starving_nse(tmp_path, monkeypa
     tcs_prices = {"TCS": {"close": 3500.0, "atr": 40.0, "timestamp": now_iso}}
     assert capped_daemon.evaluate_signals(signals=[tcs_sig], current_prices=tcs_prices, engine=eng) == []
 
-    # With total cap matching partitioned capacity (5 equity + 4 global = 9),
-    # daemon allows TCS into the free equity bucket even when global bucket is full.
+    # Even when daemon raises its local max_positions to 9, entry_gate inside engine.execute()
+    # still enforces the hard 5 simultaneous open positions guardrail (4 global + 1 equity = 5).
     daemon = AutonomousExecutionDaemon(max_positions=9)
     daemon.enabled = True
     res = daemon.evaluate_signals(signals=[tcs_sig], current_prices=tcs_prices, engine=eng)
-    assert len(res) == 1
-    assert res[0].symbol == "TCS"
+    assert res == []
+    assert eng.execute(symbol="TCS", direction="LONG", entry=3500.0, sl=3150.0, tp=4200.0) is None
+    assert "MAX_OPEN_POSITIONS" in eng.last_rejection_reason
 
 
 def test_forex_paper_trade_endpoint_and_validation(monkeypatch, tmp_path):

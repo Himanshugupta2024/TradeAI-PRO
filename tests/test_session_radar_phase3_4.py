@@ -154,6 +154,7 @@ def test_phase4_portfolio_risk_cluster_heat_per_market_and_deterministic_id(monk
     monkeypatch.setattr(settings, "SESSION_RADAR_MAX_CLUSTER_SAME_DIR", 2)
     monkeypatch.setattr(settings, "SESSION_RADAR_MAX_HEAT_PCT", 2.5)
     monkeypatch.setattr(settings, "SESSION_RADAR_RISK_PCT_PER_TRADE", 0.5)
+    monkeypatch.setattr(settings, "PAPER_CAPITAL_SOURCE_OF_TRUTH", "CONFIG")
     monkeypatch.setattr(settings, "PAPER_TRADING_CAPITAL", 100000.0)
     monkeypatch.setattr(sr, "_resolve_fx_to_inr", lambda ccy: 1.0 if ccy == "INR" else 85.0)
 

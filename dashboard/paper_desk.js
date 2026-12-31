@@ -484,6 +484,24 @@
       const livePx = a.live_stream_symbol && state.livePrices.has(a.live_stream_symbol)
         ? _fmtPx(state.livePrices.get(a.live_stream_symbol), curr) : '—';
       const pctLeft = a.remaining_pct != null ? `${a.remaining_pct}% left` : '';
+      const syncSt = String(a.engine_sync_status || (a.paper_trade_id != null ? 'LINKED_OPEN' : 'LEGACY_UNLINKED')).toUpperCase();
+      let syncLabel = 'LEGACY';
+      let syncTone = 'muted';
+      if (syncSt === 'SETTLED_CLOSED') {
+        syncLabel = a.paper_trade_id != null ? `SETTLED #${a.paper_trade_id}` : 'SETTLED';
+        syncTone = 'bull';
+      } else if (syncSt === 'LINKED_OPEN' || syncSt === 'LINKED_PARTIAL') {
+        syncLabel = a.paper_trade_id != null ? `${syncSt === 'LINKED_PARTIAL' ? 'PARTIAL' : 'LINKED'} #${a.paper_trade_id}` : 'LINKED';
+        syncTone = 'info';
+      } else if (syncSt === 'PENDING_ENTRY') {
+        syncLabel = 'PENDING SYNC';
+        syncTone = 'muted';
+      } else if (syncSt.startsWith('BLOCKED:')) {
+        syncLabel = 'BLOCKED';
+        syncTone = 'bear';
+      } else if (syncSt === 'DISABLED') {
+        syncLabel = 'ALERT ONLY';
+      }
       return `<tr>
         <td><strong>${_esc(a.symbol)}</strong><div class="pd-sub">${_esc(a.market_bucket)} · ${_esc(a.timeframe || '1h')}</div></td>
         <td><span class="${isLong ? 'badge-buy' : 'badge-sell'}">${isLong ? 'LONG' : 'SHORT'}</span></td>
@@ -492,7 +510,7 @@
         <td class="pd-num">${_fmtPx(a.tp1, curr)}<div class="pd-sub">TP2 ${_fmtPx(a.tp2, curr)}</div></td>
         <td class="pd-num">${Number(a.rr_tp1 || 0).toFixed(2)}x</td>
         <td><span class="pd-pill" data-tone="${a.status === 'TP1_HIT' ? 'bull' : (a.status === 'ACTIVE' ? 'info' : 'muted')}">${_esc(a.status)}</span><div class="pd-sub">${_esc(pctLeft)}</div></td>
-        <td><span class="pd-sub">${_esc(a.journal_status || 'PENDING')}</span></td>
+        <td><span class="pd-pill" data-tone="${syncTone}" title="${_esc(syncSt)}">${_esc(syncLabel)}</span><div class="pd-sub">${_esc(a.journal_status || 'PENDING')}</div></td>
         <td class="pd-actions-cell">
           <button type="button" class="pd-act-btn" onclick="window.PaperDesk.checkAlert('${_esc(a.id)}')">Check</button>
           <button type="button" class="pd-act-btn" onclick="window.PaperDesk.moveAlertBE('${_esc(a.id)}')">SL→BE</button>

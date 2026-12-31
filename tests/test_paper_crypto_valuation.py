@@ -407,10 +407,14 @@ def test_service_startup_and_refresh_crypto_routing_handles_mixed_symbols():
             self.seen_bars = bars_by_symbol
             return []
 
+    sample_fx_bars = [
+        {"open_ms": 1765242000000, "open": 1.0800, "high": 1.0820, "low": 1.0790, "close": 1.0810}
+    ]
     mix_eng = _MixEngine()
     with (
         patch.object(svc, "_get_engine", return_value=mix_eng),
         patch("agents.execution.paper_trading.fetch_crypto_completed_bars", return_value=sample_bars) as mock_bars,
+        patch("agents.execution.signal_lifecycle.fetch_market_completed_bars_for_replay", return_value=sample_fx_bars) as mock_fx,
         patch("agents.market_intelligence.nse_fetcher.fetch_ohlcv", side_effect=AssertionError("no NSE for DOGEUSDT/EURUSD")),
     ):
         asyncio.run(svc._reconcile_open_positions_on_startup())
@@ -418,6 +422,9 @@ def test_service_startup_and_refresh_crypto_routing_handles_mixed_symbols():
     assert mock_bars.call_count == 1
     assert mock_bars.call_args.args[:3] == ("DOGEUSDT", "1m", 1000)
     assert mock_bars.call_args.kwargs.get("max_pages") is None
-    assert mix_eng.seen_bars == {"DOGEUSDT": sample_bars}
-    assert "EUR/USD" not in mix_eng.seen_bars
+    assert mock_fx.call_count == 1
+    assert mock_fx.call_args.args[:3] == ("EUR/USD", "1h", "FOREX")
+    assert mix_eng.seen_bars["DOGEUSDT"] == sample_bars
+    assert len(mix_eng.seen_bars["EUR/USD"]) == 1
+    assert mix_eng.seen_bars["EUR/USD"][0]["close"] == 1.0810
 

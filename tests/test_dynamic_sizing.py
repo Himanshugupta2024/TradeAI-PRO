@@ -159,10 +159,9 @@ class TestEngineSizing:
     @pytest.fixture(autouse=True)
     def _configure_test_risk(self, monkeypatch):
         from config import settings as _cfg
-        # Pin explicit test risk levels so base/Kelly/ATR/regime math is exercised
-        # independently of the production 0.5% default in config/settings.py.
-        monkeypatch.setattr(_cfg, "RISK_PER_TRADE_PCT", 1.25)
-        monkeypatch.setattr(_cfg, "MAX_RISK_PER_TRADE_PCT", 2.0)
+        # Use the production 0.5% risk cap so base/Kelly/ATR/regime math is exercised under entry_gate.
+        monkeypatch.setattr(_cfg, "RISK_PER_TRADE_PCT", 0.5)
+        monkeypatch.setattr(_cfg, "MAX_RISK_PER_TRADE_PCT", 0.5)
 
     def test_opens_at_base_risk_without_history(self):
         engine, path = _engine()
@@ -178,7 +177,7 @@ class TestEngineSizing:
                 confidence=70.0,
             )
             assert trade is not None
-            assert trade.risk_pct_applied == pytest.approx(1.25)
+            assert trade.risk_pct_applied == pytest.approx(0.5)
         finally:
             os.unlink(path)
 
@@ -200,7 +199,7 @@ class TestEngineSizing:
                 confidence=70.0,
             )
             assert trade is not None
-            assert trade.risk_pct_applied == pytest.approx(0.3125)
+            assert trade.risk_pct_applied == pytest.approx(0.125)
         finally:
             os.unlink(path)
 
@@ -221,7 +220,7 @@ class TestEngineSizing:
                 confidence=70.0,
             )
             assert trade is not None
-            assert trade.risk_pct_applied == pytest.approx(0.625)
+            assert trade.risk_pct_applied == pytest.approx(0.25)
         finally:
             os.unlink(path)
 
@@ -242,8 +241,8 @@ class TestEngineSizing:
                 confidence=70.0,
             )
             assert trade is not None
-            # 1.25 × 0.5 (regime) ÷ 2.0 (ATR) = 0.3125
-            assert trade.risk_pct_applied == pytest.approx(0.3125)
+            # 0.5 × 0.5 (regime) ÷ 2.0 (ATR) = 0.125
+            assert trade.risk_pct_applied == pytest.approx(0.125)
         finally:
             os.unlink(path)
 

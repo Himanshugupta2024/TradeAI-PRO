@@ -1276,10 +1276,14 @@ def format_paper_trade_closed_html(trade: dict) -> str:
     lines = [
         f"{emoji} <b>{html.escape(title)}</b>",
         f"<b>{html.escape(sym)}</b> · {dir_badge} · <code>{html.escape(status)}</code>",
+    ]
+    if trade.get("delayed_replay"):
+        lines.append("⏳ <b>Delayed replay</b> (closed on historical bar timestamp)")
+    lines.extend([
         "",
         f"<pre>{pre_block}</pre>",
         f"💰 Net P&amp;L: <b>{html.escape(_fmt_inr(net_pnl))}</b> ({pnl_pct:+.2f}%) · Qty <code>{qty_v:g}</code>",
-    ]
+    ])
     if est_costs > 0:
         lines.append(f"💸 Gross {html.escape(_fmt_inr(gross_pnl))} · Est. Fees -₹{est_costs:,.2f}")
     risk_unit = abs(entry_v - sl_v) if (entry_v > 0 and sl_v > 0) else 0.0

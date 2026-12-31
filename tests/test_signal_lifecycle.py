@@ -22,6 +22,9 @@ def _clean_lifecycle(monkeypatch):
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda k, v: None)
+    # Isolate legacy unit alert-lifecycle math tests from shared PaperTradingEngine settlement
+    # (linked engine settlement is verified end-to-end in tests/test_paper_capital_unification.py).
+    monkeypatch.setattr(_cfg, "PAPER_LIFECYCLE_SETTLE_TO_ENGINE", False)
     # Clear ADMIN_API_KEY in unit fixtures unless a test explicitly tests auth enforcement.
     monkeypatch.setattr(_cfg, "ADMIN_API_KEY", "")
     monkeypatch.delenv("ADMIN_API_KEY", raising=False)

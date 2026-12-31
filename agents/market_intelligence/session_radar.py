@@ -2205,6 +2205,16 @@ def dispatch_session_radar_side_effects(
             max_heat_pct = float(getattr(settings, "SESSION_RADAR_MAX_HEAT_PCT", 2.5) or 2.5)
             max_cluster_sd = int(getattr(settings, "SESSION_RADAR_MAX_CLUSTER_SAME_DIR", 2) or 2)
             cap_inr = float(getattr(settings, "PAPER_TRADING_CAPITAL", 500000.0) or 500000.0)
+            capital_source = "CONFIG_FALLBACK"
+            try:
+                from api.service import get_authoritative_paper_capital_inr
+
+                cap_info = get_authoritative_paper_capital_inr("default")
+                if float(cap_info.get("capital_inr") or 0.0) > 0:
+                    cap_inr = float(cap_info["capital_inr"])
+                    capital_source = str(cap_info.get("source") or "ENGINE_LIVE")
+            except Exception:
+                pass
             dd_pct = float(rg_live.get("drawdown_pct") or 0.0)
             date_ist_key = datetime.now(_IST).strftime("%Y-%m-%d")
 
@@ -2357,6 +2367,8 @@ def dispatch_session_radar_side_effects(
                     "risk_pct": float(pr.get("effective_risk_pct") or cand_risk_pct),
                     "suggested_qty": sug_qty,
                     "risk_inr": risk_inr,
+                    "capital_source": capital_source,
+                    "engine_capital_snapshot_inr": round(cap_inr, 2),
                     "expires_at": compute_pending_expiry_iso(scanned_at_utc, tf_raw),
                 }
                 if row.get("atr") is not None:

@@ -264,29 +264,30 @@ def test_portfolio_wide_gross_leverage_limit(clean_engine):
     clean_engine.capital = 10_000.0
     clean_engine.initial_capital = 10_000.0
 
-    # Place trade 1 taking 8,000 exposure (entry 1000, sl 980, qty 8)
+    # Place trade 1 taking 8,000 exposure within the 0.5% risk cap (risk ₹50, sl dist 6.25 -> qty 8)
     with patch.object(settings, "MAX_POSITION_LEVERAGE", 1.0), \
-         patch.object(settings, "RISK_PER_TRADE_PCT", 1.6), \
-         patch.object(settings, "MAX_RISK_PER_TRADE_PCT", 2.0), \
+         patch.object(settings, "RISK_PER_TRADE_PCT", 0.5), \
+         patch.object(settings, "MAX_RISK_PER_TRADE_PCT", 0.5), \
          patch.object(settings, "MAX_PORTFOLIO_LEVERAGE", 1.0):
         trade1 = clean_engine.execute(
             symbol="STOCK_A",
             direction="LONG",
             entry=1000.0,
-            sl=980.0,
-            tp=1050.0,
+            sl=993.75,
+            tp=1012.5,
             atr=10.0,
         )
         assert trade1 is not None
         assert trade1.quantity == 8.0
 
-        # Place trade 2 with high entry that exceeds remaining 2,000 exposure
+        # Place trade 2 whose risk-sized exposure (risk ₹50 / sl ₹20 = 2.5 shares -> ₹7,500)
+        # exceeds remaining ₹2,000 AND 1 share (₹3,000) > remaining ₹2,000.
         trade2 = clean_engine.execute(
             symbol="STOCK_B",
             direction="LONG",
-            entry=3000.0,  # 1 share is 3000 > remaining 2000
-            sl=2900.0,
-            tp=3200.0,
+            entry=3000.0,
+            sl=2980.0,
+            tp=3040.0,
             atr=20.0,
         )
         assert trade2 is None

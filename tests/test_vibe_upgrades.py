@@ -58,7 +58,8 @@ def test_fees_and_price_limits_yaml_exact_parity_and_fallback(tmp_path):
         entry_price=1.10, exit_price=1.11, quantity=1000, symbol="EUR/USD", include_global_ref=True
     )
     assert fx_ref["profile"] == "FOREX_ESTIMATED_REF"
-    assert fx_ref["roundtrip_bps"] == 1.0
+    assert fx_ref["roundtrip_bps"] == 2.5  # 1.0 bps fee RT + 1.5 bps spread
+    assert fx_ref["spread_cost"] > 0
     assert fx_ref["spec_source"] == "ESTIMATED_REFERENCE_PROFILE"
 
 

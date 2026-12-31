@@ -1432,6 +1432,13 @@ PAPER_TRADING_ENABLED = os.getenv("PAPER_TRADING_ENABLED", "true").lower() in (
 
 # Capital used for paper trade position sizing (virtual, no real money)
 PAPER_TRADING_CAPITAL = float(os.getenv("PAPER_TRADING_CAPITAL", "500000.0"))  # 5 lakh
+# Single source of truth for paper sizing & alert settlement:
+# "ENGINE" reads live PaperTradingEngine ('default').capital; "CONFIG" uses PAPER_TRADING_CAPITAL.
+PAPER_CAPITAL_SOURCE_OF_TRUTH = os.getenv("PAPER_CAPITAL_SOURCE_OF_TRUTH", "ENGINE").strip().upper()
+# Settle newly created signal_lifecycle alerts into PaperTradingEngine (legacy alerts stay grandfathered).
+PAPER_LIFECYCLE_SETTLE_TO_ENGINE = os.getenv("PAPER_LIFECYCLE_SETTLE_TO_ENGINE", "true").lower() in (
+    "1", "true", "yes", "on"
+)
 
 # Unlock thresholds: system will show "VALIDATED — ready for real trading"
 # only when BOTH conditions are met (run enough trades + high enough win rate)

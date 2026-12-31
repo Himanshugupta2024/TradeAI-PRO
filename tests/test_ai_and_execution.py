@@ -227,9 +227,15 @@ class TestPaperTrading:
         monkeypatch.setattr(settings, "MIN_RISK_REWARD", 1.0)
 
         engine, path = self._engine()
-        t1 = engine.execute("BTC/USDT", "LONG", 100.0, 95.0, 110.0, regime="RANGING")
+        # RANGING scaling (0.7x) drops 10-pt reward to 7 pts (1.40x < 1.50x entry_gate min) -> blocked
+        t_blocked = engine.execute("BTC/USDT", "LONG", 100.0, 95.0, 110.0, regime="RANGING")
+        assert t_blocked is None
+        assert "FILL_RR_BELOW_MIN" in engine.last_rejection_reason
+
+        # With wider base target (112 -> scaled 108.4 = 1.68x >= 1.50x), scaling applies cleanly
+        t1 = engine.execute("BTC/USDT", "LONG", 100.0, 95.0, 112.0, regime="RANGING")
         assert t1 is not None
-        assert t1.target == pytest.approx(107.0)
+        assert t1.target == pytest.approx(108.4)
 
         t2 = engine.execute("ETH/USDT", "LONG", 100.0, 95.0, 110.0, regime="TRENDING")
         assert t2 is not None
