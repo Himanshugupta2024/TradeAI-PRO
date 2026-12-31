@@ -864,6 +864,17 @@
       m.textContent = txt;
       m.className = `ce-pd-msg ${ok ? 'is-ok' : 'is-err'}`;
     };
+    const clearMsg = () => {
+      const m = q('[data-ce-pd="msg"]');
+      if (!m) return;
+      m.textContent = '';
+      m.className = 'ce-pd-msg';
+    };
+    const _authErrMsg = (status) => (
+      status === 403
+        ? 'Invalid Operator Admin Key — re-enter it above to continue.'
+        : 'Operator Admin Key required — enter it above to continue.'
+    );
     const _getAdminKey = () => {
       try {
         return (
@@ -935,6 +946,7 @@
         const fn = pendingAuthRetry;
         pendingAuthRetry = null;
         _closeAuthBar();
+        clearMsg();
         if (fn) await fn();
         else showMsg('Operator Admin Key saved for this browser tab.', true);
       });
@@ -989,8 +1001,10 @@
     st.fillPaperFromChart = fillFromChart;
 
     let previewTimer = null;
-    const schedulePreview = () => {
+    let previewRetryTimer = null;
+    const schedulePreview = (isRetry = false) => {
       if (previewTimer) clearTimeout(previewTimer);
+      if (!isRetry && previewRetryTimer) { clearTimeout(previewRetryTimer); previewRetryTimer = null; }
       previewTimer = setTimeout(async () => {
         const pv = q('[data-ce-pd="preview"]');
         if (!pv) return;
@@ -1024,6 +1038,16 @@
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.cost_assessment) {
+            if (res.status === 429) {
+              const ra = Number.parseInt(res.headers.get('retry-after') || '', 10);
+              const canRetry = !isRetry && (!Number.isFinite(ra) || ra <= 5);
+              pv.innerHTML = `<span style="color:var(--warn-text,#fbbf24);">Preview paused briefly (rate limit 429) — ${canRetry ? 'retrying shortly…' : 'try again in a moment.'}</span>`;
+              if (canRetry) {
+                const waitMs = Math.min(Math.max((Number.isFinite(ra) ? ra * 1000 : 2500), 1500), 5000);
+                previewRetryTimer = setTimeout(() => { previewRetryTimer = null; schedulePreview(true); }, waitMs);
+              }
+              return;
+            }
             pv.innerHTML = `<span style="color:var(--bear-text,#f87171);">${_esc(data.detail || `Preview error (${res.status})`)}</span>`;
             return;
           }
@@ -1040,7 +1064,7 @@
         } catch (err) {
           pv.textContent = `Preview offline: ${err.message}`;
         }
-      }, 260);
+      }, isRetry ? 0 : 450);
     };
 
     const renderPaperAlerts = () => {
@@ -1152,12 +1176,29 @@
       }).join('');
     };
 
-    const loadPaperAlerts = async () => {
+    let alertsRetryTimer = null;
+    const loadPaperAlerts = async (isRetry = false) => {
+      if (!isRetry && alertsRetryTimer) { clearTimeout(alertsRetryTimer); alertsRetryTimer = null; }
       try {
         const res = await fetch(`${_ceApiBase()}/api/paper-alerts?limit=50`, { cache: 'no-store' });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) {
           const se = q('[data-ce-pd="stats"]');
+          if (res.status === 429) {
+            const ra = Number.parseInt(res.headers.get('retry-after') || '', 10);
+            const canRetry = !isRetry && (!Number.isFinite(ra) || ra <= 5);
+            if (Array.isArray(st.paperAlerts) && st.paperAlerts.length > 0) {
+              renderPaperAlerts();
+              if (se) se.innerHTML += ' · <span style="color:var(--warn-text,#fbbf24);">sync paused (429)</span>';
+            } else if (se) {
+              se.innerHTML = `<span style="color:var(--warn-text,#fbbf24);">Paper alerts paused briefly (rate limit 429) — ${canRetry ? 'retrying shortly…' : 'click Check All in a moment.'}</span>`;
+            }
+            if (canRetry) {
+              const waitMs = Math.min(Math.max((Number.isFinite(ra) ? ra * 1000 : 2500), 1500), 5000);
+              alertsRetryTimer = setTimeout(() => { alertsRetryTimer = null; void loadPaperAlerts(true); }, waitMs);
+            }
+            return;
+          }
           if (se) se.textContent = `Paper alerts unavailable (${res.status}).`;
           return;
         }
@@ -1211,7 +1252,7 @@
             if (res.status === 401 || res.status === 403) {
               if (res.status === 403) _setAdminKey('');
               _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runAct);
-              showMsg(d.detail || `Admin key rejected (${res.status})`, false);
+              showMsg(_authErrMsg(res.status), false);
               return;
             }
             if (!res.ok) showMsg(d.detail || `Action failed (${res.status})`, false);
@@ -1239,6 +1280,7 @@
       } else if (cmd === 'authCancel') {
         pendingAuthRetry = null;
         _closeAuthBar();
+        clearMsg();
       } else if (cmd === 'fill') fillFromChart(false);
       else if (cmd === 'auto') fillFromChart(true);
       else if (cmd === 'toggleForm') {
@@ -1265,7 +1307,7 @@
             if (res.status === 401 || res.status === 403) {
               if (res.status === 403) _setAdminKey('');
               _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runCheckAll);
-              showMsg(d.detail || `Check failed (${res.status})`, false);
+              showMsg(_authErrMsg(res.status), false);
               return;
             }
             showMsg(res.ok ? 'All open alerts checked against latest bars.' : (d.detail || `Check failed (${res.status})`), res.ok);
@@ -1312,7 +1354,7 @@
             if (res.status === 401 || res.status === 403) {
               if (res.status === 403) _setAdminKey('');
               _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runSubmit);
-              showMsg(`Rejected: ${d.detail || res.status}`, false);
+              showMsg(_authErrMsg(res.status), false);
               return;
             }
             if (!res.ok) showMsg(`Rejected: ${d.detail || res.status}`, false);
