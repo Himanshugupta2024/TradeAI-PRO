@@ -216,4 +216,13 @@ async def cron_session_radar_tick(
         logger.warning("[SessionRadarCron] Backup paper-alert sweep failed (non-fatal): %s", exc)
         out["paper_alerts"] = {"status": "error", "error": str(exc)[:160]}
 
+    try:
+        from api.service import _reconcile_open_positions_on_startup
+
+        await _reconcile_open_positions_on_startup()
+        out["engine_reconcile"] = "ok"
+    except Exception as exc:
+        logger.warning("[SessionRadarCron] Engine reconcile failed (non-fatal): %s", exc)
+        out["engine_reconcile"] = f"error:{str(exc)[:120]}"
+
     return out

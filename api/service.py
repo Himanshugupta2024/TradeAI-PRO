@@ -1361,8 +1361,36 @@ async def _reconcile_open_positions_on_startup() -> None:
                 logger.info("[Reconcile] %s loaded %d completed 1m crypto bars for replay", trade.symbol, len(bars))
                 bars_by_symbol[trade.symbol] = bars
                 continue
-            if asset_class == "FOREX":
-                logger.debug("[Reconcile] skipping NSE bar fetch for forex symbol %s", trade.symbol)
+            if asset_class in ("FOREX", "COMMODITY"):
+                from datetime import datetime as _dt, timezone as _tz
+                from agents.execution.signal_lifecycle import fetch_market_completed_bars_for_replay
+
+                raw_bars = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        fetch_market_completed_bars_for_replay,
+                        trade.symbol,
+                        "1h",
+                        asset_class,
+                        limit=1500,
+                    ),
+                    timeout=30.0,
+                )
+                bars = [
+                    {
+                        "timestamp": _dt.fromtimestamp(float(b["open_ms"]) / 1000.0, tz=_tz.utc).isoformat(),
+                        "open": b.get("open"),
+                        "high": b["high"],
+                        "low": b["low"],
+                        "close": b["close"],
+                    }
+                    for b in (raw_bars or [])
+                    if b.get("open_ms") and b.get("high") is not None and b.get("low") is not None and b.get("close") is not None
+                ]
+                if not bars:
+                    logger.warning("[Reconcile] %s (%s) returned no usable completed 1h bars — skipping replay", trade.symbol, asset_class)
+                    continue
+                logger.info("[Reconcile] %s (%s) loaded %d completed 1h bars for replay", trade.symbol, asset_class, len(bars))
+                bars_by_symbol[trade.symbol] = bars
                 continue
             from agents.market_intelligence.nse_fetcher import fetch_ohlcv
             df = await asyncio.wait_for(

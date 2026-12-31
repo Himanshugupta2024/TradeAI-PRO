@@ -1984,7 +1984,7 @@ def fetch_market_completed_bars_for_replay(
                     "atr": float(atr_val),
                 })
             if parsed:
-                return parsed[-max(1, min(int(limit), 200)):]
+                return parsed[-max(1, min(int(limit), 2200)):]
         except Exception as exc:
             logger.debug("[SignalLifecycle] Yahoo replay fetch failed for %s (%s): %s", ticker, bucket, exc)
             continue

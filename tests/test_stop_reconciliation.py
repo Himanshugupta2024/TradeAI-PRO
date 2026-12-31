@@ -351,3 +351,79 @@ def test_fetch_crypto_completed_bars_paginates_and_dedupes(monkeypatch):
     assert len(bars) == 1001  # 1000 + 1 deduped, forming bar dropped
     assert bars[0]["open"] == 100.0
     assert bars[-1]["close"] == 101.5
+
+
+@pytest.mark.asyncio
+async def test_startup_reconcile_replays_forex_and_closes_stale_tp_hit(monkeypatch):
+    """Startup/cron reconciliation must fetch completed 1h FX bars (not skip FOREX) and close hit targets."""
+    import api.service as svc
+    import agents.execution.signal_lifecycle as sl_mod
+    from datetime import datetime, timezone
+
+    t_pre = int(datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    t_tp = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    class _FakeTrade:
+        id = 52
+        symbol = "GBP/USD"
+        direction = "SHORT"
+        entry_time = "2026-12-05T18:50:18+05:30"
+        last_checked_bar_ts = ""
+        entry_price = 1.2988
+        stop_loss = 1.3026
+        target = 1.2930
+
+    reconciled: dict = {}
+
+    class _FakeEngine:
+        open_trades = [_FakeTrade()]
+
+        def reconcile_open_trades(self, bars_by_symbol):
+            reconciled.update(bars_by_symbol)
+            return []
+
+    fetch_calls = []
+
+    def _fake_fx_fetch(symbol, timeframe="1h", market="FOREX", *, limit=100, source=None):
+        fetch_calls.append((symbol, timeframe, market, limit))
+        return [
+            {"open_ms": t_pre, "open": 1.3000, "high": 1.3050, "low": 1.2980, "close": 1.2990},
+            {"open_ms": t_tp, "open": 1.2945, "high": 1.2950, "low": 1.2915, "close": 1.2920},
+        ]
+
+    monkeypatch.setattr(svc, "_get_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(sl_mod, "fetch_market_completed_bars_for_replay", _fake_fx_fetch)
+    await svc._reconcile_open_positions_on_startup()
+
+    assert fetch_calls == [("GBP/USD", "1h", "FOREX", 1500)]
+    assert "GBP/USD" in reconciled
+    assert len(reconciled["GBP/USD"]) == 2
+    assert reconciled["GBP/USD"][1]["low"] == 1.2915
+    assert reconciled["GBP/USD"][1]["timestamp"].startswith("2026-12-08T12:00:00")
+
+
+def test_fetch_market_replay_allows_over_200_bars_for_long_fx_gaps(monkeypatch):
+    import httpx
+    from datetime import datetime, timedelta, timezone
+    from agents.execution import signal_lifecycle as sl_mod
+
+    now = datetime.now(timezone.utc)
+    n = 450
+    ts = [int((now - timedelta(hours=n - i + 2)).timestamp()) for i in range(n)]
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "chart": {
+                    "result": [{
+                        "timestamp": ts,
+                        "indicators": {"quote": [{"open": [1.08] * n, "high": [1.09] * n, "low": [1.07] * n, "close": [1.085] * n}]},
+                    }]
+                }
+            }
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _Resp())
+    bars = sl_mod.fetch_market_completed_bars_for_replay("EUR/USD", "1h", "FOREX", limit=1500)
+    assert len(bars) == n
