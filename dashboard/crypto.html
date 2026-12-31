@@ -4300,8 +4300,8 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 <script src="/static/config.js"></script>
 <script src="/static/command-palette.js?v=1" defer></script>
 <script src="/static/breakout_overlay.js?v=22"></script>
-<script src="/static/chart_engine.js?v=9"></script>
-<script src="/static/crypto_pro_tools.js?v=4"></script>
+<script src="/static/chart_engine.js?v=11"></script>
+<script src="/static/crypto_pro_tools.js?v=5"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
 const API = (window.__TRADEAI_CONFIG__ && window.__TRADEAI_CONFIG__.API_BASE_URL) || "";
@@ -5183,15 +5183,22 @@ async function _trackDrawnPosBox(box) {
     return;
   }
   try {
-    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
-    const _hdrs = { 'Content-Type': 'application/json' };
-    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
+    const _hdrs = _paperAlertAdminHeaders(true);
+    if (!_hdrs['X-Admin-Key']) {
+      _cxPromptAdminKey(`Enter Operator Admin Key to track ${sym} ${payload.direction}:`, () => { void _trackDrawingBox(box); });
+      return;
+    }
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
       headers: _hdrs,
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void _trackDrawingBox(box); });
+      return;
+    }
     if (!res.ok) {
       if (typeof showToast === 'function') showToast(`Blocked: ${data.detail || res.status}`, 'error');
       return;
@@ -11229,9 +11236,11 @@ async function trackCurrentSignalCard() {
     }
   }
   try {
-    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
-    const _hdrs = { 'Content-Type': 'application/json' };
-    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
+    const _hdrs = _paperAlertAdminHeaders(true);
+    if (!_hdrs['X-Admin-Key']) {
+      _cxPromptAdminKey(`Enter Operator Admin Key to track ${selectedCoinSymbol} ${_lastTradeBox.direction}:`, () => { void trackCurrentSignalCard(); });
+      return;
+    }
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
       headers: _hdrs,
@@ -11266,6 +11275,11 @@ async function trackCurrentSignalCard() {
       })()),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void trackCurrentSignalCard(); });
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     _lastTrackedAlertId = data.alert && data.alert.id;
     const trackedSt = data.alert && data.alert.status ? String(data.alert.status) : 'PENDING';
@@ -11277,19 +11291,91 @@ async function trackCurrentSignalCard() {
   }
 }
 
+function _cxGetAdminKey() {
+  try {
+    return (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
+  } catch (_) { return ''; }
+}
+function _cxSetAdminKey(raw) {
+  const k = String(raw || '').trim();
+  try {
+    if (k) sessionStorage.setItem('tradeai_admin_key', k);
+    else {
+      sessionStorage.removeItem('tradeai_admin_key');
+      sessionStorage.removeItem('tradeai_pd_admin_key');
+      sessionStorage.removeItem('admin_api_key');
+    }
+    try { localStorage.removeItem('tradeai_admin_key'); } catch (_) {}
+  } catch (_) {}
+}
+let _cxPendingAuthRetry = null;
+function _cxPromptAdminKey(labelTxt, retryFn) {
+  _cxPendingAuthRetry = typeof retryFn === 'function' ? retryFn : null;
+  let modal = document.getElementById('cxAdminModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'cxAdminModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);padding:16px;';
+    modal.innerHTML = `<form id="cxAdminForm" autocomplete="off" style="width:100%;max-width:380px;background:var(--surface-1,#0f172a);color:var(--text-1,#f8fafc);border:1px solid var(--border-subtle,#334155);border-radius:8px;padding:16px;font-family:var(--font-sans,sans-serif);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong style="font-size:0.86rem;">Operator Admin Key</strong>
+        <button type="button" id="cxAdminClose" style="background:none;border:none;color:var(--text-2,#94a3b8);font-size:1rem;cursor:pointer;">✕</button>
+      </div>
+      <div id="cxAdminLbl" style="font-size:0.74rem;color:var(--warn-text,#fbbf24);margin-bottom:8px;line-height:1.35;"></div>
+      <input id="cxAdminInp" type="password" autocomplete="new-password" placeholder="X-Admin-Key (session only)" style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:5px;border:1px solid var(--border-subtle,#334155);background:var(--surface-2,#1e293b);color:var(--text-1,#f8fafc);font-family:var(--font-num,monospace);font-size:0.78rem;margin-bottom:10px;" />
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" id="cxAdminClear" style="padding:6px 10px;border-radius:5px;border:1px solid var(--border-subtle,#334155);background:transparent;color:var(--text-2,#94a3b8);font-size:0.74rem;cursor:pointer;">Clear</button>
+        <button type="button" id="cxAdminCancel" style="padding:6px 10px;border-radius:5px;border:1px solid var(--border-subtle,#334155);background:transparent;color:var(--text-1,#f8fafc);font-size:0.74rem;cursor:pointer;">Cancel</button>
+        <button type="submit" style="padding:6px 12px;border-radius:5px;border:1px solid var(--accent-brand,#2563eb);background:var(--accent-brand,#2563eb);color:#fff;font-size:0.74rem;font-weight:700;cursor:pointer;">Unlock &amp; Continue</button>
+      </div>
+    </form>`;
+    document.body.appendChild(modal);
+    const hide = () => { modal.style.display = 'none'; const i = document.getElementById('cxAdminInp'); if (i) i.value = ''; };
+    modal.addEventListener('click', (e) => { if (e.target === modal) { _cxPendingAuthRetry = null; hide(); } });
+    document.getElementById('cxAdminClose').addEventListener('click', () => { _cxPendingAuthRetry = null; hide(); });
+    document.getElementById('cxAdminCancel').addEventListener('click', () => { _cxPendingAuthRetry = null; hide(); });
+    document.getElementById('cxAdminClear').addEventListener('click', () => { _cxSetAdminKey(''); _cxPendingAuthRetry = null; hide(); if (typeof showToast === 'function') showToast('Admin key cleared from tab session.', 'info'); });
+    document.getElementById('cxAdminForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById('cxAdminInp');
+      const k = String(inp ? inp.value : '').trim();
+      if (!k) { if (inp) inp.focus(); return; }
+      _cxSetAdminKey(k);
+      const fn = _cxPendingAuthRetry;
+      _cxPendingAuthRetry = null;
+      hide();
+      if (fn) await fn();
+    });
+  }
+  const lbl = document.getElementById('cxAdminLbl');
+  const inp = document.getElementById('cxAdminInp');
+  if (lbl) lbl.textContent = labelTxt || 'Enter Operator Admin Key (sessionStorage only — never saved to disk).';
+  modal.style.display = 'flex';
+  if (inp) { inp.value = _cxGetAdminKey(); setTimeout(() => { inp.focus(); inp.select(); }, 25); }
+}
+window._cxPromptAdminKey = _cxPromptAdminKey;
+
 function _paperAlertAdminHeaders(withJson = false) {
   const h = withJson ? { 'Content-Type': 'application/json' } : {};
-  try {
-    const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
-    if (k) h['X-Admin-Key'] = k;
-  } catch (_) {}
+  const k = _cxGetAdminKey();
+  if (k) h['X-Admin-Key'] = k;
   return h;
 }
 
 async function checkPaperAlertUi(alertId) {
+  const _hdrs = _paperAlertAdminHeaders(false);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey('Enter Operator Admin Key to check alert:', () => { void checkPaperAlertUi(alertId); });
+    return;
+  }
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/check`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/check`, { method: 'POST', headers: _hdrs });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void checkPaperAlertUi(alertId); });
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     await loadPaperAlerts(false);
   } catch (err) {
@@ -11298,9 +11384,19 @@ async function checkPaperAlertUi(alertId) {
 }
 
 async function sendAlertTelegramUi(alertId) {
+  const _hdrs = _paperAlertAdminHeaders(false);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey('Enter Operator Admin Key to send alert to Telegram:', () => { void sendAlertTelegramUi(alertId); });
+    return;
+  }
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/send-telegram`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/send-telegram`, { method: 'POST', headers: _hdrs });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void sendAlertTelegramUi(alertId); });
+      return;
+    }
     if (data.sent) {
       if (typeof showToast === 'function') showToast('Sent to Telegram!', 'success');
     } else if (data.reason === 'not_configured' || data.reason === 'disabled') {
@@ -11322,8 +11418,18 @@ function sendLatestAlertTelegram() {
 }
 
 async function deletePaperAlertUi(alertId) {
+  const _hdrs = _paperAlertAdminHeaders(false);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey('Enter Operator Admin Key to delete alert:', () => { void deletePaperAlertUi(alertId); });
+    return;
+  }
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}`, { method: 'DELETE', headers: _paperAlertAdminHeaders(false) });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}`, { method: 'DELETE', headers: _hdrs });
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void deletePaperAlertUi(alertId); });
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await loadPaperAlerts(false);
   } catch (err) {
@@ -11332,9 +11438,19 @@ async function deletePaperAlertUi(alertId) {
 }
 
 async function clearClosedAlertsUi() {
+  const _hdrs = _paperAlertAdminHeaders(false);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey('Enter Operator Admin Key to clear closed alerts:', () => { void clearClosedAlertsUi(); });
+    return;
+  }
   try {
-    const res = await fetch(`${API}/api/paper-alerts`, { method: 'DELETE', headers: _paperAlertAdminHeaders(false) });
+    const res = await fetch(`${API}/api/paper-alerts`, { method: 'DELETE', headers: _hdrs });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void clearClosedAlertsUi(); });
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (typeof showToast === 'function') showToast(`Cleared ${data.removed_count || 0} closed alert(s)`, 'info');
     await loadPaperAlerts(false);
@@ -11922,14 +12038,24 @@ function loadSetupIntoCustomForm() {
 }
 
 async function closePaperAlertUi(alertId, sym, isPending = false) {
+  const _hdrs = _paperAlertAdminHeaders(true);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey(`Enter Operator Admin Key to ${isPending ? 'cancel' : 'close'} ${sym}:`, () => { void closePaperAlertUi(alertId, sym, isPending); });
+    return;
+  }
   try {
     const exitPx = isPending ? null : _getLivePriceForSym(sym);
     const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/close`, {
       method: 'POST',
-      headers: _paperAlertAdminHeaders(true),
+      headers: _hdrs,
       body: JSON.stringify({ exit_price: exitPx, reason: isPending ? 'USER_CANCEL' : 'MANUAL_EXIT' }),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void closePaperAlertUi(alertId, sym, isPending); });
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (typeof showToast === 'function') showToast(`${sym}: ${data.status} (paper)`, 'info');
     await loadPaperAlerts(false);
@@ -11939,9 +12065,19 @@ async function closePaperAlertUi(alertId, sym, isPending = false) {
 }
 
 async function breakevenPaperAlertUi(alertId) {
+  const _hdrs = _paperAlertAdminHeaders(false);
+  if (!_hdrs['X-Admin-Key']) {
+    _cxPromptAdminKey('Enter Operator Admin Key to move SL to breakeven:', () => { void breakevenPaperAlertUi(alertId); });
+    return;
+  }
   try {
-    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/breakeven`, { method: 'POST', headers: _paperAlertAdminHeaders(false) });
+    const res = await fetch(`${API}/api/paper-alerts/${encodeURIComponent(alertId)}/breakeven`, { method: 'POST', headers: _hdrs });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void breakevenPaperAlertUi(alertId); });
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (typeof showToast === 'function') {
       showToast(data.status === 'OK' ? 'SL tightened to fee-adjusted breakeven (paper).' : 'SL is already at or better than breakeven.', 'info');
@@ -11993,9 +12129,16 @@ async function submitCustomPaperAlert(ev) {
   const prevBtnTxt = addBtn ? addBtn.textContent : 'Add Paper Trade';
   if (addBtn) { addBtn.disabled = true; addBtn.textContent = 'Adding…'; }
   try {
-    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
-    const _hdrs = { 'Content-Type': 'application/json' };
-    if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
+    const _hdrs = _paperAlertAdminHeaders(true);
+    if (!_hdrs['X-Admin-Key']) {
+      _caSubmitInFlight = false;
+      if (addBtn) { addBtn.disabled = false; addBtn.textContent = prevBtnTxt; }
+      _cxPromptAdminKey(`Enter Operator Admin Key to add ${v.sym} ${v.dir}:`, () => {
+        const fakeEv = { preventDefault() {} };
+        void submitCustomPaperAlert(fakeEv);
+      });
+      return;
+    }
     const res = await fetch(`${API}/api/paper-alerts/track`, {
       method: 'POST',
       headers: _hdrs,
@@ -12015,6 +12158,13 @@ async function submitCustomPaperAlert(ev) {
       }),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) _cxSetAdminKey('');
+      _cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => {
+        void submitCustomPaperAlert({ preventDefault() {} });
+      });
+      throw new Error(data.detail || `HTTP ${res.status}`);
+    }
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     if (errEl) { errEl.textContent = ''; errEl.classList.remove('is-on'); }
     ['caEntry', 'caSl', 'caTp1', 'caTp2'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
@@ -12395,11 +12545,14 @@ async function loadPaperAlerts(checkActive = false) {
     let alerts = Array.isArray(data.alerts) ? data.alerts : [];
     let stObj = data.stats || {};
     if (checkActive && alerts.length) {
-      const actives = alerts.filter((a) => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(a.status)).slice(0, 5);
-      await Promise.all(actives.map((a) => fetch(`${API}/api/paper-alerts/${encodeURIComponent(a.id)}/check`, { method: 'POST' }).catch(() => null)));
-      const r2 = await fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' });
-      const d2 = await r2.json().catch(() => ({}));
-      if (r2.ok && Array.isArray(d2.alerts)) { alerts = d2.alerts; stObj = d2.stats || stObj; }
+      const _admHdrs = _paperAlertAdminHeaders(false);
+      if (_admHdrs['X-Admin-Key']) {
+        const actives = alerts.filter((a) => ['PENDING', 'ACTIVE', 'TP1_HIT'].includes(a.status)).slice(0, 5);
+        await Promise.all(actives.map((a) => fetch(`${API}/api/paper-alerts/${encodeURIComponent(a.id)}/check`, { method: 'POST', headers: _admHdrs }).catch(() => null)));
+        const r2 = await fetch(`${API}/api/paper-alerts?limit=25`, { cache: 'no-store' });
+        const d2 = await r2.json().catch(() => ({}));
+        if (r2.ok && Array.isArray(d2.alerts)) { alerts = d2.alerts; stObj = d2.stats || stObj; }
+      }
     }
     _lastPaperAlertsCache = alerts;
     _lastPaperStatsCache = stObj;

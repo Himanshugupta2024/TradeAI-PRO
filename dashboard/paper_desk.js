@@ -40,7 +40,12 @@
 
   function _adminKey() {
     try {
-      const k = sessionStorage.getItem(ADMIN_KEY_STORAGE) || '';
+      const k = (
+        sessionStorage.getItem(ADMIN_KEY_STORAGE)
+        || sessionStorage.getItem('tradeai_admin_key')
+        || sessionStorage.getItem('admin_api_key')
+        || ''
+      ).trim();
       if (k) return k;
       if (typeof window._adminKey === 'string' && window._adminKey) return window._adminKey;
       return sessionStorage.getItem('admin_key') || '';
@@ -49,10 +54,14 @@
 
   function _setAdminKey(val) {
     try {
-      if (val && val.trim()) {
-        sessionStorage.setItem(ADMIN_KEY_STORAGE, val.trim());
+      const clean = String(val || '').trim();
+      if (clean) {
+        sessionStorage.setItem(ADMIN_KEY_STORAGE, clean);
+        sessionStorage.setItem('tradeai_admin_key', clean);
       } else {
         sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+        sessionStorage.removeItem('tradeai_admin_key');
+        sessionStorage.removeItem('admin_api_key');
       }
     } catch {}
     _renderAdminBadge();
@@ -815,7 +824,10 @@
     }
   }
 
-  function promptAdminKey() {
+  let _pendingAdminRetry = null;
+
+  function promptAdminKey(retryFn) {
+    _pendingAdminRetry = typeof retryFn === 'function' ? retryFn : null;
     const modal = document.getElementById('pdAdminModal');
     const inp = document.getElementById('pdAdminInput');
     if (modal && inp) {
@@ -831,7 +843,13 @@
     _setAdminKey(inp ? inp.value : '');
     const modal = document.getElementById('pdAdminModal');
     if (modal) modal.style.display = 'none';
-    _toast(_adminKey() ? 'Admin key saved in sessionStorage for this tab.' : 'Admin key cleared.', false);
+    const hasKey = Boolean(_adminKey());
+    _toast(hasKey ? 'Admin key saved in sessionStorage for this tab.' : 'Admin key cleared.', false);
+    const retry = _pendingAdminRetry;
+    _pendingAdminRetry = null;
+    if (hasKey && typeof retry === 'function') {
+      void retry();
+    }
   }
 
   async function submitPaperTrade() {
@@ -841,8 +859,8 @@
     }
     const p = state.preview;
     if (!_adminKey()) {
-      promptAdminKey();
-      _toast('Enter X-Admin-Key to execute PaperTrade (or use Track Paper Alert without key).', true);
+      promptAdminKey(() => submitPaperTrade());
+      _toast('Enter Operator Admin Key to execute paper trade (sessionStorage only).', true);
       return;
     }
     const tag = ((document.getElementById('pdTkStrategy') || {}).value || 'DESK_MANUAL').trim().toUpperCase();
@@ -865,7 +883,8 @@
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || res.status === 403) {
-        promptAdminKey();
+        if (res.status === 403) _setAdminKey('');
+        promptAdminKey(() => submitPaperTrade());
         throw new Error(data.detail || data.error || 'Admin authorization required');
       }
       if (!res.ok || data.error) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
@@ -883,6 +902,11 @@
       if (!state.preview) return;
     }
     const p = state.preview;
+    if (!_adminKey()) {
+      promptAdminKey(() => submitPaperAlert());
+      _toast('Enter Operator Admin Key to track paper alert (sessionStorage only).', true);
+      return;
+    }
     const tag = ((document.getElementById('pdTkStrategy') || {}).value || 'DESK_ALERT').trim().toUpperCase();
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
@@ -907,6 +931,11 @@
           trigger_immediately: false,
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        if (res.status === 403) _setAdminKey('');
+        promptAdminKey(() => submitPaperAlert());
+        throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required');
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
       _toast(`Paper alert tracked: ${p.symbol} ${p.direction} (${p.rr.toFixed(2)}x R:R)`, false);
@@ -942,7 +971,7 @@
   async function checkAlert(id) {
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST', headers: _authHeaders() });
-      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
+      if (res.status === 401 || res.status === 403) { if (res.status === 403) _setAdminKey(''); promptAdminKey(); throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required'); }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast('Alert checked against latest completed bar.', false);
       await refresh(false);
@@ -952,7 +981,7 @@
   async function checkAllAlerts() {
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST', headers: _authHeaders() });
-      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
+      if (res.status === 401 || res.status === 403) { if (res.status === 403) _setAdminKey(''); promptAdminKey(); throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required'); }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast(`Checked ${data.checked || 0} alerts (${data.transitioned || 0} updated).`, false);
@@ -963,7 +992,7 @@
   async function moveAlertBE(id) {
     try {
       const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST', headers: _authHeaders() });
-      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
+      if (res.status === 401 || res.status === 403) { if (res.status === 403) _setAdminKey(''); promptAdminKey(); throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required'); }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       _toast(`SL moved to fee-adjusted BE (${data.status || 'OK'}).`, false);
@@ -976,7 +1005,7 @@
       const res = await fetch(`${API_BASE}/api/paper-alerts/${encodeURIComponent(id)}/close`, {
         method: 'POST', headers: _authHeaders(), body: JSON.stringify({ reason: 'MANUAL_EXIT' }),
       });
-      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
+      if (res.status === 401 || res.status === 403) { if (res.status === 403) _setAdminKey(''); promptAdminKey(); throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required'); }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       _toast('Alert closed & queued for Journal/Learning sync.', false);
       await refresh(false);
@@ -990,7 +1019,7 @@
         method: 'POST', headers: _authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401 || res.status === 403) { promptAdminKey(); throw new Error('Admin key required'); }
+      if (res.status === 401 || res.status === 403) { if (res.status === 403) _setAdminKey(''); promptAdminKey(); throw new Error(res.status === 403 ? 'Invalid admin API key' : 'Admin key required'); }
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       _toast(`Synced to Journal: ${data.imported_trades || 0} trades + ${data.imported_alerts || 0} alerts.`, false);
       await refresh(false);

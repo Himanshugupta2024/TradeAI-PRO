@@ -1061,7 +1061,18 @@
       state.submitting = true;
       render();
       try {
-        const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+        const _getKey = () => {
+          try {
+            return (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
+          } catch (_) { return ''; }
+        };
+        const _admKey = _getKey();
+        if (!_admKey && typeof root._cxPromptAdminKey === 'function') {
+          state.submitting = false;
+          render();
+          root._cxPromptAdminKey(`Enter Operator Admin Key to track ${sym} ${state.side}:`, () => { void submit(); });
+          return;
+        }
         const _hdrs = { 'Content-Type': 'application/json' };
         if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
         const res = await fetch(`${apiBase}/api/paper-alerts/track`, {
@@ -1070,6 +1081,14 @@
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
+        if ((res.status === 401 || res.status === 403) && typeof root._cxPromptAdminKey === 'function') {
+          if (res.status === 403) {
+            try { sessionStorage.removeItem('tradeai_admin_key'); sessionStorage.removeItem('tradeai_pd_admin_key'); sessionStorage.removeItem('admin_api_key'); } catch (_) {}
+          }
+          root._cxPromptAdminKey(res.status === 403 ? 'Invalid Admin Key (403) — enter correct key:' : 'Admin Key required (401) — enter key:', () => { void submit(); });
+          if (errEl) { errEl.textContent = data.detail || `Admin key rejected (${res.status})`; errEl.classList.add('is-on'); }
+          return;
+        }
         if (!res.ok) {
           const msg = data.detail || `HTTP ${res.status}`;
           if (errEl) { errEl.textContent = msg; errEl.classList.add('is-on'); }

@@ -397,6 +397,29 @@
         padding: 0.28rem 0.68rem; font-size: 0.68rem; font-weight: 700; cursor: pointer;
       }
       .ce-pd-primary:hover { filter: brightness(1.08); }
+      .ce-pd-authbar {
+        display: none; margin-bottom: 0.5rem; padding: 0.5rem 0.6rem;
+        border: 1px solid var(--warn, #d97706); border-radius: 6px;
+        background: var(--surface-2);
+        align-items: center; gap: 0.45rem; flex-wrap: wrap;
+      }
+      .ce-pd-authbar.is-open { display: flex; }
+      .ce-pd-authbar-lbl {
+        font-size: 0.66rem; font-weight: 600; color: var(--warn-text, #fbbf24);
+        flex: 1 1 200px;
+      }
+      .ce-pd-authbar input[type="password"] {
+        background: var(--surface-1); color: var(--text-1);
+        border: 1px solid var(--border-subtle); border-radius: 4px;
+        padding: 0.28rem 0.48rem; font-size: 0.71rem;
+        font-family: var(--font-num, monospace);
+        min-width: 170px; flex: 1 1 180px; max-width: 280px;
+        box-sizing: border-box;
+      }
+      .ce-hdr-btn.is-unlocked {
+        border-color: rgba(16,185,129,0.5);
+        color: var(--bull-text, #4ade80);
+      }
       @media (max-width: 640px) {
         .ce-workspace { grid-template-columns: 32px minmax(0, 1fr); }
         .ce-tool-btn { width: 24px; height: 24px; min-height: 24px; }
@@ -785,12 +808,20 @@
           </div>
         </div>
         <div style="display:flex;gap:0.3rem;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="authToggle" title="Unlock or clear Operator Admin Key (sessionStorage only)">Unlock Key</button>
           <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="toggleForm">▾ Calculator</button>
           <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="checkAll">Check All</button>
           <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="openDesk">Paper Desk ↗</button>
           <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="closeDock" title="Hide paper panel">✕</button>
         </div>
       </div>
+      <form class="ce-pd-authbar" data-ce-pd="authBar" autocomplete="off">
+        <span class="ce-pd-authbar-lbl" data-ce-pd="authLbl">Enter Operator Admin Key (session only — never saved to disk)</span>
+        <input type="password" data-ce-in="adminKey" autocomplete="new-password" placeholder="X-Admin-Key" aria-label="Operator Admin Key" />
+        <button type="submit" class="ce-pd-primary" data-ce-pd="authSave">Unlock &amp; Continue</button>
+        <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="authClear" title="Clear saved key">Clear</button>
+        <button type="button" class="toggle-btn ce-hdr-btn" data-ce-pd="authCancel">Cancel</button>
+      </form>
       <div class="ce-pd-stats" data-ce-pd="stats">Loading ${_esc(mkt)} paper alerts…</div>
       <div class="ce-pd-form" data-ce-pd="formWrap">
         <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;margin-bottom:0.35rem;">
@@ -801,7 +832,7 @@
         <div class="ce-pd-grid">
           <div class="ce-pd-field"><label>Symbol</label><input type="text" data-ce-in="symbol" autocomplete="off" /></div>
           <div class="ce-pd-field"><label>Side</label><select data-ce-in="direction"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select></div>
-          <div class="ce-pd-field"><label>Timeframe</label><select data-ce-in="timeframe"><option value="15m">15m</option><option value="1h" selected>1h</option><option value="4h">4h</option><option value="1d">1d</option></select></div>
+          <div class="ce-pd-field"><label>Timeframe</label><select data-ce-in="timeframe"><option value="15m">15m (disabled)</option><option value="1h" selected>1h</option><option value="4h">4h</option><option value="1d">1d</option></select></div>
           <div class="ce-pd-field"><label>Entry</label><input type="number" step="any" data-ce-in="entry" /></div>
           <div class="ce-pd-field"><label>Stop Loss</label><input type="number" step="any" data-ce-in="sl" /></div>
           <div class="ce-pd-field"><label>TP1 (1.5x+)</label><input type="number" step="any" data-ce-in="tp1" /></div>
@@ -833,6 +864,82 @@
       m.textContent = txt;
       m.className = `ce-pd-msg ${ok ? 'is-ok' : 'is-err'}`;
     };
+    const _getAdminKey = () => {
+      try {
+        return (
+          sessionStorage.getItem('tradeai_admin_key')
+          || sessionStorage.getItem('tradeai_pd_admin_key')
+          || sessionStorage.getItem('admin_api_key')
+          || ''
+        ).trim();
+      } catch (_) { return ''; }
+    };
+    const _syncAuthBtn = () => {
+      const btn = q('[data-ce-pd="authToggle"]');
+      if (!btn) return;
+      const unlocked = Boolean(_getAdminKey());
+      btn.textContent = unlocked ? 'Key Unlocked' : 'Unlock Key';
+      btn.classList.toggle('is-unlocked', unlocked);
+    };
+    const _setAdminKey = (raw) => {
+      const k = String(raw || '').trim();
+      try {
+        if (k) {
+          sessionStorage.setItem('tradeai_admin_key', k);
+        } else {
+          sessionStorage.removeItem('tradeai_admin_key');
+          sessionStorage.removeItem('tradeai_pd_admin_key');
+          sessionStorage.removeItem('admin_api_key');
+        }
+        try { localStorage.removeItem('tradeai_admin_key'); } catch (_) {}
+      } catch (_) {}
+      _syncAuthBtn();
+    };
+    const _admHdr = (withJson) => {
+      const h = withJson ? { 'Content-Type': 'application/json' } : {};
+      const k = _getAdminKey();
+      if (k) h['X-Admin-Key'] = k;
+      return h;
+    };
+    let pendingAuthRetry = null;
+    const _openAuthBar = (labelTxt, retryFn) => {
+      pendingAuthRetry = typeof retryFn === 'function' ? retryFn : null;
+      const bar = q('[data-ce-pd="authBar"]');
+      const lbl = q('[data-ce-pd="authLbl"]');
+      const inp = q('[data-ce-in="adminKey"]');
+      if (lbl) lbl.textContent = labelTxt || 'Enter Operator Admin Key to continue (session only)';
+      if (bar) bar.classList.add('is-open');
+      if (inp) {
+        inp.value = _getAdminKey();
+        setTimeout(() => { inp.focus(); inp.select(); }, 20);
+      }
+    };
+    const _closeAuthBar = () => {
+      const bar = q('[data-ce-pd="authBar"]');
+      if (bar) bar.classList.remove('is-open');
+      const inp = q('[data-ce-in="adminKey"]');
+      if (inp) inp.value = '';
+    };
+    const authForm = q('[data-ce-pd="authBar"]');
+    if (authForm) {
+      authForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const inp = q('[data-ce-in="adminKey"]');
+        const k = String(inp ? inp.value : '').trim();
+        if (!k) {
+          showMsg('Enter your Operator Admin Key (X-Admin-Key) first.', false);
+          if (inp) inp.focus();
+          return;
+        }
+        _setAdminKey(k);
+        const fn = pendingAuthRetry;
+        pendingAuthRetry = null;
+        _closeAuthBar();
+        if (fn) await fn();
+        else showMsg('Operator Admin Key saved for this browser tab.', true);
+      });
+    }
+    _syncAuthBtn();
     const dec = () => (opts.decFn ? opts.decFn(st.symbol, (st.candles && st.candles.length ? st.candles[st.candles.length - 1].close : 1)) : 2);
     const fmt = (v) => _ceFmtPx(v, dec());
 
@@ -854,11 +961,25 @@
       const d = dec();
       if (enIn && Number.isFinite(last) && last > 0) enIn.value = last.toFixed(d);
       if (autoSlTp && Number.isFinite(last) && last > 0) {
+        const symU = String(st.symbol || '').trim().toUpperCase();
+        // Match backend contract_specs + risk_profiles RT bps (cost_r <= 0.19, net_rr >= 1.56)
+        const costBpsRt = mkt === 'COMMODITY'
+          ? (symU === 'GOLD' || symU === 'XAUUSD' || symU === 'XAUUSDT' || symU === 'PAXG' ? 16.0 : 19.0)
+          : (mkt === 'FOREX' ? 6.5 : (mkt === 'CRYPTO' ? 34.0 : 39.0));
+        const costFrac = costBpsRt / 10000.0;
+        const minSlPct = Math.max(mkt === 'FOREX' ? 0.004 : (mkt === 'COMMODITY' ? 0.009 : 0.018), costFrac / 0.19);
         const atr = _ceCalcAtr14(st.candles);
-        const risk = Math.max(atr * 1.8, last * (mkt === 'FOREX' ? 0.002 : 0.004));
+        const step = Math.pow(10, -d);
+        const rawRisk = Math.max(atr * 1.8, last * minSlPct);
+        const risk = Math.ceil(rawRisk / step) * step;
+        const costPts = last * costFrac;
+        // Solve net_rr = (rew - cost) / (risk + cost) >= 1.56 -> rew >= 1.56*risk + 2.56*cost
+        const tp1DistRaw = Math.max(risk * 1.65, risk * 1.56 + costPts * 2.60);
+        const tp1Dist = Math.ceil(tp1DistRaw / step) * step;
+        const tp2Dist = Math.ceil(Math.max(risk * 2.5, tp1Dist + risk * 0.5) / step) * step;
         const sl = dir === 'LONG' ? last - risk : last + risk;
-        const tp1 = dir === 'LONG' ? last + risk * 1.65 : Math.max(1e-6, last - risk * 1.65);
-        const tp2 = dir === 'LONG' ? last + risk * 2.5 : Math.max(1e-6, last - risk * 2.5);
+        const tp1 = dir === 'LONG' ? last + tp1Dist : Math.max(step, last - tp1Dist);
+        const tp2 = dir === 'LONG' ? last + tp2Dist : Math.max(step, last - tp2Dist);
         if (slIn) slIn.value = sl.toFixed(d);
         if (t1In) t1In.value = tp1.toFixed(d);
         if (t2In) t2In.value = tp2.toFixed(d);
@@ -907,9 +1028,15 @@
             return;
           }
           const ca = data.cost_assessment;
-          const col = ca.cost_status === 'OK' ? 'var(--bull-text,#4ade80)' : (ca.cost_status === 'HIGH_COST' || ca.cost_status === 'LOW_NET_RR' ? 'var(--warn-text,#fbbf24)' : 'var(--bear-text,#f87171)');
-          const warnTxt = Array.isArray(ca.warnings) && ca.warnings.length ? ` · ⚠ ${ca.warnings.map((w) => String(w)).join(' | ')}` : '';
-          pv.innerHTML = `<span style="color:${col};font-weight:700;">Cost Gate: ${_esc(ca.cost_status || '—')}</span> · Gross 1:${Number(grossRr).toFixed(2)} · SL ${_esc(slPct.toFixed(2))}% · Cost RT ${_esc(ca.full_cost_bps_rt ?? '—')} bps (fee ${_esc(ca.fee_bps_rt ?? ca.fee_bps ?? '—')} + sp ${_esc(ca.spread_bps_rt ?? ca.spread_bps ?? '—')} + slip ${_esc(ca.slippage_bps_rt ?? ca.slippage_bps ?? '—')}) = ${_esc(ca.full_cost_r ?? '—')}R · Net R:R <b>1:${_esc(ca.expected_net_rr ?? '—')}</b> · Cost/Rew ${_esc(ca.cost_to_reward_pct ?? '—')}%${_esc(warnTxt)}`;
+          const warnList = Array.isArray(ca.cost_warnings) && ca.cost_warnings.length
+            ? ca.cost_warnings
+            : (Array.isArray(ca.warnings) ? ca.warnings : []);
+          const tfNote = tf === '15m' ? ' · ⚠ 15m disabled by entry_gate (switch to 1h / 4h / 1d)' : '';
+          const col = tf === '15m'
+            ? 'var(--bear-text,#f87171)'
+            : (ca.cost_status === 'OK' ? 'var(--bull-text,#4ade80)' : (ca.cost_status === 'HIGH_COST' || ca.cost_status === 'LOW_NET_RR' ? 'var(--warn-text,#fbbf24)' : 'var(--bear-text,#f87171)'));
+          const warnTxt = warnList.length ? ` · ⚠ ${warnList.map((w) => String(w)).join(' | ')}` : '';
+          pv.innerHTML = `<span style="color:${col};font-weight:700;">Cost Gate: ${_esc(ca.cost_status || '—')}</span> · Gross 1:${Number(grossRr).toFixed(2)} · SL ${_esc(slPct.toFixed(2))}% · Cost RT ${_esc(ca.full_cost_bps_rt ?? '—')} bps (fee ${_esc(ca.fee_bps_rt ?? ca.fee_bps ?? '—')} + sp ${_esc(ca.spread_bps_rt ?? ca.spread_bps ?? '—')} + slip ${_esc(ca.slippage_bps_rt ?? ca.slippage_bps ?? '—')}) = ${_esc(ca.full_cost_r ?? '—')}R · Net R:R <b>1:${_esc(ca.expected_net_rr ?? '—')}</b> · Cost/Rew ${_esc(ca.cost_to_reward_pct ?? '—')}%${_esc(warnTxt)}${_esc(tfNote)}`;
         } catch (err) {
           pv.textContent = `Preview offline: ${err.message}`;
         }
@@ -1068,33 +1195,51 @@
         const id = actBtn.getAttribute('data-ce-pa-id');
         const act = actBtn.getAttribute('data-ce-pa-act');
         if (!id || !act) return;
-        try {
-          const _admHdr = (withJson) => {
-            const h = withJson ? { 'Content-Type': 'application/json' } : {};
-            try {
-              const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
-              if (k) h['X-Admin-Key'] = k;
-            } catch (_) {}
-            return h;
-          };
-          let res;
-          if (act === 'check') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST', headers: _admHdr(false) });
-          else if (act === 'be') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST', headers: _admHdr(false) });
-          else if (act === 'close') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/close`, { method: 'POST', headers: _admHdr(true), body: JSON.stringify({ reason: 'MANUAL_EXIT' }) });
-          else if (act === 'del') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}`, { method: 'DELETE', headers: _admHdr(false) });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) showMsg(d.detail || `Action failed (${res.status})`, false);
-          else showMsg(`${act.toUpperCase()} completed (${id}).`, true);
-          await loadPaperAlerts();
-        } catch (err) {
-          showMsg(`Action error: ${err.message}`, false);
-        }
+        const runAct = async () => {
+          if (!_getAdminKey()) {
+            _openAuthBar(`Operator Admin Key required for ${act.toUpperCase()} (session only):`, runAct);
+            showMsg('Enter Operator Admin Key above to run this paper action.', false);
+            return;
+          }
+          try {
+            let res;
+            if (act === 'check') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/check`, { method: 'POST', headers: _admHdr(false) });
+            else if (act === 'be') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/breakeven`, { method: 'POST', headers: _admHdr(false) });
+            else if (act === 'close') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}/close`, { method: 'POST', headers: _admHdr(true), body: JSON.stringify({ reason: 'MANUAL_EXIT' }) });
+            else if (act === 'del') res = await fetch(`${_ceApiBase()}/api/paper-alerts/${encodeURIComponent(id)}`, { method: 'DELETE', headers: _admHdr(false) });
+            const d = await res.json().catch(() => ({}));
+            if (res.status === 401 || res.status === 403) {
+              if (res.status === 403) _setAdminKey('');
+              _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runAct);
+              showMsg(d.detail || `Admin key rejected (${res.status})`, false);
+              return;
+            }
+            if (!res.ok) showMsg(d.detail || `Action failed (${res.status})`, false);
+            else showMsg(`${act.toUpperCase()} completed (${id}).`, true);
+            await loadPaperAlerts();
+          } catch (err) {
+            showMsg(`Action error: ${err.message}`, false);
+          }
+        };
+        await runAct();
         return;
       }
       const cmdBtn = e.target.closest('[data-ce-pd]');
       if (!cmdBtn) return;
       const cmd = cmdBtn.getAttribute('data-ce-pd');
-      if (cmd === 'fill') fillFromChart(false);
+      if (cmd === 'authToggle') {
+        const bar = q('[data-ce-pd="authBar"]');
+        if (bar && bar.classList.contains('is-open')) { pendingAuthRetry = null; _closeAuthBar(); }
+        else _openAuthBar(_getAdminKey() ? 'Update or clear Operator Admin Key (session only):' : 'Enter Operator Admin Key (session only):', null);
+      } else if (cmd === 'authClear') {
+        _setAdminKey('');
+        pendingAuthRetry = null;
+        _closeAuthBar();
+        showMsg('Operator Admin Key cleared from this browser tab.', true);
+      } else if (cmd === 'authCancel') {
+        pendingAuthRetry = null;
+        _closeAuthBar();
+      } else if (cmd === 'fill') fillFromChart(false);
       else if (cmd === 'auto') fillFromChart(true);
       else if (cmd === 'toggleForm') {
         st.paperFormOpen = !st.paperFormOpen;
@@ -1108,16 +1253,26 @@
         if (typeof root.switchTab === 'function') root.switchTab('portfolio');
         else window.location.hash = '#portfolio';
       } else if (cmd === 'checkAll') {
-        try {
-          const _hdr = {};
+        const runCheckAll = async () => {
+          if (!_getAdminKey()) {
+            _openAuthBar('Operator Admin Key required to Check All alerts:', runCheckAll);
+            showMsg('Enter Operator Admin Key above to check open paper alerts.', false);
+            return;
+          }
           try {
-            const k = (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key') || '').trim();
-            if (k) _hdr['X-Admin-Key'] = k;
-          } catch (_) {}
-          const res = await fetch(`${_ceApiBase()}/api/paper-alerts/check-all?limit=50`, { method: 'POST', headers: _hdr });
-          showMsg(res.ok ? 'All open alerts checked against latest bars.' : `Check failed (${res.status})`, res.ok);
-          await loadPaperAlerts();
-        } catch (err) { showMsg(`Check error: ${err.message}`, false); }
+            const res = await fetch(`${_ceApiBase()}/api/paper-alerts/check-all?limit=50`, { method: 'POST', headers: _admHdr(false) });
+            const d = await res.json().catch(() => ({}));
+            if (res.status === 401 || res.status === 403) {
+              if (res.status === 403) _setAdminKey('');
+              _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runCheckAll);
+              showMsg(d.detail || `Check failed (${res.status})`, false);
+              return;
+            }
+            showMsg(res.ok ? 'All open alerts checked against latest bars.' : (d.detail || `Check failed (${res.status})`), res.ok);
+            await loadPaperAlerts();
+          } catch (err) { showMsg(`Check error: ${err.message}`, false); }
+        };
+        await runCheckAll();
       } else if (cmd === 'submit') {
         const sym = String(q('[data-ce-in="symbol"]')?.value || '').trim().toUpperCase();
         const dir = String(q('[data-ce-in="direction"]')?.value || 'LONG').toUpperCase();
@@ -1133,31 +1288,45 @@
           showMsg('Fill Symbol, Entry, Stop Loss, and TP1 first.', false);
           return;
         }
-        cmdBtn.disabled = true;
-        try {
-          const atr = _ceCalcAtr14(st.candles);
-          const body = {
-            market: mkt, symbol: sym, timeframe: tf, direction: dir,
-            entry, sl, tp1, tp2: (tp2 && tp2 > 0) ? tp2 : undefined,
-            atr: atr > 0 ? atr : undefined,
-            scaled_out_pct: scale, trail_mode: trail,
-            cost_be_offset: null,
-            strategy_variant: 'MANUAL', regime_at_entry: 'UNKNOWN', auto_log_feedback: true,
-          };
-          const res = await fetch(`${_ceApiBase()}/api/paper-alerts/track`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) showMsg(`Rejected: ${d.detail || res.status}`, false);
-          else {
-            showMsg(`Paper trade tracked: ${sym} ${dir} (${d.alert?.id || 'ok'})`, true);
-            await loadPaperAlerts();
+        const runSubmit = async () => {
+          if (!_getAdminKey()) {
+            _openAuthBar(`Operator Admin Key required to add ${sym} ${dir} paper trade:`, runSubmit);
+            showMsg('Enter Operator Admin Key above to submit this paper trade.', false);
+            return;
           }
-        } catch (err) {
-          showMsg(`Submit failed: ${err.message}`, false);
-        } finally {
-          cmdBtn.disabled = false;
-        }
+          cmdBtn.disabled = true;
+          try {
+            const atr = _ceCalcAtr14(st.candles);
+            const body = {
+              market: mkt, symbol: sym, timeframe: tf, direction: dir,
+              entry, sl, tp1, tp2: (tp2 && tp2 > 0) ? tp2 : undefined,
+              atr: atr > 0 ? atr : undefined,
+              scaled_out_pct: scale, trail_mode: trail,
+              cost_be_offset: null,
+              strategy_variant: 'MANUAL', regime_at_entry: 'UNKNOWN', auto_log_feedback: true,
+            };
+            const res = await fetch(`${_ceApiBase()}/api/paper-alerts/track`, {
+              method: 'POST', headers: _admHdr(true), body: JSON.stringify(body),
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.status === 401 || res.status === 403) {
+              if (res.status === 403) _setAdminKey('');
+              _openAuthBar(res.status === 403 ? 'Invalid Admin Key (403) — enter the correct key:' : 'Admin Key required (401) — enter key:', runSubmit);
+              showMsg(`Rejected: ${d.detail || res.status}`, false);
+              return;
+            }
+            if (!res.ok) showMsg(`Rejected: ${d.detail || res.status}`, false);
+            else {
+              showMsg(`Paper trade tracked: ${sym} ${dir} (${d.alert?.id || 'ok'})`, true);
+              await loadPaperAlerts();
+            }
+          } catch (err) {
+            showMsg(`Submit failed: ${err.message}`, false);
+          } finally {
+            cmdBtn.disabled = false;
+          }
+        };
+        await runSubmit();
       }
     });
 

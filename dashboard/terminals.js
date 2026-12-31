@@ -213,14 +213,19 @@
     try {
       const payload = { market, symbol, timeframe: tf, direction, entry, sl, tp1, tp2, atr, strategy_variant: 'TA_CONFLUENCE', regime_at_entry: 'UNKNOWN', auto_log_feedback: true };
       if (dataSource) payload.data_source = String(dataSource);
-      const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+      const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
       const _hdrs = { 'Content-Type': 'application/json' };
-      if (_admKey) _hdrs['X-Admin-Key'] = _admKey;
+      if (_admKey) _hdrs['X-Admin-Key'] = String(_admKey).trim();
+      const _retryTrack = () => window.trackGlobalTaSetup(market, symbol, tf, direction, entry, atr, dataSource);
       const res = await fetch(`${API_BASE}/api/paper-alerts/track`, {
         method: 'POST',
         headers: _hdrs,
         body: JSON.stringify(payload),
       });
+      if ((res.status === 401 || res.status === 403) && window.PaperDesk && typeof window.PaperDesk.promptAdminKey === 'function') {
+        window.PaperDesk.promptAdminKey(_retryTrack);
+        return;
+      }
       const d = await res.json().catch(() => ({}));
       alert(res.ok ? `Paper alert tracked: ${symbol} ${direction} (${d.alert?.id || 'ok'})` : `Blocked: ${d.detail || res.status}`);
     } catch (e) {
@@ -1342,9 +1347,19 @@
 
   window.checkAllPaperAlertsAndRefresh = async function () {
     const btn = document.getElementById('learningCheckAllBtn');
+    const _admKey = (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('tradeai_admin_key') || sessionStorage.getItem('tradeai_pd_admin_key') || sessionStorage.getItem('admin_api_key'))) || '';
+    if (!_admKey && window.PaperDesk && typeof window.PaperDesk.promptAdminKey === 'function') {
+      window.PaperDesk.promptAdminKey(() => window.checkAllPaperAlertsAndRefresh());
+      return;
+    }
     if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
     try {
-      await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST' });
+      const _hdrs = _admKey ? { 'X-Admin-Key': String(_admKey).trim() } : {};
+      const res = await fetch(`${API_BASE}/api/paper-alerts/check-all`, { method: 'POST', headers: _hdrs });
+      if ((res.status === 401 || res.status === 403) && window.PaperDesk && typeof window.PaperDesk.promptAdminKey === 'function') {
+        window.PaperDesk.promptAdminKey(() => window.checkAllPaperAlertsAndRefresh());
+        return;
+      }
     } catch (_) { /* status refresh surfaces failure */ }
     finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Check Open Alerts'; }

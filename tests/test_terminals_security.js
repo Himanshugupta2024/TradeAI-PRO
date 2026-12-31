@@ -529,17 +529,42 @@ async function run() {
   // Test 7: Script cache-busting versions synchronized across index.html & crypto.html
   assert.match(indexHtml, /\/static\/breakout_overlay\.js\?v=22\b/, 'index.html must reference breakout_overlay.js?v=22');
   assert.match(cryptoHtml, /\/static\/breakout_overlay\.js\?v=22\b/, 'crypto.html must reference breakout_overlay.js?v=22');
-  assert.match(indexHtml, /\/static\/crypto_pro_tools\.js\?v=4\b/, 'index.html must reference crypto_pro_tools.js?v=4');
-  assert.match(indexHtml, /\/static\/chart_engine\.js\?v=9\b/, 'index.html must reference chart_engine.js?v=9');
-  assert.match(indexHtml, /\/static\/terminals\.js\?v=20\b/, 'index.html must reference terminals.js?v=20');
-  assert.ok(!/\/static\/terminals\.js\?v=(?!20\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.match(indexHtml, /\/static\/crypto_pro_tools\.js\?v=5\b/, 'index.html must reference crypto_pro_tools.js?v=5');
+  assert.match(cryptoHtml, /\/static\/crypto_pro_tools\.js\?v=5\b/, 'crypto.html must reference crypto_pro_tools.js?v=5');
+  assert.match(indexHtml, /\/static\/chart_engine\.js\?v=11\b/, 'index.html must reference chart_engine.js?v=11');
+  assert.match(cryptoHtml, /\/static\/chart_engine\.js\?v=11\b/, 'crypto.html must reference chart_engine.js?v=11');
+  assert.match(indexHtml, /\/static\/terminals\.js\?v=21\b/, 'index.html must reference terminals.js?v=21');
+  assert.ok(!/\/static\/terminals\.js\?v=(?!21\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.ok(!/\/static\/chart_engine\.js\?v=(?!11\b)/.test(indexHtml), 'stale chart_engine.js version in index.html');
+  assert.ok(!/\/static\/chart_engine\.js\?v=(?!11\b)/.test(cryptoHtml), 'stale chart_engine.js version in crypto.html');
+  assert.ok(!/\/static\/crypto_pro_tools\.js\?v=(?!5\b)/.test(indexHtml), 'stale crypto_pro_tools.js version in index.html');
+  assert.ok(!/\/static\/crypto_pro_tools\.js\?v=(?!5\b)/.test(cryptoHtml), 'stale crypto_pro_tools.js version in crypto.html');
   assert.ok(
-    indexHtml.indexOf('/static/crypto_pro_tools.js?v=4') < indexHtml.indexOf('/static/chart_engine.js?v=9'),
+    indexHtml.indexOf('/static/crypto_pro_tools.js?v=5') < indexHtml.indexOf('/static/chart_engine.js?v=11'),
     'crypto_pro_tools.js must load before chart_engine.js in index.html',
   );
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!22\b)/.test(indexHtml), 'stale breakout_overlay.js version in index.html');
   assert.ok(!/\/static\/breakout_overlay\.js\?v=(?!22\b)/.test(cryptoHtml), 'stale breakout_overlay.js version in crypto.html');
-  console.log('PASS 7: Cache-busting script tags synchronized (breakout_overlay.js?v=22, crypto_pro_tools.js?v=4, chart_engine.js?v=9, terminals.js?v=20)');
+  // Paper dock in chart_engine.js must attach X-Admin-Key, read ca.cost_warnings, and provide cost-aware Auto SL/TP + inline password bar
+  const chartEngineSrc = fs.readFileSync(path.join(ROOT, 'dashboard', 'chart_engine.js'), 'utf8');
+  const cptSrc = fs.readFileSync(path.join(ROOT, 'dashboard', 'crypto_pro_tools.js'), 'utf8');
+  const pdSrc = fs.readFileSync(path.join(ROOT, 'dashboard', 'paper_desk.js'), 'utf8');
+  assert.match(
+    chartEngineSrc,
+    /\/api\/paper-alerts\/track[\s\S]{0,120}headers:\s*_admHdr\(true\)/,
+    'chart_engine.js must attach X-Admin-Key via _admHdr(true) on POST /api/paper-alerts/track',
+  );
+  assert.match(chartEngineSrc, /type="password"\s+data-ce-in="adminKey"/, 'chart_engine.js must render masked inline admin key input');
+  assert.match(chartEngineSrc, /ca\.cost_warnings/, 'chart_engine.js preview must read ca.cost_warnings from backend');
+  assert.match(chartEngineSrc, /costFrac\s*\/\s*0\.19/, 'chart_engine.js Auto SL/TP must enforce cost floor');
+  assert.match(chartEngineSrc, /15m \(disabled\)/, 'chart_engine.js must clearly mark 15m disabled');
+  assert.match(pdSrc, /function\s+submitPaperAlert\(\)[\s\S]{0,1600}promptAdminKey\(/, 'paper_desk.js submitPaperAlert must prompt admin key on 401/403');
+  assert.ok(!pdSrc.includes('without key'), 'paper_desk.js must not claim Track Paper Alert works without key');
+  for (const [nm, src] of [['chart_engine.js', chartEngineSrc], ['crypto_pro_tools.js', cptSrc], ['paper_desk.js', pdSrc], ['crypto.html', cryptoHtml]]) {
+    assert.ok(!/localStorage\.setItem\(['"](tradeai_admin_key|tradeai_pd_admin_key|admin_api_key)/.test(src), `${nm} must never persist admin key in localStorage`);
+  }
+  assert.ok(!/fetch\([^)]*\/api\/paper-alerts\/check-all['"`]\s*,\s*\{\s*method:\s*'POST'\s*\}/.test(terminalsSrc), 'terminals.js check-all must attach admin header');
+  console.log('PASS 7: Cache-busting script tags synchronized (v22/v5/v11/v21) + paper-alerts X-Admin-Key, cost_warnings & Auto SL/TP guards verified');
 
   // Test 8: Commodity Binance USD-M WebSocket live badge & 60s silence fallback to yfinance
   {
