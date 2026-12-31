@@ -102,14 +102,42 @@ def isolate_runtime_artifacts():
         return
 
     import agents.analytics.feedback_loop as feedback_loop
+    import agents.analytics.trade_journal as trade_journal
+    import agents.analytics.gate_ablation as gate_ablation
 
     _ARTIFACT_DIR = tempfile.mkdtemp(prefix="trading-pytest-artifacts-")
     original_path = feedback_loop._WEIGHTS_PATH
+    original_journal = trade_journal._JOURNAL_FILE
+    original_shadow = gate_ablation._SHADOW_FILE
+    original_shadow_env = os.environ.get("SHADOW_BLOCKED_TRADES_FILE")
     feedback_loop._WEIGHTS_PATH = Path(_ARTIFACT_DIR) / "learned_weights.json"
+    trade_journal._JOURNAL_FILE = str(Path(_ARTIFACT_DIR) / "trade_journal.json")
+    gate_ablation._SHADOW_FILE = str(Path(_ARTIFACT_DIR) / "shadow_blocked_trades.json")
+    os.environ["SHADOW_BLOCKED_TRADES_FILE"] = gate_ablation._SHADOW_FILE
+    # Reset cached singleton journal records so tests never inherit real trade_journal.json
+    try:
+        trade_journal._journal_cache = None
+    except Exception:
+        pass
+    # Point yfinance tz cache into temp dir so read-only host cache dirs do not raise OperationalError
+    try:
+        import yfinance as yf
+        if hasattr(yf, "set_tz_cache_location"):
+            yf_cache_dir = Path(_ARTIFACT_DIR) / "yf_tz_cache"
+            yf_cache_dir.mkdir(parents=True, exist_ok=True)
+            yf.set_tz_cache_location(str(yf_cache_dir))
+    except Exception:
+        pass
     try:
         yield
     finally:
         feedback_loop._WEIGHTS_PATH = original_path
+        trade_journal._JOURNAL_FILE = original_journal
+        gate_ablation._SHADOW_FILE = original_shadow
+        if original_shadow_env is None:
+            os.environ.pop("SHADOW_BLOCKED_TRADES_FILE", None)
+        else:
+            os.environ["SHADOW_BLOCKED_TRADES_FILE"] = original_shadow_env
         shutil.rmtree(_ARTIFACT_DIR, ignore_errors=True)
 
 
@@ -117,12 +145,19 @@ def _purge_runtime_state() -> None:
     """Delete test-scoped runtime_state rows (best effort, never fatal)."""
     try:
         session = SessionLocal()
-        session.query(RuntimeState).filter(
+        filters = (
             (RuntimeState.state_key.like("%pytest%"))
             | (RuntimeState.state_key.like("%Temp%"))
             | (RuntimeState.state_key.like("%tmp%"))
             | (RuntimeState.state_key == "paper_trading_state:default")
-        ).delete(synchronize_session=False)
+        )
+        if os.getenv("PYTEST_ALLOW_REAL_DB") != "1":
+            filters = (
+                filters
+                | (RuntimeState.state_key == "paper_trading_state:v1")
+                | (RuntimeState.state_key == "paper_signal_lifecycle:v1")
+            )
+        session.query(RuntimeState).filter(filters).delete(synchronize_session=False)
         session.commit()
         session.close()
     except Exception:
@@ -159,10 +194,24 @@ def clean_test_runtime_state():
     # module-level side effects) for every single teardown.
     svc = sys.modules.get("api.service")
     try:
-        if svc is not None and getattr(svc, "_engine", None) is not None:
-            svc._engine._daily_pnl.clear()
-            svc._engine._consecutive_losses = 0
-            svc._engine.last_rejection_reason = ""
+        if svc is not None:
+            eng = getattr(svc, "_engine", None)
+            if eng is not None:
+                if hasattr(eng, "_daily_pnl"):
+                    eng._daily_pnl.clear()
+                if hasattr(eng, "_consecutive_losses"):
+                    eng._consecutive_losses = 0
+                if hasattr(eng, "_circuit_breaker_active"):
+                    eng._circuit_breaker_active = False
+                if hasattr(eng, "_circuit_breaker_reason"):
+                    eng._circuit_breaker_reason = ""
+                if hasattr(eng, "last_rejection_reason"):
+                    eng.last_rejection_reason = ""
+            if os.getenv("PYTEST_ALLOW_REAL_DB") != "1":
+                svc._engine = None
+                engines_map = getattr(svc, "_engines", None)
+                if isinstance(engines_map, dict):
+                    engines_map.clear()
     except Exception:
         pass
     try:

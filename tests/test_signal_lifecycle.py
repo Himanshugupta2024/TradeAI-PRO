@@ -17,10 +17,16 @@ from server import app
 @pytest.fixture(autouse=True)
 def _clean_lifecycle(monkeypatch):
     from agents.execution import dynamic_sl_tp as _dst
+    from config import settings as _cfg
 
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda k, v: None)
+    # Clear ADMIN_API_KEY in unit fixtures unless a test explicitly tests auth enforcement.
+    monkeypatch.setattr(_cfg, "ADMIN_API_KEY", "")
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
     # Isolate legacy geometry/replay/warning-flow unit fixtures from the newly
     # enforced production defaults (real production defaults are asserted in test_entry_gate.py).
     _orig_rules = _dst.get_rule_switches
@@ -36,6 +42,20 @@ def _clean_lifecycle(monkeypatch):
         return merged
 
     monkeypatch.setattr(_dst, "get_rule_switches", _fixture_rules)
+    # Stub combined risk state reader for isolated lifecycle math/replay tests
+    # (fail-closed behavior is explicitly tested in tests/test_entry_gate.py).
+    monkeypatch.setattr(
+        "agents.execution.entry_gate.read_live_combined_risk_state",
+        lambda: {
+            "open_positions_count": 0,
+            "max_open_positions": 5,
+            "consecutive_losses": 0,
+            "max_consecutive_losses": 3,
+            "daily_loss_pct": 0.0,
+            "daily_loss_limit_pct": 3.0,
+            "circuit_breaker_active": False,
+        },
+    )
 
 
 def test_geometry_and_min_rr_validation():
@@ -997,12 +1017,14 @@ def test_task2_crypto_1m_replay_open_gap_fill_and_tf_selection(monkeypatch):
     assert len(bars) == 2
     assert bars[1]["open"] == 48500.0
 
-    # 2. Long gap selection: 5d -> 5m, 15d -> alert_timeframe (4h)
+    # 2. Long gap selection: ALWAYS 1m regardless of gap length (5d, 15d, 60d — zero 5m/4h fallback!)
     calls.clear()
     _, tf_5d, _ = sl_mod.fetch_crypto_replay_bars_since("BTCUSDT", start_ms=now_ms - 5 * 86_400_000, alert_timeframe="4h")
-    assert tf_5d == "5m"
+    assert tf_5d == "1m"
+    assert "interval=1m" in calls[-1]
     _, tf_15d, _ = sl_mod.fetch_crypto_replay_bars_since("BTCUSDT", start_ms=now_ms - 15 * 86_400_000, alert_timeframe="4h")
-    assert tf_15d == "4h"
+    assert tf_15d == "1m"
+    assert "interval=1m" in calls[-1]
 
     # 3. End-to-end check_paper_alert consumes 1m bars with `open` -> fills SL at 48500 [gap] (-1500 pts = -1.5R)
     monkeypatch.setattr(bn_http, "fetch_binance_spot_json", _fake_binance)

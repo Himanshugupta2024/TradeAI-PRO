@@ -800,4 +800,28 @@ class BacktestTrade(Base):
     )
 
 
+class NewsArchiveItem(Base):
+    """Durable point-in-time news & economic calendar archive in Supabase PostgreSQL."""
+    __tablename__ = "news_archive_items"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dedup_key = Column(String(64), nullable=False, unique=True, index=True)
+    market = Column(String(32), nullable=False, default="", index=True)
+    symbol = Column(String(40), nullable=False, default="", index=True)
+    headline = Column(Text, nullable=False)
+    source = Column(String(120), nullable=False)
+    source_url = Column(Text, nullable=False)
+    event_type = Column(String(32), nullable=False, default="HEADLINE")
+    impact = Column(String(24), nullable=False, default="UNKNOWN")
+    sentiment = Column(String(24), nullable=False, default="UNKNOWN")
+    source_reliability = Column(Float, nullable=True)
+    published_at_utc = Column(DateTime(timezone=True), nullable=False, index=True)
+    fetched_at_utc = Column(DateTime(timezone=True), nullable=False, index=True)
+
+    __table_args__ = (
+        Index("idx_news_archive_mkt_sym_pub", "market", "symbol", "published_at_utc"),
+    )
+
+
+
 

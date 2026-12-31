@@ -164,10 +164,15 @@ def test_short_usdt_trade_execution_and_closure():
 
     expected_native_pnl = (3000.0 - 2800.0) * qty
     expected_base_pnl = round(expected_native_pnl * 85.0, 2)
+    # Independent fee math: 10 bps/side (20 bps RT Binance Spot taker) on entry+exit notional * exit FX
+    indep_fee_native = (3000.0 * qty * 0.001) + (2800.0 * qty * 0.001)
+    expected_fee_inr = round(indep_fee_native * 85.0, 2)
 
     assert round(trade.total_pnl_native, 2) == round(expected_native_pnl, 2)
     assert round(trade.total_pnl, 2) == expected_base_pnl
-    assert round(engine.capital, 2) == round(100000.0 + expected_base_pnl, 2)
+    assert round(trade.estimated_costs, 2) == expected_fee_inr
+    assert trade.fees_posted_to_capital is True
+    assert round(engine.capital, 2) == round(100000.0 + expected_base_pnl - expected_fee_inr, 2)
 
     fx_svc.clear_test_rates()
 
@@ -219,11 +224,16 @@ def test_changing_fx_rate_between_entry_and_exit():
 
     expected_native_pnl = 5000.0 * qty
     expected_base_pnl = round(expected_native_pnl * 86.0, 2)
+    # Independent fee math: 10 bps/side on entry+exit notional * exit FX (86.0)
+    indep_fee_native = (60000.0 * qty * 0.001) + (65000.0 * qty * 0.001)
+    expected_fee_inr = round(indep_fee_native * 86.0, 2)
 
     assert trade.fx_rate_exit == 86.0
     assert round(trade.total_pnl_native, 4) == round(expected_native_pnl, 4)
     assert round(trade.total_pnl, 2) == expected_base_pnl
-    assert round(engine.capital, 2) == round(100000.0 + expected_base_pnl, 2)
+    assert round(trade.estimated_costs, 2) == expected_fee_inr
+    assert trade.fees_posted_to_capital is True
+    assert round(engine.capital, 2) == round(100000.0 + expected_base_pnl - expected_fee_inr, 2)
 
     fx_svc.clear_test_rates()
 
@@ -501,10 +511,16 @@ def test_section_6_independent_deterministic_fixture():
 
     # Closure: Leg 2 close remaining qty 1 at 105
     engine._close_trade(t1, exit_price=105.0, status="CLOSED_TP")
+    # Independent per-leg fee math: 10 bps/side on leg1 (100+110)*1*84.5 + leg2 (100+105)*1*84.5
+    fee_leg1_inr = round(((100.0 + 110.0) * 1.0 * 0.001) * 84.5, 2)
+    fee_leg2_inr = round(((100.0 + 105.0) * 1.0 * 0.001) * 84.5, 2)
+    expected_total_fee = round(fee_leg1_inr + fee_leg2_inr, 2)
     assert t1.total_pnl_native == 15.0
     assert t1.total_pnl == 1267.50
-    assert engine.capital == 101267.50
+    assert round(t1.estimated_costs, 2) == expected_total_fee
+    assert t1.fees_posted_to_capital is True
+    assert engine.capital == round(101267.50 - expected_total_fee, 2)
 
     # Idempotency check: repeated close attempt does not double book
     engine._close_trade(t1, exit_price=105.0, status="CLOSED_TP")
-    assert engine.capital == 101267.50
+    assert engine.capital == round(101267.50 - expected_total_fee, 2)

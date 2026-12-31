@@ -2,16 +2,21 @@
 Unified Paper Entry Gate (Single Source of Truth for Every Entry Path).
 
 Shared by:
-  - Chart ticket / `POST /api/paper-alerts/track` (`signal_lifecycle.track_paper_signal`)
+  - Chart Signal Ticket preview (`POST /api/risk/dynamic-sl-tp`)
+  - Chart ticket / manual alert submit (`POST /api/paper-alerts/track` -> `track_paper_signal`)
   - Session Radar auto-paper tracking (`session_radar.py`)
   - Autonomous cycle (`scripts/autonomous_cycle.py`)
-  - Manual alerts / tests
 
 Reads ONE config source: `config/risk_profiles.json` (`rule_switches` +
 `market_profiles[mkt].default_risk_pct = 0.5%`) plus `config/chart_edge_stats.json`
 for negative-edge backtest vetoes.
 
+Reads live risk state itself across BOTH trackers:
+  1. `PaperTradingEngine` (`open_trades`, `consecutive_losses`, `daily_pnl`, `circuit_breaker_active`)
+  2. `signal_lifecycle` (`paper_signal_lifecycle:v1`: open alerts, today's consecutive losses, est. daily loss)
+
 Hard invariants:
+  - Fail-closed: if either tracker cannot be read, returns `NO_TRADE` (`RISK_STATE_UNAVAILABLE`).
   - Never loosens gates to generate more trades.
   - News/calendar may ONLY block or downgrade risk — never widens SL or boosts size.
   - Rejected setups can be shadow-tracked in `GateAblationTracker` (`gate_ablation:v1`)
@@ -21,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +44,93 @@ def get_market_default_risk_pct(market: str) -> float:
     except Exception:
         pass
     return _DEFAULT_MAX_RISK_PCT
+
+
+def read_live_combined_risk_state() -> Dict[str, Any]:
+    """Read open positions, consecutive losses, and daily loss from BOTH trackers.
+
+    Raises RuntimeError if either tracker is unreadable so `evaluate_entry_gate`
+    fails closed with `NO_TRADE` (`RISK_STATE_UNAVAILABLE`).
+    """
+    from datetime import datetime, timedelta, timezone
+    from agents.execution.runtime_controls import effective_float, effective_int
+    from agents.execution.signal_lifecycle import read_lifecycle_risk_snapshot
+    from config import settings
+
+    # Tracker 1: PaperTradingEngine
+    from api import service as api_svc
+
+    engine = api_svc._get_engine()
+    if engine is None:
+        raise RuntimeError("PaperTradingEngine unavailable")
+    open_trades = getattr(engine, "open_trades", None)
+    if open_trades is None:
+        raise RuntimeError("PaperTradingEngine.open_trades unavailable")
+    rs = engine.get_risk_state()
+    if not isinstance(rs, dict):
+        raise RuntimeError("PaperTradingEngine.get_risk_state() returned non-dict")
+
+    today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+    daily_map = getattr(engine, "_daily_pnl", None)
+    if not isinstance(daily_map, dict):
+        raise RuntimeError("PaperTradingEngine._daily_pnl unavailable")
+    engine_daily_pnl = float(daily_map.get(today_ist, 0.0) or 0.0)
+    engine_cap = float(getattr(engine, "capital", 0.0) or getattr(engine, "initial_capital", 0.0) or 0.0)
+    if engine_cap <= 0:
+        raise RuntimeError(f"PaperTradingEngine.capital non-positive ({engine_cap})")
+
+    max_open = int(
+        rs.get("max_open_positions")
+        or effective_int("PAPER_MAX_OPEN_GLOBAL", int(getattr(settings, "MAX_POSITIONS", 5) or 5))
+        or 5
+    )
+    max_consec = int(
+        rs.get("max_consecutive_losses")
+        or effective_int("MAX_CONSECUTIVE_LOSSES", int(getattr(settings, "MAX_CONSECUTIVE_LOSSES", 3) or 3))
+        or 3
+    )
+    raw_lim = rs.get("daily_loss_limit_pct")
+    if raw_lim is not None and float(raw_lim) > 0:
+        lim_f = float(raw_lim)
+        daily_loss_limit_pct = lim_f * 100.0 if lim_f < 1.0 else lim_f
+    else:
+        daily_loss_limit_pct = float(
+            effective_float("DAILY_LOSS_LIMIT_PCT", float(getattr(settings, "DAILY_LOSS_LIMIT_PCT", 3.0) or 3.0))
+        )
+
+    # Tracker 2: paper_signal_lifecycle:v1 (strict read — raises on DB error)
+    lc = read_lifecycle_risk_snapshot()
+
+    engine_open = len(list(open_trades))
+    alert_open = int(lc.get("open_alerts_count") or 0)
+    total_open = engine_open + alert_open
+
+    engine_consec = int(rs.get("consecutive_losses") or 0)
+    alert_consec = int(lc.get("consecutive_losses_today") or 0)
+    eff_consec = max(engine_consec, alert_consec)
+
+    engine_loss_inr = abs(min(0.0, engine_daily_pnl))
+    alert_loss_inr = max(0.0, float(lc.get("daily_loss_inr_est") or 0.0))
+    total_daily_loss_inr = engine_loss_inr + alert_loss_inr
+    daily_loss_pct = (total_daily_loss_inr / engine_cap) * 100.0
+
+    return {
+        "engine_open": engine_open,
+        "alerts_open": alert_open,
+        "open_positions_count": total_open,
+        "max_open_positions": max_open,
+        "engine_consecutive_losses": engine_consec,
+        "alerts_consecutive_losses": alert_consec,
+        "consecutive_losses": eff_consec,
+        "max_consecutive_losses": max_consec,
+        "engine_daily_pnl_inr": round(engine_daily_pnl, 2),
+        "alerts_daily_loss_inr_est": round(alert_loss_inr, 2),
+        "daily_loss_pct": round(daily_loss_pct, 4),
+        "daily_loss_limit_pct": round(daily_loss_limit_pct, 4),
+        "capital_inr": round(engine_cap, 2),
+        "circuit_breaker_active": bool(rs.get("circuit_breaker_active", False)),
+        "circuit_breaker_reason": str(rs.get("circuit_breaker_reason") or ""),
+    }
 
 
 def _maybe_record_shadow(
@@ -103,13 +195,18 @@ def evaluate_entry_gate(
     max_open_positions: Optional[int] = None,
     consecutive_losses: Optional[int] = None,
     max_consecutive_losses: Optional[int] = None,
+    daily_loss_pct: Optional[float] = None,
+    daily_loss_limit_pct: Optional[float] = None,
+    circuit_breaker_active: Optional[bool] = None,
+    read_live_risk_state: bool = True,
+    risk_state_reader: Optional[Callable[[], Dict[str, Any]]] = None,
     rule_overrides: Optional[Dict[str, Any]] = None,
     record_shadow: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Evaluate all mandatory paper-entry gates deterministically.
+    """Evaluate all mandatory paper-entry gates deterministically (fail-closed on unreadable state).
 
-    Returns `{allowed, code, reason, reasons, risk_pct_cap, news_action,
-    backtest_edge, cost_assessment, shadow_recorded, rules_snapshot}`.
+    Returns `{allowed, verdict, code, reason, reasons, risk_pct_cap, news_action,
+    backtest_edge, cost_assessment, live_risk_state, shadow_recorded, rules_snapshot}`.
     """
     from agents.execution.dynamic_sl_tp import get_chart_backtest_edge, get_rule_switches
 
@@ -125,12 +222,46 @@ def evaluate_entry_gate(
     news_action = "ALLOW"
     eff_risk_cap = default_cap
     edge_info: Optional[Dict[str, Any]] = None
+    live_state: Optional[Dict[str, Any]] = None
 
     def _block(code: str, msg: str) -> None:
         nonlocal primary_code
         if not primary_code:
             primary_code = code
         reasons.append(msg)
+
+    # 0. Self-read combined live risk state across BOTH trackers (fail-closed -> NO_TRADE)
+    needs_live = read_live_risk_state and (
+        open_positions_count is None
+        or consecutive_losses is None
+        or daily_loss_pct is None
+        or circuit_breaker_active is None
+    )
+    if needs_live:
+        reader = risk_state_reader or read_live_combined_risk_state
+        try:
+            live_state = reader()
+            if not isinstance(live_state, dict):
+                raise RuntimeError("risk_state_reader returned non-dict")
+            if open_positions_count is None:
+                open_positions_count = int(live_state["open_positions_count"])
+            if max_open_positions is None:
+                max_open_positions = int(live_state.get("max_open_positions") or 5)
+            if consecutive_losses is None:
+                consecutive_losses = int(live_state["consecutive_losses"])
+            if max_consecutive_losses is None:
+                max_consecutive_losses = int(live_state.get("max_consecutive_losses") or 3)
+            if daily_loss_pct is None:
+                daily_loss_pct = float(live_state["daily_loss_pct"])
+            if daily_loss_limit_pct is None:
+                daily_loss_limit_pct = float(live_state.get("daily_loss_limit_pct") or 3.0)
+            if circuit_breaker_active is None:
+                circuit_breaker_active = bool(live_state.get("circuit_breaker_active", False))
+        except Exception as exc:
+            _block(
+                "RISK_STATE_UNAVAILABLE",
+                f"RISK_STATE_UNAVAILABLE: cannot read open positions / loss limits across both trackers ({str(exc)[:120]}) — NO_TRADE.",
+            )
 
     # 1. Disabled 15m timeframe (hard gate when rule switch is enabled)
     if bool(rules.get("disable_15m_signals", True)) and tf_c == "15m":
@@ -181,12 +312,15 @@ def evaluate_entry_gate(
         news_action = "DOWNGRADE"
         eff_risk_cap = round(min(eff_risk_cap, default_cap * 0.5), 4)
 
-    # 6. Risk limits (0.5% default cap + open positions + consecutive losses)
+    # 6. Risk limits (0.5% default cap + circuit breaker + open positions + consecutive losses + daily loss)
     if risk_pct is not None and float(risk_pct) > default_cap + 1e-6:
         _block(
             "RISK_EXCEEDS_MAX",
             f"RISK_EXCEEDS_MAX: requested risk {float(risk_pct):.2f}% > {default_cap:.2f}% cap.",
         )
+    if circuit_breaker_active is True:
+        cb_reason = (live_state or {}).get("circuit_breaker_reason") or "drawdown limit breached"
+        _block("CIRCUIT_BREAKER_ACTIVE", f"CIRCUIT_BREAKER_ACTIVE: {cb_reason}")
     if (
         open_positions_count is not None
         and max_open_positions is not None
@@ -195,7 +329,7 @@ def evaluate_entry_gate(
     ):
         _block(
             "MAX_OPEN_POSITIONS",
-            f"MAX_OPEN_POSITIONS: {int(open_positions_count)}/{int(max_open_positions)} open.",
+            f"MAX_OPEN_POSITIONS: {int(open_positions_count)}/{int(max_open_positions)} open across engine + alerts.",
         )
     if (
         consecutive_losses is not None
@@ -205,7 +339,17 @@ def evaluate_entry_gate(
     ):
         _block(
             "CONSECUTIVE_LOSS_HALT",
-            f"CONSECUTIVE_LOSS_HALT: {int(consecutive_losses)}/{int(max_consecutive_losses)} consecutive losses.",
+            f"CONSECUTIVE_LOSS_HALT: {int(consecutive_losses)}/{int(max_consecutive_losses)} consecutive losses today.",
+        )
+    if (
+        daily_loss_pct is not None
+        and daily_loss_limit_pct is not None
+        and float(daily_loss_limit_pct) > 0
+        and float(daily_loss_pct) >= float(daily_loss_limit_pct)
+    ):
+        _block(
+            "DAILY_LOSS_LIMIT_HIT",
+            f"DAILY_LOSS_LIMIT_HIT: daily loss {float(daily_loss_pct):.2f}% >= {float(daily_loss_limit_pct):.2f}% limit.",
         )
 
     allowed = len(reasons) == 0
@@ -224,6 +368,7 @@ def evaluate_entry_gate(
 
     return {
         "allowed": allowed,
+        "verdict": "APPROVED_PAPER" if allowed else "NO_TRADE",
         "code": "OK" if allowed else primary_code,
         "reason": "" if allowed else reasons[0],
         "reasons": reasons,
@@ -232,6 +377,7 @@ def evaluate_entry_gate(
         "news_action": news_action,
         "backtest_edge": edge_info,
         "cost_assessment": cost_assessment,
+        "live_risk_state": live_state,
         "shadow_recorded": shadow_recorded,
         "rules_snapshot": {
             "cost_filter_enabled": cost_enabled,

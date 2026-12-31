@@ -644,13 +644,28 @@ def test_autonomous_cycle_stage_b_fallback_1h_htf_cooldown_tick_and_skip_summary
 
     class _StubEngine:
         capital = 100_000.0
+        initial_capital = 100_000.0
         open_trades = []
         last_rejection_reason = ""
         _cooldowns = {"OLD_SYM": 1}
         _cooldown_until = {}
         _cooldowns_expired_on_load = False
+        _daily_pnl = {}
+        _consecutive_losses = 0
+        max_positions = 8
+        max_consecutive_losses = 3
         ticked = 0
         saved = 0
+
+        def get_risk_state(self):
+            return {
+                "circuit_breaker_active": False,
+                "circuit_breaker_reason": "",
+                "max_open_positions": 8,
+                "consecutive_losses": 0,
+                "max_consecutive_losses": 3,
+                "daily_loss_limit_pct": 0.03,
+            }
 
         def tick_cooldowns(self):
             self.ticked += 1
@@ -664,9 +679,19 @@ def test_autonomous_cycle_stage_b_fallback_1h_htf_cooldown_tick_and_skip_summary
             executed_calls.append(kwargs)
             return MagicMock(id=99, quantity=5.0)
 
+    import api.service as api_svc
+    import agents.macro.risk_gauge as risk_gauge_mod
+
     stub_engine = _StubEngine()
     monkeypatch.setattr(autonomous_cycle, "get_autonomous_daemon", lambda: _StubDaemon())
     monkeypatch.setattr(autonomous_cycle, "PaperTradingEngine", lambda: stub_engine)
+    monkeypatch.setattr(api_svc, "_get_engine", lambda: stub_engine)
+
+    class _StubRiskGauge:
+        def fetch_risk_indicators(self, *a, **k):
+            return type("_Ind", (), {"posture": "OPEN", "vetoes": []})()
+
+    monkeypatch.setattr(risk_gauge_mod, "RiskGauge", _StubRiskGauge)
     persisted = {}
     monkeypatch.setattr(autonomous_cycle, "set_runtime_state", lambda k, v: persisted.__setitem__(k, v))
 

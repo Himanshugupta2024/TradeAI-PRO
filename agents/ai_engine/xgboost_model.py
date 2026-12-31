@@ -123,23 +123,26 @@ FEATURE_COLS_XGB_ADVANCED = [
     "dow_sin",
 ]
 
-# Combined feature list (45 features)
+# Combined feature list (45 real tabular indicators; 128 LSTM slots only when explicitly requested)
+FEATURE_COLS_XGB_TABULAR = FEATURE_COLS_XGB_BASE + FEATURE_COLS_XGB_ADVANCED
 FEATURE_COLS_LSTM_EMBED = [f"lstm_h_{i}" for i in range(128)]
-FEATURE_COLS_XGB = FEATURE_COLS_XGB_BASE + FEATURE_COLS_XGB_ADVANCED + FEATURE_COLS_LSTM_EMBED
+FEATURE_COLS_XGB = FEATURE_COLS_XGB_TABULAR + FEATURE_COLS_LSTM_EMBED
 
 
-def extract_features(df: pd.DataFrame) -> pd.DataFrame:
+def extract_features(df: pd.DataFrame, *, include_lstm: bool = True) -> pd.DataFrame:
     """
     Extract XGBoost features from an OHLCV + indicators DataFrame.
 
     All features are normalized or dimensionless — the model generalises
     across different price levels and asset classes.
 
-    Returns a DataFrame with exactly len(FEATURE_COLS_XGB) columns.
-    Missing advanced features are filled with 0 (safe default).
+    Pass `include_lstm=False` when PyTorch is disabled to return strictly the
+    45 real tabular indicators without 128 dead all-zero `lstm_h_*` columns.
+    Default `include_lstm=True` preserves legacy 173-column contracts.
     """
+    target_cols = FEATURE_COLS_XGB if include_lstm else FEATURE_COLS_XGB_TABULAR
     if df is None or df.empty:
-        return pd.DataFrame(columns=FEATURE_COLS_XGB, dtype=np.float64)
+        return pd.DataFrame(columns=target_cols, dtype=np.float64)
 
     feat = pd.DataFrame(index=df.index)
     close = pd.to_numeric(df["close"], errors="coerce")
@@ -283,6 +286,9 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
 
     # Replace inf/-inf and any remaining NaN with 0.0 deterministically
     feat = feat.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+
+    if not include_lstm:
+        return feat[FEATURE_COLS_XGB_TABULAR]
 
     # ── LSTM Embeddings ────────────────────────────────────────────────────
     # Gate PyTorch loading on ENABLE_PYTORCH_MODELS so Box B (<512MB RAM)
@@ -628,6 +634,7 @@ class XGBoostPredictor:
         target_mode: str = TARGET_MODE_DIRECTION,
         save: bool = True,
         n_total: int | None = None,
+        feature_cols: list[str] | None = None,
     ) -> dict:
         """Fit XGBoost directly from pre-split train/val arrays with train-only imputation."""
         if not MODEL_AVAILABLE:
@@ -675,6 +682,7 @@ class XGBoostPredictor:
                 "reg_lambda":       3.0,
             }
 
+        active_cols = list(feature_cols) if feature_cols is not None else list(FEATURE_COLS_XGB)
         if XGB_AVAILABLE:
             use_es = has_val and len(np.unique(y_va)) >= 2 and len(X_va) >= 10
             xgb_kwargs = dict(best_params)
@@ -694,7 +702,7 @@ class XGBoostPredictor:
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_XGB[:len(imp)])
+                for i, col in enumerate(active_cols[:len(imp)])
             }
         else:
             model = _GBC(
@@ -708,11 +716,11 @@ class XGBoostPredictor:
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_XGB[:len(imp)])
+                for i, col in enumerate(active_cols[:len(imp)])
             }
 
         self.model = model
-        self.feature_cols = list(FEATURE_COLS_XGB[:X_tr.shape[1]])
+        self.feature_cols = list(active_cols[:X_tr.shape[1]])
         self.feature_set_version = FEATURE_SET_VERSION
         self.target_mode = target_mode
         self.is_fitted = True

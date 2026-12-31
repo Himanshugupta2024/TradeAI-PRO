@@ -50,13 +50,29 @@ def test_crypto_ml_gate_rejects_missing_and_nse_meta_fail_closed(tmp_path):
     assert wrong_asset["ml_weight"] == 0.0
     assert "wrong asset_type" in wrong_asset["badge"]
 
-    good_crypto = tmp_path / "crypto_meta.json"
-    good_crypto.write_text(json.dumps({
+    missing_bss = tmp_path / "crypto_no_bss.json"
+    missing_bss.write_text(json.dumps({
         "asset_type": "crypto",
         "oos_sample_count": 400,
         "brier_score": 0.22,
         "log_loss": 0.64,
         "expected_calibration_error": 0.04,
+        "meta_degenerate": False,
+        "calibrator_degenerate": False,
+    }), encoding="utf-8")
+    no_bss = load_active_crypto_ml_gate(missing_bss)
+    assert no_bss["approved"] is False
+    assert no_bss["ml_weight"] == 0.0
+
+    good_crypto = tmp_path / "crypto_meta.json"
+    good_crypto.write_text(json.dumps({
+        "asset_type": "crypto",
+        "oos_sample_count": 400,
+        "brier_score": 0.22,
+        "brier_skill_score": 0.05,
+        "log_loss": 0.64,
+        "expected_calibration_error": 0.04,
+        "oos_net_expectancy_r": 0.12,
         "meta_degenerate": False,
         "calibrator_degenerate": False,
     }), encoding="utf-8")
@@ -265,6 +281,17 @@ def test_isolated_save_writes_all_artifacts_to_out_dir_only(tmp_path):
     reloaded_lgbm = lm.LightGBMPredictor(model_path=str(out_dir / "lgbm_model.pkl"))
     assert reloaded_xgb.is_fitted and reloaded_xgb.feature_set_version == xm.FEATURE_SET_VERSION
     assert reloaded_lgbm.is_fitted and reloaded_lgbm.feature_set_version == xm.FEATURE_SET_VERSION
+    # With ENABLE_PYTORCH_MODELS disabled, newly trained models use strictly 45 real tabular cols (0 dead lstm_h_*)
+    assert len(reloaded_xgb.feature_cols) == 45
+    assert len(reloaded_lgbm.feature_cols) == 45
+    assert not any(c.startswith("lstm_h_") for c in reloaded_xgb.feature_cols)
+    assert not any(c.startswith("lstm_h_") for c in reloaded_lgbm.feature_cols)
+    # Compact extraction matches 45 cols while legacy default keeps 173 cols
+    assert xm.extract_features(df.tail(5), include_lstm=False).shape[1] == 45
+    assert xm.extract_features(df.tail(5)).shape[1] == 173
+    # Raw vs calibrated diagnostics are emitted honestly
+    assert calib.get("calibrator_output_mode") in ("CONSTANT_0.50_DEGENERATE_GUARD", "PLATT_CALIBRATED")
+    assert "raw_meta_brier" in calib and "raw_meta_bss" in calib
 
     # Sub-$1 atr_pct sanity: should be > 0.02 (not shrunk by dividing by 1.0)
     reg_df = pd.DataFrame({"trend_score": np.zeros(len(df)), "volatility_score": np.full(len(df), 0.5)}, index=df.index)

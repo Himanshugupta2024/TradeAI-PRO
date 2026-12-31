@@ -34,20 +34,34 @@ def reconcile_equity_state(
     deposits = float(ledger.get("deposits", 0.0) or 0.0)
     withdrawals = float(ledger.get("withdrawals", 0.0) or 0.0)
 
-    # Decompose any gap between persisted cash and authoritative Net cash ledger.
+    # Decompose any gap between persisted cash and authoritative Net cash ledger explicitly.
+    # Never hide unexplained residual inside `other_cash_flows`.
     unposted_legacy_costs = 0.0
     legacy_excluded_gross_pnl = 0.0
+    excluded_legacy_rows: List[Dict[str, Any]] = []
     if closed_trades is not None:
         from agents.analytics.performance_calculator import compute_trade_pnl
 
         for t in closed_trades:
             b = compute_trade_pnl(t)
             if b.classification == "EXCLUDED":
-                raw_tp = t.get("total_pnl", 0.0) if isinstance(t, dict) else getattr(t, "total_pnl", 0.0)
+                is_d = isinstance(t, dict)
+                raw_tp = t.get("total_pnl", 0.0) if is_d else getattr(t, "total_pnl", 0.0)
                 try:
-                    legacy_excluded_gross_pnl += float(raw_tp or 0.0)
+                    raw_tp_f = float(raw_tp or 0.0)
                 except (TypeError, ValueError):
-                    pass
+                    raw_tp_f = 0.0
+                legacy_excluded_gross_pnl += raw_tp_f
+                excluded_legacy_rows.append({
+                    "id": t.get("id") if is_d else getattr(t, "id", None),
+                    "symbol": b.symbol,
+                    "direction": str((t.get("direction") if is_d else getattr(t, "direction", "")) or "").upper(),
+                    "quote_currency": b.quote_currency,
+                    "fx_status": str((t.get("fx_status") if is_d else getattr(t, "fx_status", "")) or "ACTIVE"),
+                    "exclusion_reason": str((t.get("exclusion_reason") if is_d else getattr(t, "exclusion_reason", "")) or "LEGACY_EXCLUDED"),
+                    "exit_time": b.exit_time,
+                    "raw_total_pnl": round(raw_tp_f, 2),
+                })
                 continue
             posted = bool(t.get("fees_posted_to_capital", False)) if isinstance(t, dict) else bool(getattr(t, "fees_posted_to_capital", False))
             if not posted:
@@ -77,16 +91,17 @@ def reconcile_equity_state(
                 ),
             })
 
-    # 2. Persisted cash vs authoritative Net Equity (decomposes unposted fees + excluded legacy + unlogged drift)
+    # 2. Persisted cash vs authoritative Net Equity (explicitly separates residual from real cash flows)
     cash_delta = round(obs_cap - expected_cash, 2)
-    unlogged_capital_drift = round(cash_delta - unposted_legacy_costs - legacy_excluded_gross_pnl, 2)
+    unexplained_residual_inr = round(cash_delta - unposted_legacy_costs - legacy_excluded_gross_pnl, 2)
     other_cash_flows = {
         "deposits": round(deposits, 2),
         "withdrawals": round(withdrawals, 2),
         "unposted_legacy_costs": unposted_legacy_costs,
         "legacy_excluded_gross_pnl": legacy_excluded_gross_pnl,
-        "unlogged_capital_drift": unlogged_capital_drift,
-        "reconciles_to_persisted_delta": abs((unposted_legacy_costs + legacy_excluded_gross_pnl + unlogged_capital_drift) - cash_delta) <= 0.02,
+        "unlogged_capital_drift": unexplained_residual_inr,
+        "unexplained_residual_inr": unexplained_residual_inr,
+        "reconciles_to_persisted_delta": abs((unposted_legacy_costs + legacy_excluded_gross_pnl + unexplained_residual_inr) - cash_delta) <= 0.02,
     }
     if abs(cash_delta) > _RECON_TOL_INR:
         is_unposted_costs = unposted_legacy_costs > 0 and abs(cash_delta - unposted_legacy_costs) <= _RECON_TOL_INR
@@ -103,7 +118,7 @@ def reconcile_equity_state(
                 else f"Persisted capital (₹{obs_cap:,.2f}) differs from authoritative Net cash ledger "
                      f"(₹{expected_cash:,.2f}) by ₹{cash_delta:,.2f} "
                      f"(unposted fees ₹{unposted_legacy_costs:+,.2f} + excluded legacy ₹{legacy_excluded_gross_pnl:+,.2f} "
-                     f"+ unlogged drift ₹{unlogged_capital_drift:+,.2f})."
+                     f"+ unexplained residual ₹{unexplained_residual_inr:+,.2f})."
             ),
         })
 
@@ -123,7 +138,33 @@ def reconcile_equity_state(
             ),
         })
 
-    # 4. Unmodeled cost coverage warning (DOGEUSDT cost_profile='NONE')
+    # 4. Flag malformed timestamps in persisted equity history (e.g. literal '3'); keep raw data verbatim
+    from agents.analytics.drawdown_analyzer import is_valid_equity_timestamp
+
+    malformed_equity_points: List[Dict[str, Any]] = []
+    for idx, pt in enumerate(history):
+        raw_ts = pt.get("timestamp") if "timestamp" in pt else pt.get("time")
+        if not is_valid_equity_timestamp(raw_ts, allow_empty_seed=False):
+            malformed_equity_points.append({
+                "index": idx,
+                "raw_timestamp": raw_ts,
+                "equity": round(float(pt.get("equity", 0.0) or 0.0), 2),
+                "reason": "MALFORMED_TIMESTAMP",
+            })
+    if malformed_equity_points:
+        discrepancies.append({
+            "code": "MALFORMED_EQUITY_TIMESTAMP",
+            "severity": "MEDIUM",
+            "count": len(malformed_equity_points),
+            "points": malformed_equity_points,
+            "explanation": (
+                f"{len(malformed_equity_points)} persisted equity history point(s) have malformed timestamps "
+                f"(e.g. {[p['raw_timestamp'] for p in malformed_equity_points[:3]]}); raw data preserved verbatim "
+                "and excluded from drawdown calculations."
+            ),
+        })
+
+    # 5. Unmodeled cost coverage warning (DOGEUSDT cost_profile='NONE')
     if unmodeled_cost_trade_ids:
         discrepancies.append({
             "code": "PARTIAL_UNMODELED_COSTS",
@@ -145,6 +186,9 @@ def reconcile_equity_state(
         "authoritative_cash_equity": round(expected_cash, 2),
         "authoritative_total_equity": round(float(ledger.get("ledger_equity", expected_cash)), 2),
         "cash_delta_inr": cash_delta,
+        "unexplained_residual_inr": unexplained_residual_inr,
+        "excluded_legacy_rows": excluded_legacy_rows,
+        "malformed_equity_points": malformed_equity_points,
         "other_cash_flows": other_cash_flows,
         "discrepancies_count": len(discrepancies),
         "discrepancies": discrepancies,

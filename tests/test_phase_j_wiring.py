@@ -51,7 +51,7 @@ def test_checklist_evaluate_attaches_contract_spec_fill_and_costs():
             "volume_confirmed": True,
             "entry_price": 24000.0,
             "stop_loss": 23950.0,
-            "target_price": 24100.0,
+            "target_price": 24120.0,  # >= 1.50x net R:R after fill slippage (24007.8) + fees
             "capital_inr": 500000.0,
             "estimated_fees_inr": 50.0,
             "estimated_slippage_inr": 20.0,

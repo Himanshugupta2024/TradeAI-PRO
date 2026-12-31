@@ -173,7 +173,9 @@ def test_t3_05_f5_x_f7_box_b_infer_force_refresh_reflects_updated_bundle(
     payload_force = {**payload, "force_refresh": True}
     r_fresh = box_b_client.post("/infer", json=payload_force, headers=headers)
     assert r_fresh.status_code == 200
-    assert r_fresh.json()["source"] == "ML_SIDECAR"
+    fresh_data = r_fresh.json()
+    assert fresh_data.get("worker_source") == "ML_SIDECAR"
+    assert fresh_data["source"] in {"ML_SIDECAR", "STATISTICAL_ML_GATED"}
 
 
 def test_t3_06_f6_x_f5_real_brier_consistency_in_lightweight_mode(

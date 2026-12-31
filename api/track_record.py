@@ -75,6 +75,7 @@ def _normalise_trade(trade: dict) -> dict:
         "exit_reason": trade.get("exit_reason") or trade.get("status") or "",
         "entry_time": trade.get("entry_time"),
         "exit_time": b.exit_time or trade.get("timestamp"),
+        "raw_total_pnl_excluded": round(_as_float(trade.get("total_pnl")), 2) if b.classification == "EXCLUDED" else None,
     }
 
 

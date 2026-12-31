@@ -295,6 +295,10 @@ def train_pooled_models(
         cost_pct=round_trip_cost_pct,
     )
 
+    use_lstm = os.environ.get("ENABLE_PYTORCH_MODELS", "false").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    active_feature_cols = xm.FEATURE_COLS_XGB if use_lstm else xm.FEATURE_COLS_XGB_TABULAR
     X_tr_list, y_tr_list, X_va_list, y_va_list = [], [], [], []
     for item in sym_splits:
         sp = item["splits"]
@@ -302,7 +306,7 @@ def train_pooled_models(
         va_idx = sp["base_val"]
         if len(tr_idx) == 0 or len(va_idx) == 0:
             continue
-        feat_all = xm.extract_features(item["df"]).values.astype(np.float64)
+        feat_all = xm.extract_features(item["df"], include_lstm=use_lstm).values.astype(np.float64)
         y_all = item["y_all"]
         X_tr_list.append(feat_all[tr_idx])
         y_tr_list.append(y_all[tr_idx])
@@ -340,6 +344,7 @@ def train_pooled_models(
         target_mode=xm.TARGET_MODE_DIRECTION,
         save=save,
         n_total=len(X_tr) + len(X_va),
+        feature_cols=active_feature_cols,
     )
     xgb_metrics["time_sec"] = round(time.time() - t0, 1)
     if not isolated:
@@ -363,6 +368,7 @@ def train_pooled_models(
         target_mode=lm.TARGET_MODE_DIRECTION,
         save=save,
         n_total=len(X_tr) + len(X_va),
+        feature_cols=active_feature_cols,
     )
     lgbm_metrics["time_sec"] = round(time.time() - t0, 1)
     if not isolated:
@@ -534,10 +540,24 @@ def train_stacking_and_calibrator(
             calib._is_fitted = False
             calib.fit_calibration(meta._model, X_calib_all[meta_cols], y_calib_all, save=save)
             cal_deg = bool(getattr(calib, "is_degenerate", lambda: False)())
-            if isolated and save and cal_deg and calib_path is not None and calib_path.exists():
-                calib_path.unlink(missing_ok=True)
+            target_calib_path = Path(calib.model_path) if getattr(calib, "model_path", None) else calib_path
+            if save and cal_deg and target_calib_path is not None and target_calib_path.exists():
+                target_calib_path.unlink(missing_ok=True)
             out["calibrator_fitted"] = bool(calib.is_fitted)
             out["calibrator_degenerate"] = cal_deg
+            out["calibrator_output_mode"] = (
+                "CONSTANT_0.50_DEGENERATE_GUARD" if cal_deg else "PLATT_CALIBRATED"
+            )
+            platt_params = []
+            for _cc in getattr(getattr(calib, "_calibrator", None), "calibrated_classifiers_", []) or []:
+                for _cal in getattr(_cc, "calibrators", None) or []:
+                    if hasattr(_cal, "a_"):
+                        platt_params.append({
+                            "a_": round(float(_cal.a_), 6),
+                            "b_": round(float(getattr(_cal, "b_", 0.0)), 6),
+                        })
+            if platt_params:
+                out["platt_params"] = platt_params
 
             if calib.is_fitted:
                 if test_Xs:
@@ -579,11 +599,23 @@ def train_stacking_and_calibrator(
                         }
                     raw_meta_p = np.clip(meta._model.predict_proba(X_eval)[:, 1], 1e-7, 1.0 - 1e-7)
                     meta_auc = float(roc_auc_score(y_eval, raw_meta_p)) if len(np.unique(y_eval)) >= 2 else None
+                    raw_meta_brier = float(brier_score_loss(y_eval, raw_meta_p))
+                    raw_meta_ll = float(sk_log_loss(y_eval, raw_meta_p, labels=[0, 1]))
+                    out["raw_meta_auc"] = round(meta_auc, 4) if meta_auc is not None else None
+                    out["raw_meta_brier"] = round(raw_meta_brier, 4)
+                    out["raw_meta_log_loss"] = round(raw_meta_ll, 4)
+                    out["raw_meta_bss"] = round(1.0 - (raw_meta_brier / base_brier), 4) if base_brier > 1e-6 else None
+                    if getattr(calib, "_calibrator", None) is not None:
+                        unfilt_p = np.clip(calib._calibrator.predict_proba(X_eval)[:, 1], 1e-7, 1.0 - 1e-7)
+                        unfilt_br = float(brier_score_loss(y_eval, unfilt_p))
+                        out["platt_unfiltered_brier"] = round(unfilt_br, 4)
+                        out["platt_unfiltered_log_loss"] = round(float(sk_log_loss(y_eval, unfilt_p, labels=[0, 1])), 4)
+                        out["platt_unfiltered_bss"] = round(1.0 - (unfilt_br / base_brier), 4) if base_brier > 1e-6 else None
                     comp_stats["meta_raw"] = {
                         "acc": round(float(((raw_meta_p >= 0.5).astype(int) == y_eval).mean()), 4),
                         "auc": round(meta_auc, 4) if meta_auc is not None else None,
-                        "brier": round(float(brier_score_loss(y_eval, raw_meta_p)), 4),
-                        "log_loss": round(float(sk_log_loss(y_eval, raw_meta_p, labels=[0, 1])), 4),
+                        "brier": round(raw_meta_brier, 4),
+                        "log_loss": round(raw_meta_ll, 4),
                     }
                     out["oos_components"] = comp_stats
                 except Exception as diag_exc:

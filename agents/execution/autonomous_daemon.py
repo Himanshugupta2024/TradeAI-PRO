@@ -457,12 +457,12 @@ class AutonomousExecutionDaemon:
             if hasattr(engine, "get_slot_buckets_summary")
             else None
         )
+        rem_total = max(0, self.max_positions - len(open_trades))
         if isinstance(bucket_summary, dict):
-            rem_equity = int(bucket_summary["equity"]["remaining"])
-            rem_global = int(bucket_summary["global"]["remaining"])
-            rem_forex = int(bucket_summary["forex"]["remaining"])
+            rem_equity = min(int(bucket_summary["equity"]["remaining"]), rem_total)
+            rem_global = min(int(bucket_summary["global"]["remaining"]), rem_total)
+            rem_forex = min(int(bucket_summary["forex"]["remaining"]), rem_total)
         else:
-            rem_total = max(0, self.max_positions - len(open_trades))
             rem_equity = rem_total
             rem_global = rem_total
             rem_forex = rem_total

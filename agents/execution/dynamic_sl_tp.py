@@ -79,7 +79,10 @@ def get_chart_backtest_edge(
     min_n = int((_CHART_EDGE_CFG or {}).get("min_sample_for_veto") or 30)
     n_val = int(row.get("n") or 0)
     exp_r = row.get("expectancy_r")
-    veto = bool(n_val >= min_n and exp_r is not None and float(exp_r) < 0.0)
+    holdout_exp = row.get("holdout_expectancy_r")
+    explicit_veto = bool(row.get("veto_no_trade") is True)
+    holdout_neg = bool(holdout_exp is not None and float(holdout_exp) < 0.0)
+    veto = explicit_veto or holdout_neg or bool(n_val >= min_n and exp_r is not None and float(exp_r) < 0.0)
     out = dict(row)
     out["min_sample_for_veto"] = min_n
     out["veto_no_trade"] = veto

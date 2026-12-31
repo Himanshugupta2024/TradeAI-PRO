@@ -165,7 +165,14 @@ class TestOverviewIntelligenceSnapshots(unittest.TestCase):
         svc._cached_overview_intelligence = None
         svc._cached_overview_time = 0.0
 
-        with patch.dict(os.environ, {"LIGHTWEIGHT_API_MODE": "true"}):
+        with (
+            patch.dict(os.environ, {"LIGHTWEIGHT_API_MODE": "true"}),
+            patch.object(svc, "_market_data", {}),
+            patch.object(svc, "_signal_cache", {}),
+            patch.object(svc, "_movers_cache", {}),
+            patch.object(svc, "_persisted_signals_snapshot", []),
+            patch.object(svc, "_regime_cache", {}),
+        ):
             with patch("db.runtime_state.get_runtime_state") as mock_get:
                 mock_get.side_effect = lambda k: stale_snap if "overview_intelligence" in k else (mock_market_snap if k == "latest_market_snapshot" else None)
                 res = svc._compute_overview_intelligence(force_refresh=False)

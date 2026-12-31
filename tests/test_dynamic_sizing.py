@@ -156,6 +156,14 @@ def _closed_trade(idx: int, pnl: float) -> PaperTrade:
 
 
 class TestEngineSizing:
+    @pytest.fixture(autouse=True)
+    def _configure_test_risk(self, monkeypatch):
+        from config import settings as _cfg
+        # Pin explicit test risk levels so base/Kelly/ATR/regime math is exercised
+        # independently of the production 0.5% default in config/settings.py.
+        monkeypatch.setattr(_cfg, "RISK_PER_TRADE_PCT", 1.25)
+        monkeypatch.setattr(_cfg, "MAX_RISK_PER_TRADE_PCT", 2.0)
+
     def test_opens_at_base_risk_without_history(self):
         engine, path = _engine()
         try:

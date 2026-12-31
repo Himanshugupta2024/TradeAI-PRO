@@ -368,9 +368,11 @@ class TestTabularModelAntiLeakageGuards:
 class TestNightlyScanParallelExecution:
     """Ensure nightly swing scan supports concurrent worker threads."""
 
-    def test_run_scan_parallel_dispatch(self, monkeypatch):
+    def test_run_scan_parallel_dispatch(self, monkeypatch, tmp_path):
         from scripts import nightly_swing_scan
 
+        # Isolate scan JSON artifacts so tests never write into repo data/
+        monkeypatch.setattr(nightly_swing_scan, "OUTPUT_DIR", tmp_path)
         # Mock symbols to 3 fast symbols
         monkeypatch.setattr(nightly_swing_scan, "_symbol_list", lambda universe: ["RELIANCE", "TCS", "INFY"])
         # Mock _fetch_and_prepare to return empty DataFrame quickly
@@ -380,6 +382,7 @@ class TestNightlyScanParallelExecution:
         assert isinstance(results, list)
         assert payload["symbols_scanned"] == 3
         assert payload["symbols_skipped"] == 3
+        assert (tmp_path / "swing_shortlist_latest.json").exists()
 
 
 class TestTabularTrainServeParityAndPooledEmbargo:
@@ -450,9 +453,11 @@ class TestTabularTrainServeParityAndPooledEmbargo:
 class TestNightlyScanParallelExecution:
     """Ensure nightly swing scan supports concurrent worker threads."""
 
-    def test_run_scan_parallel_dispatch(self, monkeypatch):
+    def test_run_scan_parallel_dispatch(self, monkeypatch, tmp_path):
         from scripts import nightly_swing_scan
 
+        # Isolate scan JSON artifacts so tests never write into repo data/
+        monkeypatch.setattr(nightly_swing_scan, "OUTPUT_DIR", tmp_path)
         # Mock symbols to 3 fast symbols
         monkeypatch.setattr(nightly_swing_scan, "_symbol_list", lambda universe: ["RELIANCE", "TCS", "INFY"])
         # Mock _fetch_and_prepare to return empty DataFrame quickly
@@ -462,6 +467,7 @@ class TestNightlyScanParallelExecution:
         assert isinstance(results, list)
         assert payload["symbols_scanned"] == 3
         assert payload["symbols_skipped"] == 3
+        assert (tmp_path / "swing_shortlist_latest.json").exists()
 
 
 class TestTabularTrainServeParityAndPooledEmbargo:

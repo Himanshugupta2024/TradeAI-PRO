@@ -205,6 +205,7 @@ def test_ml_promotion_gate_fail_closed_and_source_masking_prevented():
         "log_loss": 0.62,
         "expected_calibration_error": 0.03,
         "brier_skill_score": 0.12,
+        "oos_net_expectancy_r": 0.15,
         "meta_degenerate": False,
         "calibrator_degenerate": False,
     })

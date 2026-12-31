@@ -9,10 +9,11 @@ import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from api import service as svc
+from api.security import require_admin
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["checklist"])
@@ -391,7 +392,7 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
     if req.include_live_news:
         news_ctx = await asyncio.to_thread(get_market_news_intelligence, market=req.market, symbol=req.symbol)
     eff_require_news = req.require_news_feed if req.require_news_feed is not None else bool(req.include_live_news)
-    return await asyncio.to_thread(
+    plan = await asyncio.to_thread(
         build_dynamic_sl_tp_plan,
         market=req.market,
         symbol=req.symbol,
@@ -437,6 +438,50 @@ async def compute_dynamic_sl_tp_route(req: DynamicSlTpRequest, response: Respons
         enforce_backtest_edge_veto=req.enforce_backtest_edge_veto,
         require_news_feed=bool(eff_require_news),
     )
+    # Run the SAME backend entry_gate on Chart Preview so live open/loss limits & fail-closed state apply consistently.
+    if isinstance(plan, dict):
+        from agents.execution.entry_gate import evaluate_entry_gate
+
+        ev_obj = (news_ctx or {}).get("event_risk") if isinstance(news_ctx, dict) else None
+        ev_status = (
+            (ev_obj.get("action") or ev_obj.get("status"))
+            if isinstance(ev_obj, dict)
+            else req.event_risk
+        )
+        news_avail = (
+            str((news_ctx or {}).get("status") or "").upper() != "DATA_UNAVAILABLE"
+            if isinstance(news_ctx, dict)
+            else None
+        )
+        sl_val = float((plan.get("stop_loss") or {}).get("price") or 0.0) if isinstance(plan.get("stop_loss"), dict) else 0.0
+        tp1_val = float(((plan.get("targets") or {}).get("tp1") or {}).get("price") or 0.0) if isinstance(plan.get("targets"), dict) else 0.0
+        gate = await asyncio.to_thread(
+            evaluate_entry_gate,
+            symbol=req.symbol,
+            market=req.market,
+            direction=req.direction,
+            timeframe=req.timeframe,
+            entry=float(req.entry or 0.0),
+            sl=sl_val,
+            tp1=tp1_val,
+            strategy=str(req.strategy or ""),
+            regime=str(req.regime_override or plan.get("regime") or "UNKNOWN"),
+            risk_pct=req.risk_pct,
+            news_status=ev_status,
+            news_available=news_avail,
+            require_news_feed=bool(eff_require_news),
+            record_shadow=False,
+        )
+        plan["entry_gate"] = gate
+        if not gate["allowed"]:
+            plan["verdict"] = "NO_TRADE"
+            if isinstance(plan.get("blocking_reasons"), list):
+                for r in gate["reasons"]:
+                    if r not in plan["blocking_reasons"]:
+                        plan["blocking_reasons"].insert(0, r)
+            else:
+                plan["blocking_reasons"] = list(gate["reasons"])
+    return plan
 
 
 @router.get("/api/intelligence/news")
@@ -638,9 +683,9 @@ async def preview_paper_alert_cost_route(req: TrackPaperAlertRequest, response: 
     return {"status": "ok", "cost_assessment": assessment, "paper_only": True}
 
 
-@router.post("/api/paper-alerts/track")
+@router.post("/api/paper-alerts/track", dependencies=[Depends(require_admin)])
 async def track_paper_alert_route(req: TrackPaperAlertRequest, response: Response):
-    """Register a validated paper setup (min R:R >= 1.5x, strict geometry)."""
+    """Admin-gated: register a validated paper setup (min R:R >= 1.5x, strict geometry)."""
     from agents.execution.signal_lifecycle import format_signal_card_text, track_paper_signal
 
     response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
@@ -890,7 +935,7 @@ async def get_learning_status_route(response: Response):
     return await asyncio.to_thread(get_multi_market_learning_status)
 
 
-@router.post("/api/paper-alerts/check-all")
+@router.post("/api/paper-alerts/check-all", dependencies=[Depends(require_admin)])
 async def check_all_paper_alerts_route(response: Response, limit: int = 25):
     """Evaluate all open tracked paper alerts across all 6 markets and log closed outcomes."""
     from agents.execution.signal_lifecycle import check_all_open_paper_alerts
@@ -899,7 +944,7 @@ async def check_all_paper_alerts_route(response: Response, limit: int = 25):
     return await asyncio.to_thread(check_all_open_paper_alerts, limit)
 
 
-@router.post("/api/paper-alerts/{alert_id}/check")
+@router.post("/api/paper-alerts/{alert_id}/check", dependencies=[Depends(require_admin)])
 async def check_paper_alert_route(alert_id: str, response: Response):
     """Evaluate a tracked alert against the latest Binance 5m bar (SL-first)."""
     from agents.execution.signal_lifecycle import check_paper_alert, format_signal_card_text
@@ -922,7 +967,7 @@ class ClosePaperAlertRequest(BaseModel):
     reason: str = "MANUAL_EXIT"
 
 
-@router.post("/api/paper-alerts/{alert_id}/close")
+@router.post("/api/paper-alerts/{alert_id}/close", dependencies=[Depends(require_admin)])
 async def close_paper_alert_route(alert_id: str, req: ClosePaperAlertRequest, response: Response):
     """Cancel a PENDING alert or close an ACTIVE/TP1_HIT paper alert manually (paper-only)."""
     from agents.execution.signal_lifecycle import format_signal_card_text, manual_close_paper_alert
@@ -946,7 +991,7 @@ async def close_paper_alert_route(alert_id: str, req: ClosePaperAlertRequest, re
     }
 
 
-@router.post("/api/paper-alerts/{alert_id}/breakeven")
+@router.post("/api/paper-alerts/{alert_id}/breakeven", dependencies=[Depends(require_admin)])
 async def breakeven_paper_alert_route(alert_id: str, response: Response):
     """Tighten SL on an ACTIVE/TP1_HIT paper alert to fee-adjusted breakeven (never loosens)."""
     from agents.execution.signal_lifecycle import format_signal_card_text, move_alert_sl_to_breakeven
@@ -965,7 +1010,7 @@ async def breakeven_paper_alert_route(alert_id: str, response: Response):
     }
 
 
-@router.post("/api/paper-alerts/{alert_id}/send-telegram")
+@router.post("/api/paper-alerts/{alert_id}/send-telegram", dependencies=[Depends(require_admin)])
 async def send_paper_alert_telegram_route(alert_id: str, response: Response):
     """Optionally push a tracked paper signal card via the free Telegram Bot API."""
     from agents.execution.signal_lifecycle import format_signal_card_text, get_paper_alert
@@ -1007,7 +1052,7 @@ async def send_paper_alert_telegram_route(alert_id: str, response: Response):
     return {**res, "alert_id": alert_id, "card_text": card_text, "paper_only": True}
 
 
-@router.delete("/api/paper-alerts/{alert_id}")
+@router.delete("/api/paper-alerts/{alert_id}", dependencies=[Depends(require_admin)])
 async def delete_paper_alert_route(alert_id: str, response: Response):
     """Delete a single tracked paper alert."""
     from agents.execution.signal_lifecycle import delete_paper_alert
@@ -1019,7 +1064,7 @@ async def delete_paper_alert_route(alert_id: str, response: Response):
     return {"status": "deleted", "alert_id": alert_id, "paper_only": True}
 
 
-@router.delete("/api/paper-alerts")
+@router.delete("/api/paper-alerts", dependencies=[Depends(require_admin)])
 async def clear_closed_paper_alerts_route(response: Response):
     """Clear only finalized (TP2_HIT / SL_HIT / BE_TRAIL_EXIT) alerts; keeps active ones."""
     from agents.execution.signal_lifecycle import clear_closed_paper_alerts

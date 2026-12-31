@@ -539,11 +539,11 @@ def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
     )
     assert vetoed["verdict"] == "NO_TRADE"
     assert vetoed["block_reason"] == "NEGATIVE_BACKTEST_EDGE"
-    assert vetoed["backtest_edge"]["n"] == 46
-    assert vetoed["backtest_edge"]["expectancy_r"] == pytest.approx(-0.107, abs=0.001)
+    assert vetoed["backtest_edge"]["n"] == 301
+    assert vetoed["backtest_edge"]["expectancy_r"] == pytest.approx(-0.1718, abs=0.001)
     assert vetoed["backtest_edge"]["veto_no_trade"] is True
 
-    daily_ok = build_dynamic_sl_tp_plan(
+    daily_vetoed = build_dynamic_sl_tp_plan(
         market="CRYPTO",
         symbol="BTCUSDT",
         direction="LONG",
@@ -555,9 +555,11 @@ def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
         strategy="TRENDLINE_BREAKOUT",
         fx_rate_to_inr=85.0,
     )
-    assert daily_ok["backtest_edge"]["veto_no_trade"] is False
-    assert daily_ok["backtest_edge"]["expectancy_r"] == pytest.approx(0.151, abs=0.001)
-    assert daily_ok["verdict"] == "APPROVED_PAPER"
+    assert daily_vetoed["backtest_edge"]["veto_no_trade"] is True
+    assert daily_vetoed["backtest_edge"]["expectancy_r"] == pytest.approx(0.0314, abs=0.001)
+    assert daily_vetoed["backtest_edge"]["holdout_expectancy_r"] == pytest.approx(-0.1365, abs=0.001)
+    assert daily_vetoed["verdict"] == "NO_TRADE"
+    assert daily_vetoed["block_reason"] == "NEGATIVE_BACKTEST_EDGE"
 
     # Fail-closed when require_news_feed=True and news/calendar feed is unavailable
     for bad_ctx in (
@@ -574,7 +576,7 @@ def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
             timeframe="1d",
             mode="HYBRID",
             regime_override="TRENDING",
-            strategy="TRENDLINE_BREAKOUT",
+            strategy="NON_VETOED_UNIT_CHECK",
             news_context=bad_ctx,
             require_news_feed=True,
             fx_rate_to_inr=85.0,
@@ -591,7 +593,7 @@ def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
         timeframe="1d",
         mode="HYBRID",
         regime_override="TRENDING",
-        strategy="TRENDLINE_BREAKOUT",
+        strategy="NON_VETOED_UNIT_CHECK",
         news_context={"status": "OK", "sentiment": "NEUTRAL", "event_risk": {"action": "CLEAR", "calendar_source": "LIVE_PUBLIC_CALENDAR (FF)"}},
         require_news_feed=True,
         fx_rate_to_inr=85.0,
@@ -604,4 +606,5 @@ def test_negative_backtest_edge_veto_and_fail_closed_news_gate():
     body = resp.json()
     assert body["buckets"]["CRYPTO:4h"]["veto_no_trade"] is True
     assert body["buckets"]["CRYPTO:4h"]["total_cost_bps_rt"] == 34.0
-    assert body["buckets"]["CRYPTO:1d"]["veto_no_trade"] is False
+    assert body["buckets"]["CRYPTO:1d"]["veto_no_trade"] is True
+    assert body["buckets"]["CRYPTO:1d"]["holdout_expectancy_r"] == pytest.approx(-0.1365, abs=0.001)

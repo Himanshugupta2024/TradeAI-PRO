@@ -166,18 +166,19 @@ def test_equity_ledger_capital_events_and_reconciliation():
 
 def test_drawdown_analyzer_from_authoritative_curve():
     curve = [
-        {"timestamp": "t0", "event_type": "INITIAL_CAPITAL", "equity": 500000.0},
-        {"timestamp": "t1", "event_type": "TRADE_CLOSE", "equity": 543475.44},
-        {"timestamp": "t2", "event_type": "TRADE_CLOSE", "equity": 542774.57},
-        {"timestamp": "t3", "event_type": "TRADE_CLOSE", "equity": 541234.66},
+        {"timestamp": "2026-12-07T09:15:00+05:30", "event_type": "INITIAL_CAPITAL", "equity": 500000.0},
+        {"timestamp": "2026-12-07T10:30:00+05:30", "event_type": "TRADE_CLOSE", "equity": 543475.44},
+        {"timestamp": "2026-12-07T12:00:00+05:30", "event_type": "TRADE_CLOSE", "equity": 542774.57},
+        {"timestamp": "2026-12-07T14:45:00+05:30", "event_type": "TRADE_CLOSE", "equity": 541234.66},
     ]
     dd = analyze_drawdown(curve)
     assert dd["peak_equity"] == 543475.44
     assert dd["max_drawdown_inr"] == 2240.78
     assert dd["current_drawdown_inr"] == 2240.78
     assert dd["longest_dd_trades"] == 2
-    assert dd["peak_timestamp"] == "t1"
-    assert dd["trough_timestamp"] == "t3"
+    assert dd["peak_timestamp"] == "2026-12-07T10:30:00+05:30"
+    assert dd["trough_timestamp"] == "2026-12-07T14:45:00+05:30"
+    assert dd["excluded_malformed_count"] == 0
 
 
 def test_sample_quality_tiers_zero_loss_and_outliers():

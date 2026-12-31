@@ -49,7 +49,11 @@ def test_daemon_initialization(daemon):
     assert isinstance(daemon.decision_log, list)
 
 
-def test_daemon_evaluates_and_executes_high_conviction_signals(daemon, clean_engine):
+def test_daemon_evaluates_and_executes_high_conviction_signals(daemon, clean_engine, monkeypatch):
+    # Enable quality-score gating explicitly in this test (default risk_profiles.json disables QS gating)
+    from agents.execution import dynamic_sl_tp as _dst
+    _orig = _dst.get_rule_switches
+    monkeypatch.setattr(_dst, "get_rule_switches", lambda ov=None: {**_orig(ov), "disable_quality_score_gating": False})
     # Use reasonable stop losses (e.g. 10% distance) so position sizes remain within portfolio limits
     signals = [
         # Setup 1: High conviction - should execute

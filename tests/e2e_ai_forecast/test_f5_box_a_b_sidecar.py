@@ -47,7 +47,10 @@ def test_f5_t1_box_b_infer_happy_path_with_valid_token(
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["source"] == "ML_SIDECAR"
+    # Since 35c34f4, Box B preserves honest model_source (`STATISTICAL_ML_GATED` when gated)
+    # and reports transport separately via `worker_source == "ML_SIDECAR"`.
+    assert data.get("worker_source") == "ML_SIDECAR"
+    assert data["source"] in {"ML_SIDECAR", "STATISTICAL_ML_GATED"}
     assert data["direction"] in {"UP", "DOWN", "NEUTRAL", "SKIP"}
     assert 0.0 <= float(data["confidence"]) <= 100.0
     assert 0.0 <= float(data["prob_up"]) <= 100.0

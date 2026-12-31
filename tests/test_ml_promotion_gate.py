@@ -47,3 +47,30 @@ def test_missing_or_degenerate_model_fails_closed():
     assert res["approved"] is False
     assert res["ml_weight"] == 0.0
     assert any("degenerate" in r for r in res["reasons"])
+
+
+def test_imbalanced_tp1_model_rejected_by_default_require_net_expectancy():
+    """Task 5 TP1-before-SL model beats static 0.24/0.68 thresholds via 22.5% base rate
+    but loses -0.2215R OOS -> default require_net_expectancy=True MUST fail closed."""
+    tp1_meta = {
+        "oos_sample_count": 568,
+        "brier_score": 0.1716,
+        "log_loss": 0.5255,
+        "expected_calibration_error": 0.0362,
+        "brier_skill_score": 0.0168,
+        "oos_net_expectancy_r": -0.2215,
+        "meta_degenerate": False,
+        "calibrator_degenerate": False,
+    }
+    res = evaluate_model_promotion_gate(tp1_meta)
+    assert res["approved"] is False
+    assert res["ml_weight"] == 0.0
+    assert any("net expectancy" in r.lower() for r in res["reasons"])
+
+    # Missing oos_net_expectancy_r also fails closed by default
+    missing_exp = dict(tp1_meta)
+    missing_exp.pop("oos_net_expectancy_r")
+    res_missing = evaluate_model_promotion_gate(missing_exp)
+    assert res_missing["approved"] is False
+    assert res_missing["ml_weight"] == 0.0
+    assert any("net expectancy" in r.lower() for r in res_missing["reasons"])

@@ -267,6 +267,7 @@ def test_portfolio_wide_gross_leverage_limit(clean_engine):
     # Place trade 1 taking 8,000 exposure (entry 1000, sl 980, qty 8)
     with patch.object(settings, "MAX_POSITION_LEVERAGE", 1.0), \
          patch.object(settings, "RISK_PER_TRADE_PCT", 1.6), \
+         patch.object(settings, "MAX_RISK_PER_TRADE_PCT", 2.0), \
          patch.object(settings, "MAX_PORTFOLIO_LEVERAGE", 1.0):
         trade1 = clean_engine.execute(
             symbol="STOCK_A",

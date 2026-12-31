@@ -128,17 +128,18 @@ def _to_binance_spot_symbol(symbol: str) -> str:
 
 def fetch_crypto_completed_bars(
     symbol: str,
-    interval: str = "1d",
-    limit: int = 40,
+    interval: str = "1m",
+    limit: int = 1000,
     *,
     start_ms: Optional[int] = None,
-    max_pages: int = 3,
+    max_pages: Optional[int] = None,
     timeout: float = 8.0,
 ) -> list[dict]:
     """Fetch completed Binance Spot OHLCV bars via keyless REST, dropping the forming bar.
 
-    Supports forward pagination via `start_ms` so restart reconciliation replays every
-    completed `1m`/`5m` candle missed while the process slept. Returns [] on errors.
+    Supports unbounded forward pagination via `start_ms` (`max_pages=None`) so restart
+    reconciliation replays every completed `1m` candle missed regardless of gap length.
+    Returns [] on errors.
     """
     bsym = _to_binance_spot_symbol(symbol)
     if not bsym:
@@ -198,13 +199,15 @@ def fetch_crypto_completed_bars(
     try:
         if start_ms is not None and int(start_ms) > 0:
             cursor = int(start_ms)
-            pages = max(1, min(int(max_pages or 3), 6))
-            for _ in range(pages):
+            page_limit = max(1, int(max_pages)) if max_pages is not None else None
+            page_idx = 0
+            while page_limit is None or page_idx < page_limit:
+                page_idx += 1
                 raw = fetch_binance_spot_json(
                     f"/api/v3/klines?symbol={bsym}&interval={tf}&startTime={cursor}&limit=1000",
                     timeout=timeout,
                     log=log,
-                    context_label=f"crypto_bars:{bsym}:{tf}",
+                    context_label=f"crypto_bars:{bsym}:{tf}:p{page_idx}",
                 )
                 if not isinstance(raw, list) or not raw:
                     break
@@ -2312,10 +2315,26 @@ class PaperTradingEngine:
         # per exit leg (so partial exits aren't mis-costed at final exit_price).
         # Future closes deduct estimated_costs from self.capital exactly once and
         # set fees_posted_to_capital=True (legacy trades keep False — never rewritten).
+        # Every new crypto close MUST deduct a modeled cost (deterministic fallback
+        # from config/risk_profiles.json if primary estimator fails or returns 0).
+        qc_up = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
+        sym_up = str(getattr(trade, "symbol", "") or "").upper()
+        is_crypto_trade = qc_up in ("USDT", "USDC") or ("/" in sym_up and not sym_up.endswith("/USD") and "INR" not in sym_up) or sym_up.endswith("USDT")
+
+        def _crypto_fallback_cost_native(ep: float, xp: float, q: float) -> float:
+            try:
+                import json as _json
+                from pathlib import Path as _Path
+                cfg = _json.loads((_Path(__file__).resolve().parents[2] / "config" / "risk_profiles.json").read_text(encoding="utf-8"))
+                rt_bps = float(((cfg.get("market_profiles") or {}).get("CRYPTO") or {}).get("roundtrip_cost_bps") or 20.0)
+            except Exception:
+                rt_bps = 20.0
+            side_bps = max(rt_bps, 20.0) / 2.0
+            return round(((abs(ep) + abs(xp)) * max(abs(q), 0.0)) * side_bps / 10_000.0, 6)
+
         try:
             from agents.execution.trade_costs import estimate_trade_costs
 
-            qc_up = str(getattr(trade, "quote_currency", "INR") or "INR").upper()
             partial_qty = float(getattr(trade, "partial_closed_qty", 0.0) or 0.0)
             partial_px = float(getattr(trade, "partial_exit_price", 0.0) or 0.0)
             if getattr(trade, "partial_taken", False) and partial_qty > 0 and partial_px > 0:
@@ -2336,34 +2355,55 @@ class PaperTradingEngine:
                     signal_type=str(getattr(trade, "signal_type", "") or ""),
                     include_crypto_ref=True,
                 )
+                l1_native = float(cost_leg1["total_cost"])
+                l2_native = float(cost_leg2["total_cost"])
+                prof_used = str(cost_leg2["profile"])
+                if is_crypto_trade and (l1_native <= 0 or l2_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
+                    if l1_native <= 0:
+                        l1_native = _crypto_fallback_cost_native(float(trade.entry_price), partial_px, partial_qty)
+                    if l2_native <= 0 and remaining_qty > 0:
+                        l2_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), float(remaining_qty))
+                    prof_used = "CRYPTO_ESTIMATED_REF_FALLBACK"
                 if qc_up != "INR":
-                    c1 = quantize_inr(to_decimal(float(cost_leg1["total_cost"])) * to_decimal(fx_part))
-                    c2 = quantize_inr(to_decimal(float(cost_leg2["total_cost"])) * to_decimal(fx_rate_exit))
+                    c1 = quantize_inr(to_decimal(l1_native) * to_decimal(fx_part))
+                    c2 = quantize_inr(to_decimal(l2_native) * to_decimal(fx_rate_exit))
                     trade.estimated_costs = float(quantize_inr(c1 + c2))
                 else:
-                    trade.estimated_costs = round(float(cost_leg1["total_cost"]) + float(cost_leg2["total_cost"]), 2)
-                trade.cost_profile = str(cost_leg2["profile"])
+                    trade.estimated_costs = round(l1_native + l2_native, 2)
+                trade.cost_profile = prof_used
             else:
+                q_cost = float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0)
                 cost_est = estimate_trade_costs(
                     entry_price=float(trade.entry_price),
                     exit_price=float(exit_price),
-                    quantity=float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0),
+                    quantity=q_cost,
                     symbol=str(trade.symbol),
                     signal_type=str(getattr(trade, "signal_type", "") or ""),
                     include_crypto_ref=True,
                 )
                 cost_total_native = float(cost_est["total_cost"])
+                prof_used = str(cost_est["profile"])
+                if is_crypto_trade and (cost_total_native <= 0 or prof_used in ("", "NONE", "UNAVAILABLE")):
+                    cost_total_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), q_cost)
+                    prof_used = "CRYPTO_ESTIMATED_REF_FALLBACK"
                 if qc_up != "INR" and fx_rate_exit > 0 and cost_total_native > 0:
                     trade.estimated_costs = float(quantize_inr(to_decimal(cost_total_native) * to_decimal(fx_rate_exit)))
                 else:
                     trade.estimated_costs = round(cost_total_native, 2)
-                trade.cost_profile = str(cost_est["profile"])
+                trade.cost_profile = prof_used
             trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
         except Exception as cost_err:
-            log.debug("Cost estimate failed for trade #%s: %s", trade.id, cost_err)
-            trade.estimated_costs = 0.0
-            trade.cost_profile = "UNAVAILABLE"
-            trade.net_pnl = float(trade.total_pnl)
+            log.warning("Cost estimate failed for trade #%s (%s): %s", trade.id, trade.symbol, cost_err)
+            if is_crypto_trade:
+                q_fb = float(getattr(trade, "initial_quantity", 0.0) or remaining_qty or 1.0)
+                fb_native = _crypto_fallback_cost_native(float(trade.entry_price), float(exit_price), q_fb)
+                trade.estimated_costs = float(quantize_inr(to_decimal(fb_native) * to_decimal(fx_rate_exit))) if qc_up != "INR" else round(fb_native, 2)
+                trade.cost_profile = "CRYPTO_ESTIMATED_REF_FALLBACK"
+                trade.net_pnl = round(float(trade.total_pnl) - trade.estimated_costs, 2)
+            else:
+                trade.estimated_costs = 0.0
+                trade.cost_profile = "UNAVAILABLE"
+                trade.net_pnl = float(trade.total_pnl)
 
         # Compute MFE / MAE metrics using initial risk per unit (before breakeven/trailing stops)
         init_sl = float(getattr(trade, "stop_raw", 0.0) or getattr(trade, "initial_stop_loss", 0.0) or 0.0)

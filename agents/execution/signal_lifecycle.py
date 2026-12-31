@@ -807,6 +807,77 @@ def count_today_radar_consecutive_losses(now_utc: Optional[datetime] = None) -> 
     return streak
 
 
+def read_lifecycle_risk_snapshot(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """Strictly read `paper_signal_lifecycle:v1` risk state without swallowing DB errors.
+
+    Raises on unreadable persistence so callers (entry_gate) fail closed with NO_TRADE.
+    """
+    raw = get_runtime_state(STATE_KEY)
+    if raw is None:
+        alerts: List[Dict[str, Any]] = []
+    elif isinstance(raw, dict) and isinstance(raw.get("alerts"), list):
+        alerts = [dict(a) for a in raw["alerts"] if isinstance(a, dict)]
+    elif isinstance(raw, list):
+        alerts = [dict(a) for a in raw if isinstance(a, dict)]
+    else:
+        raise RuntimeError(f"Invalid {STATE_KEY} payload type: {type(raw).__name__}")
+
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    today_ist = ref_utc.astimezone(_IST).date()
+    open_statuses = {"PENDING", "ACTIVE", "TP1_HIT"}
+    closed_statuses = {"TP2_HIT", "SL_HIT", "LIQUIDATED", "BE_TRAIL_EXIT", "MANUAL_EXIT"}
+
+    open_count = 0
+    closed_today: List[Tuple[datetime, str, Optional[float], Optional[float], Optional[float]]] = []
+    for a in alerts:
+        st = str(a.get("status") or "").strip().upper()
+        if st in open_statuses:
+            open_count += 1
+            continue
+        if st not in closed_statuses:
+            continue
+        evs = a.get("events") or []
+        close_raw = (evs[-1].get("timestamp") if evs and isinstance(evs[-1], dict) else None) or a.get("updated_at")
+        close_dt = parse_iso_ts(close_raw)
+        if close_dt is None or close_dt.astimezone(_IST).date() != today_ist:
+            continue
+        pts_val = float(a["points_booked"]) if a.get("points_booked") is not None else None
+        risk_inr_val = float(a["risk_inr"]) if a.get("risk_inr") not in (None, "") else None
+        risk_pts = None
+        try:
+            en = float(a.get("entry") or 0.0)
+            sl = float(a.get("original_sl") or a.get("current_sl") or 0.0)
+            if en > 0 and abs(en - sl) > 1e-12:
+                risk_pts = abs(en - sl)
+        except (TypeError, ValueError):
+            risk_pts = None
+        closed_today.append((close_dt, st, pts_val, risk_inr_val, risk_pts))
+
+    closed_today.sort(key=lambda row: row[0])
+    consec_losses = 0
+    daily_loss_inr = 0.0
+    for _dt, st, pts, risk_inr_val, risk_pts in closed_today:
+        is_loss = (pts is not None and pts < -1e-6) or (pts is None and st in ("SL_HIT", "LIQUIDATED"))
+        if is_loss:
+            consec_losses += 1
+            if risk_inr_val is not None and risk_inr_val > 0:
+                if pts is not None and risk_pts is not None and risk_pts > 0:
+                    daily_loss_inr += abs(pts / risk_pts) * risk_inr_val
+                else:
+                    daily_loss_inr += risk_inr_val
+        elif pts is not None and pts > 1e-6:
+            consec_losses = 0
+
+    return {
+        "open_alerts_count": open_count,
+        "consecutive_losses_today": consec_losses,
+        "daily_loss_inr_est": round(daily_loss_inr, 2),
+        "total_alerts": len(alerts),
+    }
+
+
 def evaluate_alert_candle(
     alert: Dict[str, Any],
     *,
@@ -1610,16 +1681,17 @@ def get_paper_alert(alert_id: str) -> Optional[Dict[str, Any]]:
 
 def fetch_crypto_completed_bars_for_replay(
     symbol: str,
-    timeframe: str = "15m",
-    limit: int = 100,
+    timeframe: str = "1m",
+    limit: int = 1000,
     *,
     start_ms: Optional[int] = None,
-    max_pages: int = 3,
+    max_pages: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch chronological COMPLETED Binance Spot bars for missed-bar replay (keyless).
 
     Always drops any still-forming candle (`close_ms > now_ms`), includes `open` for
-    gap-through-stop fills, and paginates forward when `start_ms` is provided.
+    gap-through-stop fills, and paginates forward without a hard page cap when
+    `start_ms` is provided and `max_pages is None`.
     Returns `[]` on error (never fabricates bars).
     """
     from agents.data_ingestion.binance_http import fetch_binance_spot_json
@@ -1627,9 +1699,9 @@ def fetch_crypto_completed_bars_for_replay(
     sym = str(symbol or "").upper().replace("/", "").replace("-", "").strip()
     if not sym.endswith("USDT"):
         sym = f"{sym}USDT"
-    tf = str(timeframe or "15m").strip().lower()
+    tf = str(timeframe or "1m").strip().lower()
     if tf not in ("1m", "5m", "15m", "30m", "1h", "4h", "1d"):
-        tf = "15m"
+        tf = "1m"
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
     def _parse_rows(raw_rows: Any, seen: set[int]) -> Tuple[List[Dict[str, Any]], int]:
@@ -1670,13 +1742,15 @@ def fetch_crypto_completed_bars_for_replay(
         seen_open: set[int] = set()
         if start_ms is not None and int(start_ms) > 0:
             cursor = int(start_ms)
-            pages = max(1, min(int(max_pages or 3), 6))
-            for _ in range(pages):
+            page_limit = max(1, int(max_pages)) if max_pages is not None else None
+            page_idx = 0
+            while page_limit is None or page_idx < page_limit:
+                page_idx += 1
                 raw = fetch_binance_spot_json(
                     f"/api/v3/klines?symbol={sym}&interval={tf}&startTime={cursor}&limit=1000",
-                    timeout=6.0,
+                    timeout=8.0,
                     log=logger,
-                    context_label=f"lifecycle_replay:{tf}",
+                    context_label=f"lifecycle_replay:{tf}:p{page_idx}",
                 )
                 if not isinstance(raw, list) or not raw:
                     break
@@ -1691,7 +1765,7 @@ def fetch_crypto_completed_bars_for_replay(
             req_limit = min(max(int(limit) + 1, 3), 1000)
             raw = fetch_binance_spot_json(
                 f"/api/v3/klines?symbol={sym}&interval={tf}&limit={req_limit}",
-                timeout=6.0,
+                timeout=8.0,
                 log=logger,
                 context_label=f"lifecycle_replay:{tf}",
             )
@@ -1719,47 +1793,36 @@ def fetch_crypto_replay_bars_since(
     symbol: str,
     *,
     start_ms: int,
-    alert_timeframe: str = "15m",
-    max_pages: int = 3,
+    alert_timeframe: str = "1h",
+    max_pages: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], str, bool]:
-    """Fetch completed Binance Spot bars since `start_ms`, preferring 1m granularity.
+    """Fetch completed Binance Spot **1m** bars since `start_ms` regardless of gap length.
 
-    Falls back transparently to `5m` (>50h gaps, up to ~10.4d) or `alert_timeframe`/`1h`
-    for older gaps so sleep windows never silently miss SL/TP hits.
-    Returns `(bars, tf_used, truncated)`.
+    No fallback to 5m/1h/1d: always paginates `1m` forward in 1,000-bar chunks until
+    caught up to `now_ms` (or `max_pages` if explicitly supplied by a caller).
+    Returns `(bars, "1m", truncated)`.
     """
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    pages = max(1, min(int(max_pages or 3), 6))
-    gap_ms = max(0, now_ms - int(start_ms)) if int(start_ms or 0) > 0 else 0
-    cap_1m_ms = pages * 1000 * 60_000
-    cap_5m_ms = pages * 1000 * 5 * 60_000
-    if int(start_ms or 0) <= 0 or gap_ms <= cap_1m_ms:
-        tf_use = "1m"
-        tf_ms = 60_000
-    elif gap_ms <= cap_5m_ms:
-        tf_use = "5m"
-        tf_ms = 5 * 60_000
-    else:
-        atf = str(alert_timeframe or "15m").strip().lower()
-        tf_use = atf if atf in ("15m", "30m", "1h", "4h", "1d") else "1h"
-        tf_ms = _TF_MINUTES_MAP.get(tf_use, 60) * 60_000
+    tf_use = "1m"
+    tf_ms = 60_000
+    eff_max_pages = max(1, int(max_pages)) if max_pages is not None else None
 
     try:
         bars = fetch_crypto_completed_bars_for_replay(
             symbol,
             tf_use,
-            limit=200,
+            limit=1000,
             start_ms=int(start_ms) if int(start_ms or 0) > 0 else None,
-            max_pages=pages,
+            max_pages=eff_max_pages,
         )
     except TypeError:
         # Backward compatibility with callers/tests stubbing the legacy 3-arg signature
-        bars = fetch_crypto_completed_bars_for_replay(symbol, tf_use, limit=200)
+        bars = fetch_crypto_completed_bars_for_replay(symbol, tf_use, limit=1000)
     if not bars:
         return [], tf_use, False
     truncated = False
     if int(start_ms or 0) > 0:
-        if int(bars[-1]["close_ms"]) < (now_ms - 2 * tf_ms) and len(bars) >= pages * 1000 - 2:
+        if eff_max_pages is not None and int(bars[-1]["close_ms"]) < (now_ms - 2 * tf_ms) and len(bars) >= eff_max_pages * 1000 - 2:
             truncated = True
         if int(bars[0]["open_ms"]) > int(start_ms) + 2 * tf_ms:
             truncated = True
@@ -2284,6 +2347,7 @@ def check_paper_alert(
             alert.get("symbol", ""),
             start_ms=replay_start_ms,
             alert_timeframe=alert_tf,
+            max_pages=None,
         )
     else:
         replay_bars = fetch_market_completed_bars_for_replay(

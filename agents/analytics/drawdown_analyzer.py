@@ -1,15 +1,32 @@
 """
 Drawdown Analyzer over Authoritative Equity Ledger Curve.
 
-Never computes drawdown from raw unreconciled capital-seed cliffs.
+Never computes drawdown from raw unreconciled capital-seed cliffs or malformed
+equity timestamps (e.g. legacy literal `'3'`). Raw points are preserved intact
+by callers and explicitly flagged in `excluded_malformed_points`.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List
 
 
+def is_valid_equity_timestamp(raw_ts: Any, *, allow_empty_seed: bool = False) -> bool:
+    """Return True iff `raw_ts` is a parseable ISO-8601 date/datetime string (or allowed empty seed)."""
+    s = str(raw_ts or "").strip()
+    if not s:
+        return bool(allow_empty_seed)
+    if len(s) < 10:
+        return False
+    try:
+        datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def analyze_drawdown(ledger_curve: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute peak-to-trough drawdown, current drawdown, duration, and underwater series."""
+    """Compute peak-to-trough drawdown, excluding malformed-timestamp points while flagging them."""
     if not ledger_curve:
         return {
             "max_drawdown_inr": 0.0,
@@ -21,11 +38,46 @@ def analyze_drawdown(ledger_curve: List[Dict[str, Any]]) -> Dict[str, Any]:
             "peak_timestamp": "",
             "trough_timestamp": "",
             "longest_dd_trades": 0,
+            "excluded_malformed_count": 0,
+            "excluded_malformed_points": [],
             "underwater_curve": [],
         }
 
-    peak = float(ledger_curve[0].get("equity", 0.0) or 0.0)
-    peak_ts = str(ledger_curve[0].get("timestamp", "") or "")
+    valid_points: List[Dict[str, Any]] = []
+    malformed_points: List[Dict[str, Any]] = []
+    for idx, point in enumerate(ledger_curve):
+        raw_ts = point.get("timestamp") if "timestamp" in point else point.get("time")
+        ev = str(point.get("event_type", "") or "")
+        is_seed = (idx == 0 and ev == "INITIAL_CAPITAL")
+        if is_valid_equity_timestamp(raw_ts, allow_empty_seed=is_seed):
+            valid_points.append(point)
+        else:
+            malformed_points.append({
+                "index": idx,
+                "raw_timestamp": raw_ts,
+                "equity": round(float(point.get("equity", 0.0) or 0.0), 2),
+                "reason": "MALFORMED_TIMESTAMP",
+            })
+
+    if not valid_points:
+        return {
+            "max_drawdown_inr": 0.0,
+            "max_drawdown_pct": 0.0,
+            "current_drawdown_inr": 0.0,
+            "current_drawdown_pct": 0.0,
+            "avg_drawdown_pct": 0.0,
+            "peak_equity": 0.0,
+            "peak_timestamp": "",
+            "trough_timestamp": "",
+            "longest_dd_trades": 0,
+            "excluded_malformed_count": len(malformed_points),
+            "excluded_malformed_points": malformed_points,
+            "underwater_curve": [],
+        }
+
+    first_ts = valid_points[0].get("timestamp") if "timestamp" in valid_points[0] else valid_points[0].get("time")
+    peak = float(valid_points[0].get("equity", 0.0) or 0.0)
+    peak_ts = str(first_ts or "")
     max_dd_inr = 0.0
     max_dd_pct = 0.0
     best_peak_ts = peak_ts
@@ -35,9 +87,9 @@ def analyze_drawdown(ledger_curve: List[Dict[str, Any]]) -> Dict[str, Any]:
     dd_pcts: List[float] = []
     underwater: List[Dict[str, Any]] = []
 
-    for point in ledger_curve:
+    for point in valid_points:
         eq = float(point.get("equity", 0.0) or 0.0)
-        ts = str(point.get("timestamp", "") or "")
+        ts = str((point.get("timestamp") if "timestamp" in point else point.get("time")) or "")
         ev = str(point.get("event_type", "") or "")
 
         if eq >= peak:
@@ -83,5 +135,7 @@ def analyze_drawdown(ledger_curve: List[Dict[str, Any]]) -> Dict[str, Any]:
         "peak_timestamp": best_peak_ts,
         "trough_timestamp": best_trough_ts,
         "longest_dd_trades": longest_dd_len,
+        "excluded_malformed_count": len(malformed_points),
+        "excluded_malformed_points": malformed_points,
         "underwater_curve": underwater,
     }

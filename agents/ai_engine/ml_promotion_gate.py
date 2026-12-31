@@ -33,7 +33,7 @@ def evaluate_model_promotion_gate(
     max_brier: float = MAX_BRIER_SCORE,
     max_log_loss: float = MAX_LOG_LOSS,
     max_ece: float = MAX_ECE,
-    require_net_expectancy: bool = False,
+    require_net_expectancy: bool = True,
     min_brier_skill_score: float = 0.0,
 ) -> Dict[str, Any]:
     """Evaluate model metadata against hard OOS calibration & sample gates."""

@@ -208,27 +208,31 @@ def test_partitioned_slot_buckets_prevent_crypto_starving_nse(tmp_path, monkeypa
     assert buckets["global"]["open"] == 4
     assert buckets["forex"]["open"] == 2
 
-    # Daemon respects separate equity capacity even with full global bucket
-    daemon = AutonomousExecutionDaemon(max_positions=5)
-    daemon.enabled = True
+    # Hard total max_positions cap still holds at 5 (4 global + 1 equity already open).
+    capped_daemon = AutonomousExecutionDaemon(max_positions=5)
+    capped_daemon.enabled = True
     monkeypatch.setattr("agents.execution.runtime_controls.is_trading_halted", lambda: (False, ""))
     monkeypatch.setattr(eng, "_has_correlated_open_position", lambda _s: False)
     now_iso = datetime.now(timezone.utc).isoformat()
-    res = daemon.evaluate_signals(
-        signals=[{
-            "symbol": "TCS",
-            "signal": "LONG",
-            "entry": 3500.0,
-            "stop_loss": 3150.0,
-            "target": 4200.0,
-            "quant_score": 82.0,
-            "confidence": 75.0,
-            "regime": "TRENDING",
-            "timestamp": now_iso,
-        }],
-        current_prices={"TCS": {"close": 3500.0, "atr": 40.0, "timestamp": now_iso}},
-        engine=eng,
-    )
+    tcs_sig = {
+        "symbol": "TCS",
+        "signal": "LONG",
+        "entry": 3500.0,
+        "stop_loss": 3150.0,
+        "target": 4200.0,
+        "quant_score": 82.0,
+        "confidence": 75.0,
+        "regime": "TRENDING",
+        "timestamp": now_iso,
+    }
+    tcs_prices = {"TCS": {"close": 3500.0, "atr": 40.0, "timestamp": now_iso}}
+    assert capped_daemon.evaluate_signals(signals=[tcs_sig], current_prices=tcs_prices, engine=eng) == []
+
+    # With total cap matching partitioned capacity (5 equity + 4 global = 9),
+    # daemon allows TCS into the free equity bucket even when global bucket is full.
+    daemon = AutonomousExecutionDaemon(max_positions=9)
+    daemon.enabled = True
+    res = daemon.evaluate_signals(signals=[tcs_sig], current_prices=tcs_prices, engine=eng)
     assert len(res) == 1
     assert res[0].symbol == "TCS"
 

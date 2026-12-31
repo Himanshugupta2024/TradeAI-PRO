@@ -225,6 +225,7 @@ class LightGBMPredictor:
         target_mode: str = TARGET_MODE_DIRECTION,
         save: bool = True,
         n_total: int | None = None,
+        feature_cols: list[str] | None = None,
     ) -> dict:
         """Fit LightGBM directly from pre-split train/val arrays with train-only imputation."""
         if not MODEL_AVAILABLE:
@@ -272,6 +273,7 @@ class LightGBMPredictor:
                 "reg_lambda":        3.0,
             }
 
+        active_cols = list(feature_cols) if feature_cols is not None else list(FEATURE_COLS_LGBM)
         if LGBM_AVAILABLE:
             model = lgb.LGBMClassifier(
                 **best_params,
@@ -294,7 +296,7 @@ class LightGBMPredictor:
             imp_norm = imp / (imp.sum() + 1e-10)
             self._feature_importance = {
                 col: round(float(imp_norm[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_LGBM[:len(imp_norm)])
+                for i, col in enumerate(active_cols[:len(imp_norm)])
             }
         else:
             model = _RFC(
@@ -307,11 +309,11 @@ class LightGBMPredictor:
             imp = model.feature_importances_
             self._feature_importance = {
                 col: round(float(imp[i]), 6)
-                for i, col in enumerate(FEATURE_COLS_LGBM[:len(imp)])
+                for i, col in enumerate(active_cols[:len(imp)])
             }
 
         self.model = model
-        self.feature_cols = list(FEATURE_COLS_LGBM[:X_tr.shape[1]])
+        self.feature_cols = list(active_cols[:X_tr.shape[1]])
         self.feature_set_version = FEATURE_SET_VERSION
         self.target_mode = target_mode
         self.is_fitted = True
