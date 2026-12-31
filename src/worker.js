@@ -1649,6 +1649,25 @@ export async function handleScheduled(event, env, ctx, fetchFn = fetch, now = ne
           }
         }
       }
+
+      // Central Telegram outbox retry drain + health/ML/risk monitors + scheduled daily/weekly summaries.
+      const notifTickUrl = `${BACKEND_ORIGIN}/api/cron/notifications-tick`;
+      try {
+        const nOpts = {
+          method: "POST",
+          headers: {
+            "User-Agent": "TradeAI-Cloudflare-Cron-NotifTick/1.0",
+            "Accept": "application/json",
+            "X-Cron-Secret": env.CRON_SECRET,
+          },
+        };
+        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+          nOpts.signal = AbortSignal.timeout(20000);
+        }
+        await fetchFn(notifTickUrl, nOpts);
+      } catch (nErr) {
+        console.warn(`[cron] Notifications tick to ${notifTickUrl} non-fatal error:`, nErr);
+      }
     } else {
       console.error(
         "[cron] CRON_SECRET is not configured in Worker environment secrets (run: npx wrangler secret put CRON_SECRET). Authenticated cron refresh skipped."

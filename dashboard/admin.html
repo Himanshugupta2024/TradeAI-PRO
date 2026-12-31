@@ -1158,6 +1158,70 @@
       </div>
     </section>
 
+    <!-- Module: Telegram Notification Center -->
+    <section class="module-section" id="sectionTelegramCenter">
+      <div class="section-hd">
+        <div class="section-hd-left">
+          <span class="section-hd-icon">📡</span>
+          <div>
+            <h3>Telegram Notification Center</h3>
+            <p class="section-hd-sub">Persistent outbox · smart dedup · priority retry queue · dual-chat routing (Trading + System). Read-only commands only.</p>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <button class="btn-action btn-secondary" type="button" onclick="sendTelegramTargetTest('TRADING')">Test Trading Chat</button>
+          <button class="btn-action btn-secondary" type="button" onclick="sendTelegramTargetTest('SYSTEM')">Test System Chat</button>
+          <button class="btn-action btn-secondary" type="button" onclick="loadTelegramCenter()">↻ Refresh</button>
+        </div>
+      </div>
+
+      <div id="tgConnStrip" style="display:flex;flex-wrap:wrap;gap:8px 14px;padding:8px 12px;margin-bottom:10px;border:1px solid var(--border-subtle,rgba(148,163,184,0.18));border-radius:8px;font-size:12px;">
+        <span>Loading Telegram status…</span>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
+        <div class="action-card" style="padding:10px;"><div class="action-info"><p style="margin:0;font-size:11px;opacity:.75;">Sent Today</p><strong id="tgSentToday" style="font-family:var(--font-num,monospace);font-variant-numeric:tabular-nums;font-size:18px;">—</strong></div></div>
+        <div class="action-card" style="padding:10px;"><div class="action-info"><p style="margin:0;font-size:11px;opacity:.75;">Pending Queue</p><strong id="tgPendingQ" style="font-family:var(--font-num,monospace);font-variant-numeric:tabular-nums;font-size:18px;">—</strong></div></div>
+        <div class="action-card" style="padding:10px;"><div class="action-info"><p style="margin:0;font-size:11px;opacity:.75;">Retry Wait</p><strong id="tgRetryQ" style="font-family:var(--font-num,monospace);font-variant-numeric:tabular-nums;font-size:18px;">—</strong></div></div>
+        <div class="action-card" style="padding:10px;"><div class="action-info"><p style="margin:0;font-size:11px;opacity:.75;">Failed / DLQ</p><strong id="tgFailedToday" style="font-family:var(--font-num,monospace);font-variant-numeric:tabular-nums;font-size:18px;">—</strong></div></div>
+        <div class="action-card" style="padding:10px;"><div class="action-info"><p style="margin:0;font-size:11px;opacity:.75;">Dups Blocked</p><strong id="tgDupsBlocked" style="font-family:var(--font-num,monospace);font-variant-numeric:tabular-nums;font-size:18px;">—</strong></div></div>
+      </div>
+
+      <div style="overflow:auto;margin-bottom:12px;border:1px solid var(--border-subtle,rgba(148,163,184,0.16));border-radius:8px;">
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="text-align:left;border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.16));">
+              <th style="padding:7px 8px;">Category</th>
+              <th style="padding:7px 8px;">Channel</th>
+              <th style="padding:7px 8px;">Priority</th>
+              <th style="padding:7px 8px;">Enabled</th>
+              <th style="padding:7px 8px;">Dedup (m)</th>
+              <th style="padding:7px 8px;">Retries</th>
+              <th style="padding:7px 8px;">Save</th>
+            </tr>
+          </thead>
+          <tbody id="tgCatBody"><tr><td colspan="7" style="padding:10px;opacity:.7;">Unlock admin key to load categories.</td></tr></tbody>
+        </table>
+      </div>
+
+      <div style="overflow:auto;border:1px solid var(--border-subtle,rgba(148,163,184,0.16));border-radius:8px;">
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="text-align:left;border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.16));">
+              <th style="padding:7px 8px;">ID</th>
+              <th style="padding:7px 8px;">Category / Symbol</th>
+              <th style="padding:7px 8px;">Status</th>
+              <th style="padding:7px 8px;">Error Class</th>
+              <th style="padding:7px 8px;">Attempts</th>
+              <th style="padding:7px 8px;">Last Error</th>
+              <th style="padding:7px 8px;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="tgOutboxBody"><tr><td colspan="7" style="padding:10px;opacity:.7;">No outbox rows loaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Module: Market Ecosystem & Dynamic Focus Control -->
     <section class="module-section" id="sectionMarketFocus">
       <div class="section-hd">
@@ -1935,6 +1999,7 @@
       if (_telemetryLoopStarted) return;
       _telemetryLoopStarted = true;
       fetchAllTelemetry();
+      loadTelegramCenter();
       loadOperatorPanels();
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
       autoRefreshTimer = setInterval(() => {
@@ -2080,6 +2145,104 @@
         fetchAllTelemetry();
       } catch (e) {
         logMessage(`Section 6A toggle failed: ${e.message}`, 'err');
+      }
+    }
+
+    async function loadTelegramCenter() {
+      if (!adminKey) return;
+      try {
+        const [ov, ob] = await Promise.all([
+          _rawApiCall('/api/admin/telegram/overview', 'GET'),
+          _rawApiCall('/api/admin/telegram/outbox?limit=30', 'GET'),
+        ]);
+        const conn = ov.connection || {};
+        const strip = document.getElementById('tgConnStrip');
+        if (strip) {
+          const ok = conn.enabled && conn.token_set && conn.trading_chat_set;
+          strip.innerHTML =
+            `<span><strong>Bot:</strong> ${ok ? '🟢 CONNECTED' : '🟡 DISABLED/UNCONFIGURED'}</span>` +
+            `<span><strong>Trading Chat:</strong> ${conn.trading_chat_set ? 'SET' : 'MISSING'}</span>` +
+            `<span><strong>System Chat:</strong> ${conn.system_chat_set ? (conn.dual_chat_split ? 'SEPARATE' : 'FALLBACK (SHARED)') : 'MISSING'}</span>` +
+            `<span><strong>Last OK:</strong> ${ov.last_success_at_utc ? escapeHtml(String(ov.last_success_at_utc).replace('T',' ').slice(0,19) + 'Z') : '—'}</span>` +
+            `<span><strong>Last Err:</strong> ${ov.last_error ? escapeHtml(ov.last_error_class + ': ' + ov.last_error.slice(0,80)) : 'None'}</span>`;
+        }
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? 0); };
+        setTxt('tgSentToday', ov.sent_today);
+        setTxt('tgPendingQ', ov.pending_queue);
+        setTxt('tgRetryQ', ov.retry_wait_queue);
+        setTxt('tgFailedToday', ov.failed_today);
+        setTxt('tgDupsBlocked', ov.suppressed_duplicates_today);
+
+        const cats = (ov.config && ov.config.categories) ? Object.values(ov.config.categories) : [];
+        const catBody = document.getElementById('tgCatBody');
+        if (catBody) {
+          catBody.innerHTML = cats.map((c) => {
+            const cn = escapeHtml(c.category);
+            return `<tr style="border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.1));">
+              <td style="padding:6px 8px;"><code>${cn}</code></td>
+              <td style="padding:6px 8px;">${escapeHtml(c.channel)} (${escapeHtml(c.chat_target)})</td>
+              <td style="padding:6px 8px;">${escapeHtml(c.priority)}</td>
+              <td style="padding:6px 8px;"><input type="checkbox" id="tgEn_${cn}" ${c.enabled ? 'checked' : ''} /></td>
+              <td style="padding:6px 8px;"><input type="number" id="tgDd_${cn}" value="${Number(c.dedup_minutes)}" min="0" max="10080" style="width:72px;font-family:var(--font-num,monospace);" /></td>
+              <td style="padding:6px 8px;"><input type="number" id="tgRt_${cn}" value="${Number(c.max_attempts)}" min="1" max="10" style="width:52px;font-family:var(--font-num,monospace);" /></td>
+              <td style="padding:6px 8px;"><button type="button" class="btn-action btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="saveTelegramCategory('${cn}')">Save</button></td>
+            </tr>`;
+          }).join('') || '<tr><td colspan="7" style="padding:10px;opacity:.7;">No categories found.</td></tr>';
+        }
+
+        const outBody = document.getElementById('tgOutboxBody');
+        const items = (ob && Array.isArray(ob.items)) ? ob.items : [];
+        if (outBody) {
+          outBody.innerHTML = items.map((r) => {
+            const canRetry = ['FAILED_PERMANENT', 'DEAD_LETTER', 'RETRY_WAIT'].includes(String(r.status || ''));
+            return `<tr style="border-bottom:1px solid var(--border-subtle,rgba(148,163,184,0.1));">
+              <td style="padding:6px 8px;font-family:var(--font-num,monospace);">#${Number(r.id)}</td>
+              <td style="padding:6px 8px;"><strong>${escapeHtml(r.category)}</strong> · ${escapeHtml(r.symbol)}</td>
+              <td style="padding:6px 8px;">${escapeHtml(r.status)}</td>
+              <td style="padding:6px 8px;">${escapeHtml(r.error_class || 'NONE')}</td>
+              <td style="padding:6px 8px;font-family:var(--font-num,monospace);">${Number(r.attempts)}/${Number(r.max_attempts)}</td>
+              <td style="padding:6px 8px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(r.last_error || '')}">${escapeHtml(r.last_error || '—')}</td>
+              <td style="padding:6px 8px;">${canRetry ? `<button type="button" class="btn-action btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="retryTelegramOutboxItem(${Number(r.id)})">Retry</button>` : '—'}</td>
+            </tr>`;
+          }).join('') || '<tr><td colspan="7" style="padding:10px;opacity:.7;">Outbox is empty.</td></tr>';
+        }
+      } catch (e) {
+        logMessage(`Telegram center load failed: ${e.message}`, 'err');
+      }
+    }
+
+    async function saveTelegramCategory(cat) {
+      const en = Boolean(document.getElementById(`tgEn_${cat}`)?.checked);
+      const dd = Number(document.getElementById(`tgDd_${cat}`)?.value || 0);
+      const rt = Number(document.getElementById(`tgRt_${cat}`)?.value || 1);
+      try {
+        await _rawApiCall('/api/admin/telegram/config', 'POST', {
+          categories: { [cat]: { enabled: en, dedup_minutes: dd, max_attempts: rt } }
+        });
+        logMessage(`Saved Telegram policy for ${cat} (enabled=${en}, dedup=${dd}m, retries=${rt}).`, 'ok');
+        await loadTelegramCenter();
+      } catch (e) {
+        logMessage(`Save ${cat} failed: ${e.message}`, 'err');
+      }
+    }
+
+    async function retryTelegramOutboxItem(id) {
+      try {
+        const res = await _rawApiCall(`/api/admin/telegram/outbox/${Number(id)}/retry`, 'POST');
+        logMessage(`Manual retry #${id}: ${res.status || 'done'}`, res.sent ? 'ok' : 'warn');
+        await loadTelegramCenter();
+      } catch (e) {
+        logMessage(`Retry #${id} failed: ${e.message}`, 'err');
+      }
+    }
+
+    async function sendTelegramTargetTest(target) {
+      try {
+        const res = await _rawApiCall('/api/admin/telegram/test', 'POST', { target });
+        logMessage(`Telegram test (${target}): ${res.status || res.reason || 'done'}`, res.sent ? 'ok' : 'warn');
+        await loadTelegramCenter();
+      } catch (e) {
+        logMessage(`Telegram test (${target}) failed: ${e.message}`, 'err');
       }
     }
 

@@ -1390,6 +1390,133 @@ async def login_shoonya_feed(payload: ShoonyaFeedLoginRequest):
     return {"status": "ok", **res}
 
 
+# ── Telegram Command Center (Admin + Cron) ────────────────────────────────────
+class TelegramConfigUpdateRequest(BaseModel):
+    model_config = {"extra": "allow"}
+    daily_summary_ist: Optional[str] = None
+    weekly_summary_day: Optional[int] = None
+    weekly_summary_ist: Optional[str] = None
+    incident_reminder_minutes: Optional[int] = None
+    retention_sent_days: Optional[int] = None
+    min_dispatch_interval_ms: Optional[int] = None
+    categories: Optional[Dict[str, Any]] = None
+
+
+class TelegramTargetTestRequest(BaseModel):
+    target: str = "TRADING"  # TRADING | SYSTEM
+
+
+@router.post("/api/cron/notifications-tick")
+async def cron_notifications_tick(x_cron_secret: Optional[str] = Header(None)):
+    """Cloudflare Worker cron hook: drain outbox retries, run health monitors & scheduled summaries."""
+    import hmac
+
+    configured_secret = os.getenv("CRON_SECRET", "").strip()
+    if not configured_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="CRON_SECRET not configured — notifications tick disabled (fail-closed)",
+        )
+    if not x_cron_secret or not hmac.compare_digest(x_cron_secret, configured_secret):
+        raise HTTPException(status_code=403, detail="Invalid cron authorization secret")
+
+    def _run_tick() -> Dict[str, Any]:
+        from agents.notifications.monitors import run_all_health_monitors
+        from agents.notifications.notifier import dispatch_due_outbox, prune_old_outbox
+        from agents.notifications.reports import maybe_enqueue_scheduled_reports
+
+        monitors = run_all_health_monitors(dispatch_now=False)
+        reports = maybe_enqueue_scheduled_reports(dispatch_now=False)
+        # Keep cron drain safely under Cloudflare Worker's 20s fetch timeout; backlog carries to next tick.
+        dispatched = dispatch_due_outbox(limit=6, max_seconds=10.0)
+        pruned = prune_old_outbox()
+        return {
+            "status": "ok",
+            "dispatched": dispatched,
+            "monitors": monitors,
+            "reports": {k: (v.get("status") if isinstance(v, dict) else None) for k, v in reports.items()},
+            "pruned_rows": pruned,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    return await asyncio.to_thread(_run_tick)
+
+
+@router.get("/api/admin/telegram/overview", dependencies=[Depends(require_admin)])
+async def admin_telegram_overview(response: Response):
+    """Non-secret Telegram Command Center metrics, open incidents, and category settings."""
+    from agents.notifications.notifier import get_telegram_metrics
+
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    return await asyncio.to_thread(get_telegram_metrics)
+
+
+@router.get("/api/admin/telegram/outbox", dependencies=[Depends(require_admin)])
+async def admin_telegram_outbox(
+    response: Response,
+    status: str = Query(default=""),
+    channel: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    """Paginated outbox & failure inspection (zero tokens or raw chat IDs)."""
+    from agents.notifications.notifier import list_outbox_items
+
+    response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    items = await asyncio.to_thread(list_outbox_items, status=status, channel=channel, limit=limit)
+    return {"status": "ok", "count": len(items), "items": items}
+
+
+@router.post("/api/admin/telegram/config", dependencies=[Depends(require_admin)])
+async def admin_telegram_update_config(payload: TelegramConfigUpdateRequest):
+    """Persist validated non-secret Telegram category toggles, dedup windows & retry caps."""
+    from agents.notifications.config import save_runtime_config
+
+    updates = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
+    ok, msg, cfg = await asyncio.to_thread(save_runtime_config, updates)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "ok", "message": msg, "config": cfg}
+
+
+@router.post("/api/admin/telegram/outbox/{outbox_id}/retry", dependencies=[Depends(require_admin)])
+async def admin_telegram_retry_item(outbox_id: int):
+    """Manually re-queue and retry a single outbox notification item."""
+    from agents.notifications.notifier import retry_outbox_item
+
+    res = await asyncio.to_thread(retry_outbox_item, outbox_id, True)
+    if res.get("status") == "NOT_FOUND":
+        raise HTTPException(status_code=404, detail=res.get("message", "Outbox item not found"))
+    return {"status": "ok" if res.get("sent") else res.get("status", "retry_wait"), **res}
+
+
+@router.post("/api/admin/telegram/test", dependencies=[Depends(require_admin)])
+async def admin_telegram_target_test(payload: TelegramTargetTestRequest):
+    """Send a test card through the persistent outbox to Trading or System chat."""
+    from agents.notifications.formatters import format_test_card_html
+    from agents.notifications.notifier import compute_event_id, enqueue_notification
+
+    tgt = str(payload.target or "TRADING").strip().upper()
+    if tgt not in ("TRADING", "SYSTEM"):
+        raise HTTPException(status_code=400, detail="target must be TRADING or SYSTEM")
+
+    res = await asyncio.to_thread(
+        enqueue_notification,
+        category="TEST_ALERT",
+        event_id=compute_event_id(("TEST", tgt, datetime.now(timezone.utc).isoformat())),
+        dedup_key="",
+        channel="SYSTEM_HEALTH" if tgt == "SYSTEM" else "TRADING",
+        chat_target=tgt,
+        priority="MEDIUM",
+        symbol="TEST",
+        title=f"Connection Test ({tgt})",
+        body_html=format_test_card_html(tgt),
+        dispatch_now=True,
+        force_enabled=True,
+        cooldown_minutes=0,
+    )
+    return {"status": "ok" if res.get("sent") else res.get("status", "error"), "target": tgt, **res}
+
+
 # ── Admin Web Console ─────────────────────────────────────────────────────────
 @router.api_route("/admin", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/admin/", methods=["GET", "HEAD"], include_in_schema=False)

@@ -500,7 +500,11 @@ async function runTests() {
       at(12, 0)
     );
 
-    assert.strictEqual(refreshCalls.length, 3, 'keep-warm ping + market refresh + session-radar tick');
+    assert.strictEqual(refreshCalls.length, 4, 'keep-warm ping + market refresh + session-radar tick + notifications tick');
+    const notifTickCall = refreshCalls.find((c) => String(c.url).includes('/api/cron/notifications-tick'));
+    assert.ok(notifTickCall, 'must trigger /api/cron/notifications-tick');
+    assert.strictEqual(notifTickCall.options.method, 'POST');
+    assert.strictEqual(notifTickCall.options.headers['X-Cron-Secret'], 'test-secret-123');
     const cronCall = refreshCalls.find((c) => String(c.url).includes('/api/cron/refresh'));
     assert.ok(cronCall, 'must trigger /api/cron/refresh');
     assert.strictEqual(cronCall.options.method, 'POST');

@@ -1572,17 +1572,19 @@ def manual_close_paper_alert(
     sym = str(alert.get("symbol") or "")
     d = str(alert.get("direction") or "LONG").upper()
     exit_ev: Optional[Dict[str, Any]] = None
+    cancel_ev: Optional[Dict[str, Any]] = None
     if st == "PENDING":
         alert["status"] = "CANCELLED"
         alert["remaining_pct"] = 0
         alert["points_booked"] = 0.0
         alert["updated_at"] = ts
-        alert["events"].append({
+        cancel_ev = {
             "type": "CANCELLED",
             "price": float(alert["entry"]),
             "message": f"{sym} {d} pending setup cancelled before entry (paper).",
             "timestamp": ts,
-        })
+        }
+        alert["events"].append(cancel_ev)
         alert["feedback_status"] = "SKIPPED_CANCELLED"
     else:
         px = float(exit_price) if (exit_price is not None and float(exit_price) > 0) else None
@@ -1625,6 +1627,22 @@ def manual_close_paper_alert(
         _save_alerts(alerts)
     if exit_ev is not None:
         _maybe_push_lifecycle_events_to_telegram(alert, [exit_ev])
+    elif cancel_ev is not None:
+        try:
+            from agents.notifications.monitors import notify_setup_invalidated
+
+            notify_setup_invalidated(
+                symbol=sym,
+                market=str(alert.get("market") or "GLOBAL"),
+                direction=d,
+                timeframe=str(alert.get("timeframe") or ""),
+                trade_id=str(alert.get("id") or ""),
+                reason=str(cancel_ev.get("message") or "Pending setup cancelled before entry"),
+                entry=alert.get("entry"),
+                sl=alert.get("current_sl") or alert.get("original_sl"),
+            )
+        except Exception as exc:
+            logger.debug("[SignalLifecycle] Cancelled setup Telegram notify skipped: %s", exc)
     return alert, "OK"
 
 
@@ -1655,12 +1673,13 @@ def move_alert_sl_to_breakeven(alert_id: str) -> Tuple[Optional[Dict[str, Any]],
     alert["current_sl"] = round(float(new_sl), 8)
     alert["breakeven_active"] = True
     alert["updated_at"] = ts
-    alert["events"].append({
+    sl_ev = {
         "type": "SL_MOVED_BE",
         "price": alert["current_sl"],
         "message": f"{alert.get('symbol', '')} SL moved manually to fee-adjusted BE {_fmt_px(alert['current_sl'])} (paper).",
         "timestamp": ts,
-    })
+    }
+    alert["events"].append(sl_ev)
     with _LOCK:
         alerts = _load_alerts()
         for i, a in enumerate(alerts):
@@ -1668,6 +1687,7 @@ def move_alert_sl_to_breakeven(alert_id: str) -> Tuple[Optional[Dict[str, Any]],
                 alerts[i] = alert
                 break
         _save_alerts(alerts)
+    _maybe_push_lifecycle_events_to_telegram(alert, [sl_ev])
     return alert, "OK"
 
 

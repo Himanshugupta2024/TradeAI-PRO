@@ -2334,12 +2334,14 @@ def dispatch_session_radar_side_effects(
             tg_res = send_session_radar_batch(eligible, dedup_minutes=dd_min, tracked_ids=tracked_ids)
             result["sent"] = int(tg_res.get("sent") or 0)
             result["skipped_dedup"] = int(tg_res.get("skipped_dedup") or 0)
+            outbox_owned = bool(tg_res.get("outbox_managed"))
             if tg_res.get("errors"):
                 result["errors"].extend(tg_res["errors"])
-                result["tg_retry_enqueued"] = enqueue_tg_retry(eligible, tracked_ids=tracked_ids, error=str(tg_res["errors"][0]))
-                _update_scanner_health(telegram_last_status="error_queued")
+                if not outbox_owned:
+                    result["tg_retry_enqueued"] = enqueue_tg_retry(eligible, tracked_ids=tracked_ids, error=str(tg_res["errors"][0]))
+                _update_scanner_health(telegram_last_status="outbox_managed" if outbox_owned else "error_queued")
             else:
-                _update_scanner_health(telegram_last_status="ok")
+                _update_scanner_health(telegram_last_status="outbox_queued" if (outbox_owned and result["sent"] == 0) else "ok")
         except Exception as tg_exc:
             err_s = str(tg_exc)[:120]
             result["errors"].append(f"telegram: {err_s}")

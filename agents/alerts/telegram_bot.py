@@ -241,7 +241,25 @@ def send_signal_alert(
             text += f" | RSI: <b>{rsi:.1f}</b>"
         text += "\n"
 
-    text += f"⏰ {now}"
+    text += f"⏰ {now}\n<i>PAPER TRADING ONLY — not financial advice</i>"
+
+    # Route through Central Notification Engine outbox in production; keep legacy _send_message fallback in tests.
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            from agents.notifications.notifier import compute_event_id, enqueue_notification
+
+            res = enqueue_notification(
+                category="SIGNAL_ALERT",
+                event_id=compute_event_id(("DAEMON_SIG", symbol, direction, round(float(entry or 0.0), 4), now[:12])),
+                dedup_key=f"DAEMON_{symbol}_{direction}",
+                symbol=str(symbol or "GLOBAL").upper(),
+                title=f"{direction} Signal — {symbol}",
+                body_html=text,
+                dispatch_now=True,
+            )
+            return bool(res.get("sent") or res.get("queued"))
+        except Exception as exc:
+            log.debug("Central notifier fallback in telegram_bot.send_signal_alert: %s", exc)
 
     return _send_message(text)
 

@@ -20,19 +20,18 @@ from agents.notifications import telegram_alerts as tg
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_COMMANDS = ("/help", "/price", "/pnl", "/alerts", "/radar", "/status")
+SUPPORTED_COMMANDS = ("/help", "/status", "/portfolio", "/risk", "/today", "/radar", "/alerts", "/pnl", "/price")
+_MUTATING_BLOCKED = {"/buy", "/sell", "/trade", "/execute", "/close", "/cancel", "/reset", "/config", "/set", "/delete", "/kill", "/toggle"}
 
 
 def _allowed_chat_ids() -> set[str]:
-    allowed: set[str] = set()
-    primary = (tg._CHAT_ID or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
-    if primary:
-        allowed.add(primary)
-    extra = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "")
-    for part in extra.split(","):
-        s = part.strip()
-        if s:
-            allowed.add(s)
+    from agents.notifications.config import get_all_authorized_chat_ids
+
+    allowed = get_all_authorized_chat_ids()
+    # Preserve compatibility with monkeypatched tg._CHAT_ID in existing unit tests
+    patched_chat = (getattr(tg, "_CHAT_ID", "") or "").strip()
+    if patched_chat:
+        allowed.add(patched_chat)
     return allowed
 
 
@@ -236,16 +235,96 @@ def _cmd_radar() -> str:
     return "\n".join(lines)
 
 
+def _cmd_portfolio() -> str:
+    """Read-only authoritative Net Ledger portfolio summary (never uses cached dashboard stats)."""
+    try:
+        from agents.analytics.equity_ledger import build_equity_ledger
+        from agents.execution.paper_trading import PaperTradingEngine
+
+        eng = PaperTradingEngine()
+        closed = list(eng.get_history(limit=2000) or [])
+        led = build_equity_ledger(
+            initial_capital=float(getattr(eng, "initial_capital", 100000.0) or 100000.0),
+            closed_trades=closed,
+            capital_events=getattr(eng, "capital_events", None),
+            unrealized_pnl=0.0,
+        )
+        open_n = len(getattr(eng, "open_trades", None) or [])
+        return (
+            "TradeAI PRO · Paper Portfolio (Authoritative Ledger)\n"
+            f"Cash Equity: ₹{float(led['cash_equity']):,.2f}\n"
+            f"Initial Seed: ₹{float(led['initial_capital']):,.2f}\n"
+            f"Net Realized P&L: ₹{float(led['net_realized_pnl']):+,.2f} (Costs: ₹{float(led['total_costs']):,.2f})\n"
+            f"Open Positions: {open_n} | Closed Trades: {len(closed)}\n"
+            "Paper trading only — unrealized MTM viewable on dashboard."
+        )
+    except Exception as exc:
+        logger.debug("[TG Cmd] /portfolio failed: %s", exc)
+        return "Paper Portfolio DB unavailable right now."
+
+
+def _cmd_risk() -> str:
+    """Read-only risk engine state summary."""
+    try:
+        from agents.execution.paper_trading import PaperTradingEngine
+
+        eng = PaperTradingEngine()
+        rs = eng.get_risk_state() if hasattr(eng, "get_risk_state") else {}
+        open_n = len(getattr(eng, "open_trades", None) or [])
+        max_n = int(rs.get("max_open_positions") or 5)
+        heat_pct = float(eng.get_portfolio_heat_pct() * 100.0) if hasattr(eng, "get_portfolio_heat_pct") else 0.0
+        dd_pct = float(rs.get("drawdown_pct") or 0.0)
+        cb = bool(rs.get("circuit_breaker_active", False))
+        cl = int(rs.get("consecutive_losses") or 0)
+        cap_flag = " [OVER CAP]" if open_n > max_n else ""
+        return (
+            "TradeAI PRO · Risk State (Paper Only)\n"
+            f"Circuit Breaker: {'ACTIVE (HALTED)' if cb else 'OFF'}\n"
+            f"Open Positions: {open_n}/{max_n}{cap_flag}\n"
+            f"Portfolio Heat: {heat_pct:.2f}% | Drawdown: {dd_pct:.2f}%\n"
+            f"Consecutive Losses Today: {cl}/3\n"
+            "Read-only — risk limits cannot be edited via Telegram."
+        )
+    except Exception as exc:
+        logger.debug("[TG Cmd] /risk failed: %s", exc)
+        return "Risk engine state unavailable right now."
+
+
+def _cmd_today() -> str:
+    """Read-only IST today summary from authoritative ledger."""
+    try:
+        from agents.notifications.reports import build_period_summary
+
+        rep = build_period_summary(kind="DAILY")
+        perf = rep["performance"]
+        eq = rep["equity"]
+        sh = rep["system_health"]
+        return (
+            f"TradeAI PRO · Today ({rep['period_label']})\n"
+            f"Ledger Equity: ₹{eq['ledger_equity']:,.2f} | Open: {eq['open_positions']}\n"
+            f"Closed Today: {perf['closed_trades']} ({perf['wins']}W/{perf['losses']}L/{perf['breakevens']}BE)\n"
+            f"Gross: ₹{perf['gross_pnl']:+,.2f} | Costs: -₹{perf['total_costs']:,.2f} | Net: ₹{perf['net_pnl']:+,.2f}\n"
+            f"ML: {sh['ml_status']} | Open Incidents: {sh['open_incidents']}\n"
+            "Paper trading only — not financial advice."
+        )
+    except Exception as exc:
+        logger.debug("[TG Cmd] /today failed: %s", exc)
+        return "Today summary unavailable right now."
+
+
 def _cmd_help() -> str:
     return (
-        "TradeAI PRO Bot Commands (Paper-Only)\n"
-        "/price BTC       - Live Binance Spot or delayed NSE/FX price\n"
-        "/radar           - Latest cached Session Radar setups & session clock\n"
-        "/pnl             - Paper lifecycle Gross R / Net R* summary\n"
+        "TradeAI PRO Bot Commands (Read-Only · Paper-Only)\n"
+        "/status          - System, market focus, ML gate & alert status\n"
+        "/portfolio       - Authoritative Net Ledger equity & positions\n"
+        "/risk            - Circuit breaker, heat, drawdown & loss halt\n"
+        "/today           - Today's IST realized Net P&L & health\n"
+        "/radar           - Latest cached Session Radar setups\n"
         "/alerts          - Active PENDING / ACTIVE / TP1_HIT setups\n"
-        "/status          - Market focus, learning counts & alert status\n"
+        "/pnl             - Paper lifecycle Gross R / Net R* summary\n"
+        "/price BTC       - Live Binance Spot or delayed NSE/FX quote\n"
         "/help            - Show this command menu\n\n"
-        "Research & paper trading only. Not SEBI-registered or investment advice."
+        "Strictly read-only. Trade execution & config changes are blocked on Telegram."
     )
 
 
@@ -258,6 +337,8 @@ def handle_telegram_command(raw_text: str) -> Optional[str]:
     cmd = parts[0].split("@", 1)[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
 
+    if cmd in _MUTATING_BLOCKED:
+        return f"Command {cmd} is blocked. Telegram commands are strictly read-only (paper-trading safety)."
     if cmd in ("/help", "/start"):
         return _cmd_help()
     if cmd == "/price":
@@ -270,6 +351,12 @@ def handle_telegram_command(raw_text: str) -> Optional[str]:
         return _cmd_radar()
     if cmd == "/status":
         return _cmd_status()
+    if cmd == "/portfolio":
+        return _cmd_portfolio()
+    if cmd == "/risk":
+        return _cmd_risk()
+    if cmd == "/today":
+        return _cmd_today()
     return f"Unknown command: {cmd}. Send /help for available commands."
 
 

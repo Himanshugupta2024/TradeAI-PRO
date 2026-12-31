@@ -823,5 +823,56 @@ class NewsArchiveItem(Base):
     )
 
 
+class NotificationOutbox(Base):
+    """Persistent, idempotent Telegram notification outbox (additive; zero ALTER on legacy log)."""
+    __tablename__ = "notification_outbox"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_id = Column(String(96), nullable=False, unique=True, index=True)
+    dedup_key = Column(String(160), nullable=False, default="", index=True)
+    channel = Column(String(32), nullable=False, default="TRADING", index=True)
+    category = Column(String(48), nullable=False, default="GENERAL", index=True)
+    priority = Column(String(16), nullable=False, default="MEDIUM")
+    priority_rank = Column(Integer, nullable=False, default=3, index=True)  # 1=CRITICAL..4=LOW
+    chat_target = Column(String(16), nullable=False, default="TRADING")     # TRADING|SYSTEM
+    symbol = Column(String(40), nullable=False, default="", index=True)
+    trade_id = Column(String(64), nullable=False, default="")
+    title = Column(String(160), nullable=False, default="")
+    body_html = Column(Text, nullable=False, default="")
+    reply_markup_json = Column(Text, nullable=True)
+    attach_snapshot_json = Column(Text, nullable=True)  # JSON metadata only; never raw PNG blobs
+    status = Column(String(32), nullable=False, default="PENDING", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_retry_at_utc = Column(DateTime(timezone=True), nullable=True, index=True)
+    last_error = Column(String(300), nullable=False, default="")
+    error_class = Column(String(24), nullable=False, default="NONE")  # TRANSIENT|RATE_LIMIT|PERMANENT|CONFIG|NONE
+    telegram_message_id = Column(String(32), nullable=True)
+    created_at_utc = Column(DateTime(timezone=True), nullable=False, index=True)
+    sent_at_utc = Column(DateTime(timezone=True), nullable=True, index=True)
+    updated_at_utc = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("idx_notif_outbox_due", "status", "priority_rank", "next_retry_at_utc"),
+        Index("idx_notif_outbox_cat_ts", "category", "created_at_utc"),
+    )
+
+
+class AlertIncidentState(Base):
+    """Tracks OPEN/RESOLVED system, feed, and ML incidents for 1-alert + 1-recovery dedup."""
+    __tablename__ = "alert_incident_state"
+
+    incident_key = Column(String(120), primary_key=True)
+    channel = Column(String(32), nullable=False, default="SYSTEM_HEALTH")
+    category = Column(String(48), nullable=False, default="SYSTEM_HEALTH")
+    state = Column(String(16), nullable=False, default="OPEN", index=True)  # OPEN|RESOLVED
+    last_summary = Column(Text, nullable=False, default="")
+    suppressed_count = Column(Integer, nullable=False, default=0)
+    opened_at_utc = Column(DateTime(timezone=True), nullable=False)
+    last_notified_at_utc = Column(DateTime(timezone=True), nullable=False)
+    resolved_at_utc = Column(DateTime(timezone=True), nullable=True)
+
+
+
 
 

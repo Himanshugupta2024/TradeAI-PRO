@@ -278,6 +278,34 @@ def get_market_news_intelligence(
         news_available=news_available and norm["fresh_count"] > 0,
     )
 
+    if raw_items_override is None and as_of_utc is None and (
+        event_risk.get("action") == "EVENT_BLACKOUT" or str(event_risk.get("impact") or "").upper() == "CRITICAL"
+    ):
+        import os as _os
+
+        if not _os.getenv("PYTEST_CURRENT_TEST") or _os.getenv("TELEGRAM_USE_OUTBOX_IN_TESTS") == "1":
+            try:
+                from agents.notifications.monitors import notify_news_risk
+
+                active_evs = event_risk.get("active_events") or []
+                breaking = event_risk.get("breaking_hits") or []
+                top_headline = ""
+                if active_evs and isinstance(active_evs[0], dict):
+                    top_headline = str(active_evs[0].get("title") or "").strip()
+                elif breaking and isinstance(breaking[0], dict):
+                    top_headline = str(breaking[0].get("headline") or breaking[0].get("title") or "").strip()
+                if not top_headline:
+                    top_headline = str(event_risk.get("reason") or "Critical event blackout").strip()
+                notify_news_risk(
+                    symbol=sym_u or mkt_u,
+                    market=mkt_u,
+                    headline=top_headline[:220],
+                    impact=str(event_risk.get("impact") or "CRITICAL").upper(),
+                    dispatch_now=False,
+                )
+            except Exception as _nr_exc:
+                logger.debug("[NewsEngine] notify_news_risk skipped: %s", _nr_exc)
+
     archive_status = "SKIPPED_OVERRIDE"
     if raw_items_override is None and as_of_utc is None:
         try:
