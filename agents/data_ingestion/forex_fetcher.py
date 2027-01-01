@@ -31,6 +31,9 @@ _IST = ZoneInfo("Asia/Kolkata")
 
 # ── In-memory caches ─────────────────────────────────────────────────────────
 _fx_lock = threading.RLock()
+_rates_refresh_lock = threading.Lock()
+_last_rates_attempt_ts: float = 0.0
+_RATES_FAILURE_COOLDOWN_SEC: float = 60.0
 _ohlcv_cache: dict[tuple[str, str], dict] = {}
 _rate_cache: dict[str, dict] = {}
 _currency_strength_cache: dict = {"data": None, "fetched_at": 0.0}
@@ -410,19 +413,29 @@ def _fetch_ohlcv_yfinance(symbol: str, interval: str, outputsize: int = 200) -> 
 
 
 def _fetch_rates_yfinance_batch(symbols: list[str]) -> dict[str, float]:
-    """Fetch live rates via direct Yahoo Chart v8 first (avoids yfinance SQLite tz-cache bugs)."""
+    """Fetch live rates via parallel Yahoo Chart v8 quotes first (fast, avoids sequential hangs)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     results: dict[str, float] = {}
     valid_map = {s: _SYMBOL_YF_MAP[s] for s in symbols if s in _SYMBOL_YF_MAP}
     if not valid_map:
         return results
 
     now_ts = time.time()
-    for sym, ticker in valid_map.items():
-        q = _fetch_yahoo_chart_v8_quote(sym, ticker)
-        if q and float(q.get("price") or 0.0) > 0:
-            px = float(q["price"])
-            results[sym] = px
-            _rate_cache[sym] = {"rate": px, "fetched_at": now_ts}
+    workers = min(5, max(1, len(valid_map)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {pool.submit(_fetch_yahoo_chart_v8_quote, sym, ticker): sym for sym, ticker in valid_map.items()}
+        for fut in as_completed(futs):
+            sym = futs[fut]
+            try:
+                q = fut.result(timeout=6.0)
+                if q and float(q.get("price") or 0.0) > 0:
+                    px = float(q["price"])
+                    results[sym] = px
+                    with _fx_lock:
+                        _rate_cache[sym] = {"rate": px, "fetched_at": now_ts}
+            except Exception:
+                pass
 
     missing = {s: t for s, t in valid_map.items() if s not in results}
     if not missing:
@@ -431,7 +444,7 @@ def _fetch_rates_yfinance_batch(symbols: list[str]) -> dict[str, float]:
     tickers = list(missing.values())
     try:
         import yfinance as yf
-        data = yf.download(tickers, period="1d", interval="5m", progress=False)
+        data = yf.download(tickers, period="1d", interval="5m", progress=False, timeout=6, threads=False)
         if not data.empty and "Close" in data.columns:
             close_data = data["Close"]
             for sym, ticker in missing.items():
@@ -441,7 +454,8 @@ def _fetch_rates_yfinance_batch(symbols: list[str]) -> dict[str, float]:
                         last_c = float(c_series.iloc[-1])
                         if last_c > 0:
                             results[sym] = last_c
-                            _rate_cache[sym] = {"rate": last_c, "fetched_at": now_ts}
+                            with _fx_lock:
+                                _rate_cache[sym] = {"rate": last_c, "fetched_at": now_ts}
                 except Exception:
                     pass
     except Exception as e:
@@ -705,65 +719,115 @@ def _fetch_rate_batch(symbols: list[str], rates: dict[str, float]) -> None:
 
 
 def get_all_forex_rates() -> dict[str, float]:
-    """Fetch live rates for all FOREX_SYMBOLS with zero missing rates."""
-    global _last_rates_source
+    """Fetch live rates for all FOREX_SYMBOLS with single-flight coalescing and cooldown backoff."""
+    global _last_rates_source, _last_rates_attempt_ts
     symbols = settings.FOREX_SYMBOLS
-    rates: dict[str, float] = {}
 
-    with _fx_lock:
-        for sym in symbols:
-            cached = _rate_cache.get(sym)
-            rates[sym] = cached["rate"] if cached else 0.0
+    def _snapshot() -> tuple[dict[str, float], list[str]]:
+        snap: dict[str, float] = {}
+        stale_syms: list[str] = []
+        now_local = time.time()
+        with _fx_lock:
+            for sym in symbols:
+                cached = _rate_cache.get(sym)
+                snap[sym] = cached["rate"] if cached else 0.0
+                if (
+                    sym not in _rate_cache
+                    or snap[sym] <= 0
+                    or (now_local - _rate_cache[sym]["fetched_at"]) / 60 >= settings.FOREX_RATE_REFRESH_MIN
+                ):
+                    stale_syms.append(sym)
+        return snap, stale_syms
 
-        now_ts = time.time()
-        stale = [
-            sym for sym in symbols
-            if sym not in _rate_cache
-            or rates[sym] <= 0
-            or (now_ts - _rate_cache[sym]["fetched_at"]) / 60 >= settings.FOREX_RATE_REFRESH_MIN
-        ]
+    rates, stale = _snapshot()
     if not stale:
         _last_rates_source = "cache"
         return rates
 
-    # Fast single batch fetch for all stale pairs (zero-cost keyless yfinance first)
-    batch_rates = _fetch_rates_yfinance_batch(stale)
-    rates.update(batch_rates)
-    used_yf = bool(batch_rates)
-    used_td = False
+    # Cooldown guard: avoid hammering upstream Yahoo/Twelve Data during holiday or outage
+    now_ts = time.time()
+    if _last_rates_attempt_ts > 0 and (now_ts - _last_rates_attempt_ts) < _RATES_FAILURE_COOLDOWN_SEC:
+        _last_rates_source = "cache" if any(v > 0 for v in rates.values()) else "unavailable"
+        return rates
 
-    # For any remaining unresolved pairs, try Twelve Data fallback batch
-    remaining = [s for s in symbols if rates.get(s, 0.0) <= 0]
-    if remaining and not is_twelve_data_backed_off():
-        before_rem = {s: rates.get(s, 0.0) for s in remaining}
-        _BATCH_SIZE = 7
-        for i in range(0, len(remaining), _BATCH_SIZE):
-            chunk = remaining[i : i + _BATCH_SIZE]
-            _fetch_rate_batch(chunk, rates)
-        used_td = any(rates.get(s, 0.0) > 0 and before_rem.get(s, 0.0) <= 0 for s in remaining)
+    # Single-flight lock: concurrent /api/forex/rates callers reuse cached snapshot instead of stampeding
+    acquired = _rates_refresh_lock.acquire(blocking=False)
+    if not acquired:
+        _last_rates_source = "cache" if any(v > 0 for v in rates.values()) else "unavailable"
+        return rates
 
-    if used_yf and used_td:
-        _last_rates_source = "mixed"
-    elif used_yf:
-        _last_rates_source = "yfinance"
-    elif used_td:
-        _last_rates_source = "twelve_data"
-    elif any(v > 0 for v in rates.values()):
-        _last_rates_source = "cache"
-    else:
-        _last_rates_source = "unavailable"
+    try:
+        rates, stale = _snapshot()
+        if not stale:
+            _last_rates_source = "cache"
+            return rates
+        _last_rates_attempt_ts = time.time()
 
-    return rates
+        batch_rates = _fetch_rates_yfinance_batch(stale)
+        rates.update(batch_rates)
+        used_yf = bool(batch_rates)
+        used_td = False
+
+        remaining = [s for s in symbols if rates.get(s, 0.0) <= 0]
+        if remaining and not is_twelve_data_backed_off():
+            before_rem = {s: rates.get(s, 0.0) for s in remaining}
+            _BATCH_SIZE = 7
+            for i in range(0, len(remaining), _BATCH_SIZE):
+                chunk = remaining[i : i + _BATCH_SIZE]
+                _fetch_rate_batch(chunk, rates)
+            used_td = any(rates.get(s, 0.0) > 0 and before_rem.get(s, 0.0) <= 0 for s in remaining)
+
+        if used_yf and used_td:
+            _last_rates_source = "mixed"
+        elif used_yf:
+            _last_rates_source = "yfinance"
+        elif used_td:
+            _last_rates_source = "twelve_data"
+        elif any(v > 0 for v in rates.values()):
+            _last_rates_source = "cache"
+        else:
+            _last_rates_source = "unavailable"
+        return rates
+    finally:
+        _rates_refresh_lock.release()
 
 
 # ── Market & Session Intelligence ─────────────────────────────────────────────
 
+def _load_global_holiday_name(ny_date) -> tuple[bool, str]:
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "config" / "global_market_holidays.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        years_map = raw.get("years") if isinstance(raw, dict) and isinstance(raw.get("years"), dict) else raw
+        yr = years_map.get(str(ny_date.year)) if isinstance(years_map, dict) else None
+        if isinstance(yr, dict):
+            name = yr.get(ny_date.isoformat())
+            if name:
+                return True, str(name)
+    except Exception:
+        pass
+    return False, ""
+
+
 def compute_session_intelligence() -> dict:
     """
-    Evaluate global trading sessions, active overlap, and market liquidity.
+    Evaluate global trading sessions, active overlap, market holidays, and liquidity.
     """
     now_ist = datetime.now(_IST)
+    now_ny = datetime.now(ZoneInfo("America/New_York"))
     is_weekend = now_ist.weekday() == 5 or (now_ist.weekday() == 6 and now_ist.hour < 23)
+    is_global_hol, global_hol_name = _load_global_holiday_name(now_ny.date())
+    is_nse_hol = False
+    nse_hol_name = ""
+    try:
+        from agents.market_intelligence.nse_holidays import get_holiday_name, is_holiday
+
+        is_nse_hol = bool(is_holiday(now_ist.date()))
+        nse_hol_name = str(get_holiday_name(now_ist.date()) or "") if is_nse_hol else ""
+    except Exception:
+        pass
     now_time = now_ist.strftime("%H:%M")
     sessions = settings.FOREX_SESSIONS
 
@@ -775,18 +839,31 @@ def compute_session_intelligence() -> dict:
     status_map = {}
     active_sessions = []
     for name, data in sessions.items():
-        is_open = False if is_weekend else _in_session(data["start"], data["end"], now_time)
+        if is_weekend:
+            is_open = False
+            hol_label = "Weekend"
+        elif name == "NSE_INR" and (is_nse_hol or is_global_hol):
+            # INR spot FX closes on NSE holidays or global bank holidays (e.g. New Year's Day)
+            is_open = False
+            hol_label = nse_hol_name or global_hol_name
+        elif name != "NSE_INR" and is_global_hol:
+            is_open = False
+            hol_label = global_hol_name
+        else:
+            is_open = _in_session(data["start"], data["end"], now_time)
+            hol_label = ""
         status_map[name] = {
             "open": is_open,
             "start": data["start"],
             "end": data["end"],
             "best_pairs": data.get("best_pairs", []),
+            **({"holiday": hol_label} if hol_label else {}),
         }
         if is_open:
             active_sessions.append(name)
 
     major_active = [s for s in active_sessions if s in ("ASIAN", "LONDON", "NEWYORK")]
-    overlap_desc = " + ".join(major_active) if major_active else "OFF-HOURS"
+    overlap_desc = " + ".join(major_active) if major_active else (f"CLOSED ({global_hol_name})" if is_global_hol else "OFF-HOURS")
 
     if "LONDON" in active_sessions and "NEWYORK" in active_sessions:
         liquidity = "HIGH"
@@ -807,6 +884,7 @@ def compute_session_intelligence() -> dict:
         "overlap": overlap_desc,
         "liquidity": liquidity,
         "liquidity_score": liquidity_score,
+        "holiday": global_hol_name if is_global_hol else "",
         "current_ist": now_ist.strftime("%H:%M:%S IST"),
     }
 

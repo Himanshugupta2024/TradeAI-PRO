@@ -758,13 +758,22 @@
           const feesTxt = e.fees_inr != null ? `₹${fmtNum(e.fees_inr)}` : '—';
           const slipTxt = e.slippage_inr != null ? `₹${fmtNum(e.slippage_inr)}` : '—';
           const costBadge = e.cost_status === 'GROSS_ONLY' ? '<br><small style="color:var(--warn,#f59e0b);">GROSS_ONLY</small>' : '';
+          const symU = String(e.symbol || '').toUpperCase();
+          const isInrPair = symU.endsWith('/INR') || symU.endsWith('_INR');
+          const isUsdQuote = !isInrPair && (
+            symU.endsWith('USDT') || symU.includes('/USDT') || symU.endsWith('/USD') || symU.endsWith('_USD')
+            || ['EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CAD', 'XAU/USD', 'XAG/USD',
+                'GOLD', 'SILVER', 'CRUDEOIL', 'BRENT', 'NATURALGAS', 'COPPER'].includes(symU)
+          );
+          const pxSym = isUsdQuote ? '$' : '₹';
+          const pxDec = isUsdQuote && Math.abs(Number(e.entry_price || 0)) > 0 && Math.abs(Number(e.entry_price || 0)) < 10 ? 4 : 2;
           return `
           <tr>
             <td><strong>${esc(e.symbol)}</strong><br><small>${esc(e.source)}</small></td>
             <td>${esc(e.direction)}</td>
             <td class="ob-num">${esc(e.entry_date)} → ${esc(e.exit_date)} <small>(${e.holding_days}d)</small></td>
             <td class="r ob-num">${e.quantity}</td>
-            <td class="r ob-num">₹${fmtNum(e.entry_price)} → ₹${fmtNum(e.exit_price)}</td>
+            <td class="r ob-num">${pxSym}${fmtNum(e.entry_price, pxDec)} → ${pxSym}${fmtNum(e.exit_price, pxDec)}</td>
             <td class="r ob-num">${feesTxt} / ${slipTxt}${costBadge}</td>
             <td class="r ob-num ${Number(e.net_pnl_inr ?? e.pnl_inr) >= 0 ? 'ob-bull' : 'ob-bear'}">₹${fmtNum(e.net_pnl_inr ?? e.pnl_inr)}</td>
             <td>${esc(e.setup_tag)} / ${esc(e.habit_tag)}<br><small>${esc(e.mistake_tag || 'NONE')}</small></td>

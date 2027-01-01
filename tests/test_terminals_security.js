@@ -533,8 +533,8 @@ async function run() {
   assert.match(cryptoHtml, /\/static\/crypto_pro_tools\.js\?v=5\b/, 'crypto.html must reference crypto_pro_tools.js?v=5');
   assert.match(indexHtml, /\/static\/chart_engine\.js\?v=13\b/, 'index.html must reference chart_engine.js?v=13');
   assert.match(cryptoHtml, /\/static\/chart_engine\.js\?v=13\b/, 'crypto.html must reference chart_engine.js?v=13');
-  assert.match(indexHtml, /\/static\/terminals\.js\?v=21\b/, 'index.html must reference terminals.js?v=21');
-  assert.ok(!/\/static\/terminals\.js\?v=(?!21\b)/.test(indexHtml), 'stale terminals.js version in index.html');
+  assert.match(indexHtml, /\/static\/terminals\.js\?v=22\b/, 'index.html must reference terminals.js?v=22');
+  assert.ok(!/\/static\/terminals\.js\?v=(?!22\b)/.test(indexHtml), 'stale terminals.js version in index.html');
   assert.ok(!/\/static\/chart_engine\.js\?v=(?!13\b)/.test(indexHtml), 'stale chart_engine.js version in index.html');
   assert.ok(!/\/static\/chart_engine\.js\?v=(?!13\b)/.test(cryptoHtml), 'stale chart_engine.js version in crypto.html');
   assert.ok(!/\/static\/crypto_pro_tools\.js\?v=(?!5\b)/.test(indexHtml), 'stale crypto_pro_tools.js version in index.html');

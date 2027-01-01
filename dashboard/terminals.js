@@ -711,27 +711,35 @@
     if (forceRefresh) params.push('force_refresh=true');
     if (reqSource && reqSource !== 'auto') params.push(`source=${encodeURIComponent(reqSource)}`);
     const q = params.length ? `?${params.join('&')}` : '';
-    const ovReq = fetch(`${API_BASE}/api/commodity/overview${q}`, { cache: 'no-store' })
-      .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }))
-      .catch((e) => ({ ok: false, status: 0, data: { error: e.message } }));
-    const mtfReq = fetch(`${API_BASE}/api/commodity/mtf-setups${q}`, { cache: 'no-store' })
-      .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }))
-      .catch((e) => ({ ok: false, status: 0, data: { error: e.message } }));
+    const _fetchWithTimeout = async (url, timeoutMs = 15000) => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const r = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        const data = await r.json().catch(() => ({}));
+        return { ok: r.ok, status: r.status, data };
+      } catch (e) {
+        const msg = e && e.name === 'AbortError' ? `Request timed out (${Math.round(timeoutMs / 1000)}s)` : (e && e.message) || 'Network error';
+        return { ok: false, status: 0, data: { error: msg } };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
 
-    const [ov, mtf] = await Promise.all([ovReq, mtfReq]);
+    const renderOverview = (ov) => {
+      const sessEarly = (ov.data && ov.data.session) || null;
+      if (sessBadge && sessEarly) {
+        sessBadge.textContent = sessEarly.label || sessEarly.status || 'MCX HOURS REF';
+        sessBadge.className = `ob-badge ${sessEarly.is_open ? 'bull' : ''}`;
+      }
 
-    const sessEarly = (ov.data && ov.data.session) || null;
-    if (sessBadge && sessEarly) {
-      sessBadge.textContent = sessEarly.label || sessEarly.status || 'MCX HOURS REF';
-      sessBadge.className = `ob-badge ${sessEarly.is_open ? 'bull' : ''}`;
-    }
-
-    if (!ov.ok || ov.data.status !== 'live') {
-      if (srcBadge) { srcBadge.textContent = 'UNAVAILABLE · PROXY OFFLINE'; srcBadge.className = 'ob-badge bear'; }
-      if (spreadEl) spreadEl.innerHTML = `<div class="ob-card"><div class="ob-empty">${esc(ov.data.error || 'Commodity proxy feed unavailable.')}</div></div>`;
-      gridEl.innerHTML = `<div class="ob-empty">${esc(ov.data.error || 'No live COMEX/NYMEX proxy bars returned.')}</div>`;
-      if (riskEl) riskEl.innerHTML = '<div class="ob-empty">Historical VaR/CVaR unavailable without OHLCV.</div>';
-    } else {
+      if (!ov.ok || ov.data.status !== 'live') {
+        if (srcBadge) { srcBadge.textContent = 'UNAVAILABLE · PROXY OFFLINE'; srcBadge.className = 'ob-badge bear'; }
+        if (spreadEl) spreadEl.innerHTML = `<div class="ob-card"><div class="ob-empty">${esc(ov.data.error || 'Commodity proxy feed unavailable.')}</div></div>`;
+        gridEl.innerHTML = `<div class="ob-empty">${esc(ov.data.error || 'No live COMEX/NYMEX proxy bars returned.')}</div>`;
+        if (riskEl) riskEl.innerHTML = '<div class="ob-empty">Historical VaR/CVaR unavailable without OHLCV.</div>';
+        return;
+      }
       const d = ov.data;
       const sess = d.session || {};
       const ovSrc = String(d.data_source || '');
@@ -823,53 +831,58 @@
           ? `<table class="ob-table"><thead><tr><th>Commodity</th><th class="r">VaR 95% (1D)</th><th class="r">CVaR 95% (1D)</th><th class="r">Obs</th><th class="r">60d Corr vs DXY</th></tr></thead><tbody>${rRows}</tbody></table>`
           : '<div class="ob-empty">No historical risk observations available.</div>';
       }
-    }
+    };
 
-    if (mtfEl) {
+    const renderMtf = (mtf) => {
+      if (!mtfEl) return;
       if (!mtf.ok) {
         if (mtfBadge) { mtfBadge.textContent = 'UNAVAILABLE'; mtfBadge.className = 'ob-badge bear'; }
         mtfEl.innerHTML = `<div class="ob-empty">${esc(mtf.data.error || `HTTP ${mtf.status}`)}</div>`;
-      } else {
-        const s = mtf.data.summary || {};
-        if (mtfBadge) {
-          mtfBadge.textContent = `${s.scanned || 0} scanned · ${s.approved_paper || 0} APPROVED · ${s.no_trade || 0} NO_TRADE`;
-          mtfBadge.className = `ob-badge ${(s.approved_paper || 0) > 0 ? 'bull' : ''}`;
-        }
-        const rows = Array.isArray(mtf.data.setups) ? mtf.data.setups : [];
-        mtfEl.innerHTML = rows.map((x) => {
-          const cl = x.checklist || {};
-          const ok = x.decision === 'APPROVED_PAPER';
-          const htf = x.htf || {};
-          const ltf = x.ltf_15m || {};
-          const act = ltf.active_setup;
-          const dq = x.data_quality || {};
-          const dec = _commDec(x.symbol, x.ltp_usd);
-          const entrySl = act ? `$${fmt(act.z_level, dec)} / SL $${fmt(act.invalidation, dec)}` : '— (NO SETUP)';
-          const exitRr = act ? `$${fmt(act.primary_target, dec)} (${fmt(act.risk_reward, 2)}x)` : 'WAIT / NO_TRADE';
-          const zoneTxt = act ? `$${fmt(act.ob_low, dec)}–$${fmt(act.ob_high, dec)}` : 'NO SETUP';
-          const trigTxt = ltf.last_structure_event ? `${ltf.last_structure_event.type} · ${ltf.last_structure_event.direction}` : 'NONE';
-          const blockers = (cl.blocking_reasons || []).slice(0, 3);
-          const warns = (cl.warnings || []).slice(0, 2);
-          const notes = blockers.length ? blockers : warns;
-          return `
-            <article style="background:var(--surface-2);border:1px solid var(--border-subtle);border-left:3px solid ${ok ? 'var(--bull)' : 'var(--bear)'};border-radius:8px;padding:.75rem;min-width:0;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.4rem;">
-                <span style="font-weight:700;font-size:.88rem;">${esc(x.symbol)} <small class="ob-num" style="color:var(--text-2);font-weight:500;">${x.ltp_usd != null ? '$' + fmt(x.ltp_usd, dec) : '—'}</small></span>
-                <span class="ob-badge ${ok ? 'bull' : 'bear'}" style="font-size:.63rem;">${ok ? 'APPROVED (PAPER)' : 'NO_TRADE'} · ${fmt(cl.score_pct || 0, 1)}%</span>
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:.28rem .5rem;font-size:.7rem;color:var(--text-2);" class="ob-num">
-                <div>Entry (Z) / SL<strong style="display:block;color:var(--text-1);">${esc(entrySl)}</strong></div>
-                <div>Target (Exit) / R:R<strong style="display:block;color:var(--text-1);">${esc(exitRr)}</strong></div>
-                <div>1D / 4H HTF<strong style="display:block;color:var(--text-1);">${esc(htf.htf_trend || 'UNKNOWN')} (${esc((htf['1d'] || {}).bias || '?')}/${esc((htf['4h'] || {}).bias || '?')})</strong></div>
-                <div>15m Structure<strong style="display:block;color:var(--text-1);">${esc(trigTxt)} · ${ltf.volume_ratio != null ? fmt(ltf.volume_ratio, 2) + 'x' : '—'}</strong></div>
-                <div>OB Zone<strong style="display:block;color:var(--text-1);">${esc(zoneTxt)}</strong></div>
-                <div>Data Quality<strong style="display:block;color:var(--text-1);">${dq.quality_pct != null ? dq.quality_pct + '%' : '—'} (${esc(dq.freshness_status || 'UNKNOWN')})</strong></div>
-              </div>
-              ${notes.length ? `<details style="margin-top:.38rem;"><summary style="cursor:pointer;font-size:.68rem;color:var(--text-2);">${blockers.length ? blockers.length + ' blocking gate(s)' : warns.length + ' warning(s)'}</summary><ul style="margin:.35rem 0 0;padding-left:1rem;font-size:.68rem;color:var(--text-2);">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}
-            </article>`;
-        }).join('') || '<div class="ob-empty">No MTF setup results returned.</div>';
+        return;
       }
-    }
+      const s = mtf.data.summary || {};
+      if (mtfBadge) {
+        mtfBadge.textContent = `${s.scanned || 0} scanned · ${s.approved_paper || 0} APPROVED · ${s.no_trade || 0} NO_TRADE`;
+        mtfBadge.className = `ob-badge ${(s.approved_paper || 0) > 0 ? 'bull' : ''}`;
+      }
+      const rows = Array.isArray(mtf.data.setups) ? mtf.data.setups : [];
+      mtfEl.innerHTML = rows.map((x) => {
+        const cl = x.checklist || {};
+        const ok = x.decision === 'APPROVED_PAPER';
+        const htf = x.htf || {};
+        const ltf = x.ltf_15m || {};
+        const act = ltf.active_setup;
+        const dq = x.data_quality || {};
+        const dec = _commDec(x.symbol, x.ltp_usd);
+        const entrySl = act ? `$${fmt(act.z_level, dec)} / SL $${fmt(act.invalidation, dec)}` : '— (NO SETUP)';
+        const exitRr = act ? `$${fmt(act.primary_target, dec)} (${fmt(act.risk_reward, 2)}x)` : 'WAIT / NO_TRADE';
+        const zoneTxt = act ? `$${fmt(act.ob_low, dec)}–$${fmt(act.ob_high, dec)}` : 'NO SETUP';
+        const trigTxt = ltf.last_structure_event ? `${ltf.last_structure_event.type} · ${ltf.last_structure_event.direction}` : 'NONE';
+        const blockers = (cl.blocking_reasons || []).slice(0, 3);
+        const warns = (cl.warnings || []).slice(0, 2);
+        const notes = blockers.length ? blockers : warns;
+        return `
+          <article style="background:var(--surface-2);border:1px solid var(--border-subtle);border-left:3px solid ${ok ? 'var(--bull)' : 'var(--bear)'};border-radius:8px;padding:.75rem;min-width:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:.4rem;margin-bottom:.4rem;">
+              <span style="font-weight:700;font-size:.88rem;">${esc(x.symbol)} <small class="ob-num" style="color:var(--text-2);font-weight:500;">${x.ltp_usd != null ? '$' + fmt(x.ltp_usd, dec) : '—'}</small></span>
+              <span class="ob-badge ${ok ? 'bull' : 'bear'}" style="font-size:.63rem;">${ok ? 'APPROVED (PAPER)' : 'NO_TRADE'} · ${fmt(cl.score_pct || 0, 1)}%</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:.28rem .5rem;font-size:.7rem;color:var(--text-2);" class="ob-num">
+              <div>Entry (Z) / SL<strong style="display:block;color:var(--text-1);">${esc(entrySl)}</strong></div>
+              <div>Target (Exit) / R:R<strong style="display:block;color:var(--text-1);">${esc(exitRr)}</strong></div>
+              <div>1D / 4H HTF<strong style="display:block;color:var(--text-1);">${esc(htf.htf_trend || 'UNKNOWN')} (${esc((htf['1d'] || {}).bias || '?')}/${esc((htf['4h'] || {}).bias || '?')})</strong></div>
+              <div>15m Structure<strong style="display:block;color:var(--text-1);">${esc(trigTxt)} · ${ltf.volume_ratio != null ? fmt(ltf.volume_ratio, 2) + 'x' : '—'}</strong></div>
+              <div>OB Zone<strong style="display:block;color:var(--text-1);">${esc(zoneTxt)}</strong></div>
+              <div>Data Quality<strong style="display:block;color:var(--text-1);">${dq.quality_pct != null ? dq.quality_pct + '%' : '—'} (${esc(dq.freshness_status || 'UNKNOWN')})</strong></div>
+            </div>
+            ${notes.length ? `<details style="margin-top:.38rem;"><summary style="cursor:pointer;font-size:.68rem;color:var(--text-2);">${blockers.length ? blockers.length + ' blocking gate(s)' : warns.length + ' warning(s)'}</summary><ul style="margin:.35rem 0 0;padding-left:1rem;font-size:.68rem;color:var(--text-2);">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}
+          </article>`;
+      }).join('') || '<div class="ob-empty">No MTF setup results returned.</div>';
+    };
+
+    const ovReq = _fetchWithTimeout(`${API_BASE}/api/commodity/overview${q}`, 15000).then((res) => { renderOverview(res); return res; });
+    const mtfReq = _fetchWithTimeout(`${API_BASE}/api/commodity/mtf-setups${q}`, 20000).then((res) => { renderMtf(res); return res; });
+    await Promise.allSettled([ovReq, mtfReq]);
   };
 
   document.addEventListener('DOMContentLoaded', () => {

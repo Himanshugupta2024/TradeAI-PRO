@@ -42,6 +42,7 @@ Routes:
 from __future__ import annotations
 import sys
 import asyncio
+import threading
 import weakref
 
 import json
@@ -624,6 +625,12 @@ async def get_all_regimes():
 
     }
 
+# Short TTL cache for persisted signal DB fallback (avoids 1.5-3.5s Supabase hits on every poll)
+_PERSISTED_SIGNALS_DB_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_PERSISTED_SIGNALS_DB_TTL_SEC = 30.0
+_PERSISTED_SIGNALS_DB_LOCK = threading.Lock()
+
+
 @router.get("/api/signals/all")
 
 async def get_all_signals(response: Response):
@@ -712,6 +719,13 @@ async def get_all_signals(response: Response):
 
     if len(fallback_signals) < 10:
         def _load_persisted_signals_from_db() -> dict[str, dict]:
+            now_mono = time.monotonic()
+            with _PERSISTED_SIGNALS_DB_LOCK:
+                if (
+                    _PERSISTED_SIGNALS_DB_CACHE["data"]
+                    and (now_mono - float(_PERSISTED_SIGNALS_DB_CACHE["ts"])) < _PERSISTED_SIGNALS_DB_TTL_SEC
+                ):
+                    return dict(_PERSISTED_SIGNALS_DB_CACHE["data"])
             loaded: dict[str, dict] = {}
             t_db = time.perf_counter()
             db_err = False
@@ -757,6 +771,10 @@ async def get_all_signals(response: Response):
                 except Exception:
                     id_err = True
                 record_db_op("signals_intraday_store", (time.perf_counter() - t_id) * 1000.0, error=id_err)
+            if loaded or not db_err:
+                with _PERSISTED_SIGNALS_DB_LOCK:
+                    _PERSISTED_SIGNALS_DB_CACHE["ts"] = time.monotonic()
+                    _PERSISTED_SIGNALS_DB_CACHE["data"] = dict(loaded)
             return loaded
 
         db_fallback = await asyncio.to_thread(_load_persisted_signals_from_db)
