@@ -774,7 +774,7 @@ class PaperTradingEngine:
         else:
             required_rr = float(getattr(settings, "MIN_RISK_REWARD", 2.0))
 
-        if rr < required_rr:
+        if rr + 1e-9 < required_rr:
             self.last_rejection_reason = (
                 f"RR {rr:.2f} below minimum required {required_rr:.1f} for {signal_type}"
             )

@@ -609,3 +609,47 @@ def test_paper_desk_exposes_alert_sync_fields(isolated_engine):
     assert "paper_trade_id" in match
     assert match.get("engine_sync_status") == "PENDING_ENTRY"
     assert "capital_source" in match
+
+
+def test_execute_accepts_exact_2x_rr_float_noise_and_rejects_below(isolated_engine):
+    eng, _ = isolated_engine
+    # BNBUSDT LONG: tick-normalized rr = 1.9999999999999953 (IEEE-754 noise below 2.0)
+    t_bnb = eng.execute(
+        symbol="BNBUSDT",
+        direction="LONG",
+        entry=465.50,
+        sl=453.59,
+        tp=489.32,
+        signal_type="DESK_SETUP",
+        regime="UNKNOWN",
+    )
+    assert t_bnb is not None
+    # LINKUSDT SHORT: tick-normalized rr = 1.9999999999999971 (IEEE-754 noise below 2.0)
+    t_link = eng.execute(
+        symbol="LINKUSDT",
+        direction="SHORT",
+        entry=7.388,
+        sl=7.7076,
+        tp=6.7488,
+        signal_type="DESK_SETUP",
+        regime="UNKNOWN",
+    )
+    assert t_link is not None
+    # Genuinely below 2.0 (1.99x) must still be rejected for DESK_SETUP
+    t_bad = eng.execute(
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry=100.0,
+        sl=90.0,
+        tp=119.9,
+        signal_type="DESK_SETUP",
+        regime="UNKNOWN",
+    )
+    assert t_bad is None
+    assert "below minimum required 2.0" in eng.last_rejection_reason
+
+
+def test_order_ticket_paper_alert_button_labeled_with_key():
+    html = Path("dashboard/index.html").read_text(encoding="utf-8")
+    assert "Track Paper Alert (Key)" in html
+    assert "Track Paper Alert (No Key)" not in html
