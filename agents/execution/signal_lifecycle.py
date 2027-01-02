@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -114,6 +115,40 @@ def _to_yahoo_ticker(symbol: str, bucket: str) -> str:
 
 _LOCK = threading.Lock()
 _MEMORY_STATE: Dict[str, Any] = {"alerts": []}
+
+
+_BE_SL_MSG_RE = re.compile(r"SL\s*(?:→|->|to)\s*BE\s+([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+
+
+def _extract_be_sl_price(event: Dict[str, Any]) -> Optional[float]:
+    """Return moved SL price for a BE event — never confuse TP1 hit price with the active stop."""
+    raw_sl = event.get("sl_price")
+    if raw_sl not in (None, ""):
+        try:
+            val = float(raw_sl)
+            if math.isfinite(val) and val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    ev_type = str(event.get("type") or "").upper()
+    if ev_type == "SL_MOVED_BE":
+        try:
+            val = float(event.get("price") or 0.0)
+            if math.isfinite(val) and val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+        return None
+    if ev_type == "TP1_HIT":
+        m = _BE_SL_MSG_RE.search(str(event.get("message") or ""))
+        if m:
+            try:
+                val = float(m.group(1))
+                if math.isfinite(val) and val > 0:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    return None
 
 
 def _now_iso() -> str:
@@ -526,19 +561,36 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
     spec_hint = "FUTURES" if market == "FNO" else ("NSE_EQUITY" if market in ("ORDERBLOCK", "INDEX_MOVERS") else market)
     spec = resolve_contract_spec(symbol, market_hint=spec_hint)
-    sim_fill = simulate_realistic_fill(direction, entry, spec=spec, is_entry=True)
-    fill_px = float(sim_fill.get("fill_price") or entry)
-    risk_fill = (fill_px - sl) if direction == "LONG" else (sl - fill_px)
-    reward_fill = (tp1 - fill_px) if direction == "LONG" else (fill_px - tp1)
-    rr_at_fill = round(reward_fill / risk_fill, 2) if risk_fill > 0 else 0.0
+    sim_fill = simulate_realistic_fill(direction, entry, spec=spec, is_entry=True, symbol=symbol)
+    fill_px = float(sim_fill.get("fill_price") or 0.0)
+    fill_source = str(sim_fill.get("quote_mode") or "ESTIMATED_SPREAD")
+    fill_tick = str(sim_fill.get("tick_size_used") or spec.tick_size)
+    fill_ts = str(sim_fill.get("timestamp_utc") or _now_iso())
+    stale_reasons: List[str] = []
+    fill_dev_pct = (abs(fill_px - entry) / entry) if (entry > 0 and fill_px > 0) else 1.0
+    if fill_px <= 0 or fill_dev_pct > 0.02:
+        stale_reasons.append(
+            f"STALE_PRICE: simulated fill {fill_px} deviates {fill_dev_pct * 100.0:.2f}% from entry {entry} "
+            f"(source={fill_source}, tick={fill_tick}, ts={fill_ts})."
+        )
+        rr_at_fill = None
+    else:
+        risk_fill = (fill_px - sl) if direction == "LONG" else (sl - fill_px)
+        reward_fill = (tp1 - fill_px) if direction == "LONG" else (fill_px - tp1)
+        rr_at_fill = round(reward_fill / risk_fill, 2) if risk_fill > 0 else 0.0
     if payload.get("current_price") is not None:
+        cp_val = float(payload["current_price"])
+        if bool(payload.get("trigger_immediately")) and entry > 0 and cp_val > 0 and (abs(cp_val - entry) / entry) > 0.02:
+            stale_reasons.append(
+                f"STALE_PRICE: live price {cp_val} deviates {abs(cp_val - entry) / entry * 100.0:.2f}% from entry {entry}."
+            )
         cp_guard = validate_trade_plan(
             direction, entry, sl, tp1, float(t2_d),
-            current_price=payload.get("current_price"),
+            current_price=cp_val,
             symbol=symbol, timeframe=timeframe,
         )
         if not cp_guard["valid"]:
-            raise ValueError(f"{cp_guard['status']}: {cp_guard['reason']}")
+            stale_reasons.append(f"{cp_guard['status']}: {cp_guard['reason']}")
     from agents.execution.dynamic_sl_tp import get_rule_switches
     from agents.execution.entry_gate import evaluate_entry_gate
 
@@ -575,8 +627,11 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         rule_overrides=rule_overrides or None,
         record_shadow=payload.get("record_shadow"),
     )
-    if not gate["allowed"]:
-        raise ValueError(gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED")
+    if stale_reasons or not gate["allowed"]:
+        combined = stale_reasons + list(gate.get("reasons") or [])
+        if not combined:
+            combined = [gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED"]
+        raise ValueError(" | ".join(dict.fromkeys(combined)))
     tp3_val: Optional[float] = None
     if tp3_raw is not None and float(tp3_raw) > 0:
         cand_tp3 = float(tp3_raw)
@@ -611,6 +666,9 @@ def track_paper_signal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "data_source": str(payload.get("data_source") or "").strip().upper() or None,
         "entry": entry,
         "entry_fill_price": fill_px,
+        "fill_source": fill_source,
+        "fill_tick_size": fill_tick,
+        "fill_timestamp_utc": fill_ts,
         "rr_at_fill": rr_at_fill,
         "original_sl": sl,
         "current_sl": sl,
@@ -967,12 +1025,14 @@ def evaluate_alert_candle(
     sym = str(alert.get("symbol") or "")
     new_events: List[Dict[str, Any]] = []
 
-    def _emit(ev_type: str, px: float, msg: str) -> None:
+    def _emit(ev_type: str, px: float, msg: str, *, extra: Optional[Dict[str, Any]] = None) -> None:
         # Idempotency guard: skip exact duplicate (type, price, timestamp) events
         for existing in (alert.get("events") or []):
             if existing.get("type") == ev_type and existing.get("timestamp") == ts and float(existing.get("price") or 0) == float(px):
                 return
         ev = {"type": ev_type, "price": px, "message": msg, "timestamp": ts}
+        if extra:
+            ev.update(extra)
         alert.setdefault("events", []).append(ev)
         new_events.append(ev)
 
@@ -1075,12 +1135,22 @@ def evaluate_alert_candle(
                 alert["remaining_pct"] = 100 - scale_pct
                 booked = float((to_decimal(tp1_pts) * to_decimal(scale_pct) / Decimal("100")).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP))
                 alert["points_booked"] = booked
-                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! Scaled {scale_pct}% (+{_fmt_px(booked)} pts), SL → BE {_fmt_px(alert['current_sl'])}.")
+                _emit(
+                    "TP1_HIT",
+                    tp1,
+                    f"{sym} TP1 hit @ {_fmt_px(tp1)}! Scaled {scale_pct}% (+{_fmt_px(booked)} pts), SL → BE {_fmt_px(alert['current_sl'])}.",
+                    extra={"sl_price": alert["current_sl"]},
+                )
             else:
                 # Preserve legacy `points_booked` field while marking unrealized so realized totals never double-count
                 alert["unrealized_tp1_pts"] = tp1_pts
                 alert["points_booked"] = tp1_pts
-                _emit("TP1_HIT", tp1, f"{sym} TP1 hit @ {_fmt_px(tp1)}! 0% scaled (runner open), SL → BE {_fmt_px(alert['current_sl'])}.")
+                _emit(
+                    "TP1_HIT",
+                    tp1,
+                    f"{sym} TP1 hit @ {_fmt_px(tp1)}! 0% scaled (runner open), SL → BE {_fmt_px(alert['current_sl'])}.",
+                    extra={"sl_price": alert["current_sl"]},
+                )
 
     elif st == "TP1_HIT":
         sl_hit = (eff_low <= cur_sl) if d == "LONG" else (eff_high >= cur_sl)
@@ -1310,6 +1380,7 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
     fee_drag_samples = 0
 
     by_strategy: Dict[str, Dict[str, Any]] = {}
+    manual_bucket: Dict[str, Any] = _new_group_bucket()
     by_symbol: Dict[str, Dict[str, Any]] = {}
     by_timeframe: Dict[str, Dict[str, Any]] = {}
     chrono_rows: List[Tuple[str, float, Optional[float]]] = []
@@ -1352,7 +1423,12 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
         # Extract BE, trailing SL, exit metadata from event log for transparent UI rendering
         evs = list(a.get("events") or [])
         a["be_history"] = [
-            {"price": e.get("price"), "timestamp": e.get("timestamp"), "type": e.get("type")}
+            {
+                "price": _extract_be_sl_price(e),
+                "tp_price": e.get("price") if str(e.get("type") or "") == "TP1_HIT" else None,
+                "timestamp": e.get("timestamp"),
+                "type": e.get("type"),
+            }
             for e in evs if str(e.get("type") or "") in ("TP1_HIT", "SL_MOVED_BE")
         ]
         a["trail_history"] = [
@@ -1465,8 +1541,12 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             strat_k = str(a.get("strategy_variant") or "MANUAL").upper()
             sym_k = str(a.get("symbol") or "UNKNOWN").upper()
             tf_k = str(a.get("timeframe") or "1h").lower()
-            for mp, k in ((by_strategy, strat_k), (by_symbol, sym_k), (by_timeframe, tf_k)):
-                b = mp.setdefault(k, _new_group_bucket())
+            targets = [
+                (manual_bucket if strat_k == "MANUAL" else by_strategy.setdefault(strat_k, _new_group_bucket())),
+                by_symbol.setdefault(sym_k, _new_group_bucket()),
+                by_timeframe.setdefault(tf_k, _new_group_bucket()),
+            ]
+            for b in targets:
                 b["trades"] += 1
                 b["sum_r"] += r_f
                 if pts > 0:
@@ -1491,6 +1571,7 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
 
     sliced = enriched[: max(1, min(50, int(limit or 25)))]
     scorecard = _finalize_group_buckets(by_strategy)
+    manual_stats = _finalize_group_buckets({"MANUAL": manual_bucket}).get("MANUAL") if manual_bucket["trades"] else None
     sym_board = _finalize_group_buckets(by_symbol)
     tf_board = _finalize_group_buckets(by_timeframe)
 
@@ -1564,6 +1645,7 @@ def list_paper_alerts(limit: int = 25) -> Dict[str, Any]:
             "net_points_booked": float(net_pts.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
             "avg_fee_drag_r": round(total_fee_drag_r / fee_drag_samples, 3) if fee_drag_samples else None,
             "by_strategy": scorecard,
+            "manual_stats": manual_stats,
             "by_symbol": sym_board,
             "by_timeframe": tf_board,
         },
@@ -1730,6 +1812,7 @@ def move_alert_sl_to_breakeven(alert_id: str) -> Tuple[Optional[Dict[str, Any]],
     sl_ev = {
         "type": "SL_MOVED_BE",
         "price": alert["current_sl"],
+        "sl_price": alert["current_sl"],
         "message": f"{alert.get('symbol', '')} SL moved manually to fee-adjusted BE {_fmt_px(alert['current_sl'])} (paper).",
         "timestamp": ts,
     }

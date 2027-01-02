@@ -102,7 +102,10 @@ def test_entry_gate_blocks_negative_backtest_edge():
     assert res["backtest_edge"]["veto_no_trade"] is True
 
 
-def test_entry_gate_news_only_blocks_or_downgrades_never_boosts():
+def test_entry_gate_news_only_blocks_or_downgrades_never_boosts(monkeypatch):
+    import agents.execution.dynamic_sl_tp as _dsl
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     blk = evaluate_entry_gate(
         symbol="BTCUSDT", market="CRYPTO", timeframe="1h",
         entry=50000.0, sl=48000.0, tp1=54000.0,
@@ -214,8 +217,11 @@ def test_news_engine_archives_headlines_and_calendar_events(tmp_path, monkeypatc
 
 def test_paper_alerts_track_requires_admin_auth_when_configured(monkeypatch):
     from fastapi.testclient import TestClient
+    import agents.execution.dynamic_sl_tp as _dsl
     from config import settings as _cfg
     from server import app
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
 
     monkeypatch.setattr(_cfg, "ADMIN_API_KEY", "unit-test-secret-key")
     monkeypatch.setenv("ADMIN_API_KEY", "unit-test-secret-key")
@@ -410,8 +416,11 @@ def test_dynamic_sl_tp_preview_calls_entry_gate(monkeypatch):
 def test_crypto_close_always_deducts_cost_and_usdt_fx_sizes_position(tmp_path, monkeypatch):
     """Even if primary cost estimator raises or returns zero, crypto close deducts fallback bps cost; USDT sizing divides capital by FX."""
     from types import SimpleNamespace
+    from agents.execution import dynamic_sl_tp as _dsl
     from agents.execution import paper_trading as pt_mod
     from agents.execution.currency import FXRateService
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
 
     monkeypatch.setattr(pt_mod, "set_runtime_state", lambda *a, **kw: None)
     monkeypatch.setattr(pt_mod, "get_runtime_state", lambda *a, **kw: None)

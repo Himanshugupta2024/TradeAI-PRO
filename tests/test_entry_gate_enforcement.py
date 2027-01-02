@@ -11,7 +11,9 @@ from api.security import require_admin
 from server import app
 
 
-def test_crypto_cluster_same_direction_risk_hard_block():
+def test_crypto_cluster_same_direction_risk_hard_block(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     existing_long = [
         {"symbol": "BTCUSDT", "direction": "LONG", "market": "CRYPTO", "risk_pct": 0.45},
         {"symbol": "ETHUSDT", "direction": "LONG", "market": "CRYPTO", "risk_pct": 0.40},
@@ -152,7 +154,7 @@ def test_autonomous_daemon_and_no_fake_100k_equity_flash():
     html = Path("dashboard/index.html").read_text(encoding="utf-8")
     assert 'id="statCapital">Loading…' in html
     assert 'id="pkCapitalVal">Loading…' in html
-    assert "app.js?v=mw_62" in html
+    assert "app.js?v=mw_64" in html
 
     # Confirm app.js never overwrites authoritative equity with /api/paper/open on 429
     js = Path("dashboard/app.js").read_text(encoding="utf-8")

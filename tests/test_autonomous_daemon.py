@@ -13,8 +13,10 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 
 @pytest.fixture
-def clean_engine(tmp_path):
+def clean_engine(tmp_path, monkeypatch):
     """Create an isolated clean engine with dedicated state key and temp log file."""
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     log_file = str(tmp_path / "test_paper_trades.json")
     state_key = f"test_auto_{uuid.uuid4().hex}"
     engine = PaperTradingEngine(

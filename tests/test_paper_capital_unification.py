@@ -40,6 +40,8 @@ def isolated_engine(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", _set)
     monkeypatch.setattr("agents.execution.trailing_sl.get_runtime_state", _get, raising=False)
     monkeypatch.setattr("agents.execution.trailing_sl.set_runtime_state", _set, raising=False)
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
 
     # Clear ADMIN key for isolated route tests
@@ -93,7 +95,23 @@ def isolated_engine(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr(svc, "get_engine_for_account", lambda account_id="default": eng)
     monkeypatch.setattr(svc, "_get_engine", lambda: eng)
-    return eng, store
+    import os
+    from db.connection import SessionLocal
+    from db.models import TradeOutcome
+
+    allow_real = os.getenv("PYTEST_ALLOW_REAL_DB") == "1"
+    max_id_before = 0
+    if not allow_real:
+        with SessionLocal() as _s:
+            _row = _s.query(TradeOutcome.id).order_by(TradeOutcome.id.desc()).first()
+            max_id_before = int(_row[0]) if _row else 0
+    try:
+        yield eng, store
+    finally:
+        if not allow_real:
+            with SessionLocal() as _s:
+                _s.query(TradeOutcome).filter(TradeOutcome.id > max_id_before).delete(synchronize_session=False)
+                _s.commit()
 
 
 def _make_bar(open_ms: int, close_ms: int, o: float, h: float, l: float, c: float, tf: str = "1h") -> dict:

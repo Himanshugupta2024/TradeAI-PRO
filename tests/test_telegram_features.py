@@ -42,6 +42,8 @@ def test_lifecycle_auto_push_sends_once_and_respects_opt_out(monkeypatch):
 
 
 def test_signal_lifecycle_check_triggers_telegram_hook(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     sl_mod.reset_lifecycle_memory()
     monkeypatch.setattr(sl_mod, "get_runtime_state", lambda *a, **kw: None)
     monkeypatch.setattr(sl_mod, "set_runtime_state", lambda *a, **kw: None)
@@ -571,6 +573,8 @@ def test_lifecycle_closed_profit_loss_and_tp1_partial_formatting():
 
 
 def test_manual_close_paper_alert_pushes_telegram(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     sl_mod.reset_lifecycle_memory()
     monkeypatch.setattr(sl_mod, "get_runtime_state", lambda *a, **kw: None)
     monkeypatch.setattr(sl_mod, "set_runtime_state", lambda *a, **kw: None)

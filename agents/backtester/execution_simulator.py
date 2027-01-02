@@ -226,7 +226,10 @@ def simulate_order_fill(
     else:
         raw_fill = base_px
 
-    fill_price = float(quantize_price_to_tick(raw_fill, tick))
+    from agents.execution.contract_specs import effective_tick_size
+
+    eff_tick, _ = effective_tick_size(c_spec, ref)
+    fill_price = float(quantize_price_to_tick(raw_fill, eff_tick))
     if fill_price <= 0:
         fill_price = ref
 

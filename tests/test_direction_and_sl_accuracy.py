@@ -231,6 +231,8 @@ def test_orderblock_engine_syncs_signal_id_and_rejects_countertrend_fallback():
 
 
 def test_lifecycle_sl_breach_and_expired_transitions(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda _k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda _k, _v: None)

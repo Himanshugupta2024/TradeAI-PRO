@@ -111,6 +111,11 @@ class TestPrepareSequences:
 # ── Paper Trading Tests ──────────────────────────────────
 
 class TestPaperTrading:
+    @pytest.fixture(autouse=True)
+    def _isolate_chart_edge(self, monkeypatch):
+        from agents.execution import dynamic_sl_tp as _dsl
+        monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
+
     def _engine(self):
         """Create a paper trading engine with a temp file."""
         tf = tempfile.NamedTemporaryFile(suffix=".json", delete=False)

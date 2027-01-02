@@ -129,8 +129,10 @@ def test_deterministic_multi_currency_fixture():
     fx_svc.clear_test_rates()
 
 
-def test_short_usdt_trade_execution_and_closure():
+def test_short_usdt_trade_execution_and_closure(monkeypatch):
     """Verify short crypto trade sizing, PnL calculation, and base currency capital update."""
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     fx_svc = FXRateService.get_instance()
     fx_svc.clear_test_rates()
     fx_svc.set_test_rate("USDT", "INR", 85.0)
@@ -187,12 +189,14 @@ def test_missing_fx_rate_error_handling():
         fx_svc.get_fx_rate("XYZ_COIN", "INR")
 
 
-def test_changing_fx_rate_between_entry_and_exit():
+def test_changing_fx_rate_between_entry_and_exit(monkeypatch):
     """
     Verify changing FX rate:
     Entry FX = 84.0 INR/USDT, Exit FX = 86.0 INR/USDT.
     Exit PnL in base currency must convert using the exit FX rate (86.0).
     """
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     fx_svc = FXRateService.get_instance()
     fx_svc.clear_test_rates()
     fx_svc.set_test_rate("USDT", "INR", 84.0)
@@ -244,6 +248,8 @@ def test_missing_fx_on_close_safely_falls_back_without_trapping_position(monkeyp
     the open trade is not trapped and closes safely using entry rate fallback.
     """
     from dataclasses import asdict
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     fx_svc = FXRateService.get_instance()
     fx_svc.clear_test_rates()
     fx_svc.set_test_rate("USDT", "INR", 84.5)

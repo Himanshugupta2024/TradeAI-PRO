@@ -187,9 +187,27 @@ async def evaluate_checklist_route(req: ChecklistEvaluateRequest, response: Resp
                     float(ep),
                     spec=spec,
                     is_entry=True,
+                    symbol=str(payload.get("symbol") or ""),
                 )
                 sl_in = payload.get("stop_loss")
-                if sl_in and tp and float(sl_in) > 0 and float(tp) > 0:
+                fill_px = float(sim_fill.get("fill_price") or 0.0)
+                fill_dev_pct = (abs(fill_px - float(ep)) / float(ep)) if (float(ep) > 0 and fill_px > 0) else 1.0
+                if fill_px <= 0 or fill_dev_pct > 0.02:
+                    rs["stale_fill_price"] = True
+                    sim_fill["rr_at_fill"] = None
+                    sim_fill["net_rr_at_fill"] = None
+                    stale_msg = (
+                        f"STALE_PRICE: simulated fill {fill_px} deviates {fill_dev_pct * 100.0:.2f}% "
+                        f"from entry {float(ep)} (source={sim_fill.get('quote_mode')}, "
+                        f"ts={sim_fill.get('timestamp_utc')})."
+                    )
+                    verdict.setdefault("blocking_reasons", []).append(stale_msg)
+                    verdict.setdefault("blockers", []).append(stale_msg)
+                    verdict["decision"] = "NO_TRADE"
+                    verdict["verdict"] = "NO_TRADE"
+                    verdict["trade_allowed"] = False
+                    verdict["fail_count"] = int(verdict.get("fail_count") or 0) + 1
+                elif sl_in and tp and float(sl_in) > 0 and float(tp) > 0:
                     fill_px = float(sim_fill.get("fill_price") or 0.0)
                     d_u = str(payload.get("direction") or "LONG").upper()
                     r_fill = (fill_px - float(sl_in)) if d_u == "LONG" else (float(sl_in) - fill_px)

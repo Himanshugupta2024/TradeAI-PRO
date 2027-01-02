@@ -260,7 +260,7 @@ def test_index_html_preserves_legacy_portfolio_hooks_and_loads_paper_desk():
         'id="portAttribTotal"',
         'id="portAttribSignalBars"',
         'id="portAttribRegimeBars"',
-        'paper_desk.js?v=9',
+        'paper_desk.js?v=10',
         'data-pd-mkt="ALERTS"',
         'Return (Net)',
         'id="pdOrderTicket"',

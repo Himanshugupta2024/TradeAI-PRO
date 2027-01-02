@@ -4022,8 +4022,8 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
                   <div class="cx-ca-field">
                     <label for="caScale">TP1 Scale-out</label>
                     <select id="caScale" onchange="updateCustomFormPreview()">
-                      <option value="0" selected>0% Runner</option>
-                      <option value="50">50% Half</option>
+                      <option value="0">0% Runner</option>
+                      <option value="50" selected>50% Half</option>
                     </select>
                   </div>
                   <div class="cx-ca-field">
@@ -4299,9 +4299,9 @@ body.tv-chart-expanded .cx-right-toggle-btn { display: none !important; }
 
 <script src="/static/config.js"></script>
 <script src="/static/command-palette.js?v=1" defer></script>
-<script src="/static/breakout_overlay.js?v=22"></script>
-<script src="/static/chart_engine.js?v=13"></script>
-<script src="/static/crypto_pro_tools.js?v=5"></script>
+<script src="/static/breakout_overlay.js?v=23"></script>
+<script src="/static/chart_engine.js?v=14"></script>
+<script src="/static/crypto_pro_tools.js?v=6"></script>
 <script>
 // ── Config ───────────────────────────────────────────────
 const API = (window.__TRADEAI_CONFIG__ && window.__TRADEAI_CONFIG__.API_BASE_URL) || "";
@@ -10549,7 +10549,13 @@ function _ensureSyncedPaperCapital(force = false) {
   if (_paperCapitalSync.fetching) return;
   if (_paperCapitalSync.synced && !force) return;
   _paperCapitalSync.fetching = true;
-  fetch(`${API}/api/stats`).then(r => (r.ok ? r.json() : null)).then(d => {
+  fetch(`${API}/api/stats`).then(r => {
+    if (r.status === 429 || r.status === 503) {
+      _paperCapitalSync = { synced: false, source: 'LOADING', capitalInr: null, fetching: false, status: r.status };
+      return null;
+    }
+    return r.ok ? r.json() : null;
+  }).then(d => {
     const cap = Number((d && (d.capital != null ? d.capital : d.total_equity)) || 0);
     if (Number.isFinite(cap) && cap > 0) {
       const rounded = Math.round(cap * 100) / 100;
@@ -10989,7 +10995,7 @@ function renderTvSignalCard(sym, tf, box, tl) {
   );
   const levSummaryRow = sz ? (
     `<div style="margin-top:3px;padding-top:3px;border-top:1px dashed var(--border-subtle);display:grid;grid-template-columns:1fr 1fr;gap:1px 8px;font-size:.6rem;color:var(--text-2);" class="mtf-num">` +
-      `<div>Mode: <strong style="color:var(--text-1);">${levVal > 1 ? `${levVal}× ISO` : '1× Spot'}</strong> · Max Safe: <strong style="color:var(--text-1);">${sz.maxSafeLeverage}×</strong></div>` +
+      `<div>Mode: <strong style="color:var(--text-1);">${levVal > 1 ? `${levVal}× ISO` : '1× Spot'}</strong> · Max before liquidation: <strong style="color:var(--text-1);">${sz.maxSafeLeverage}×</strong></div>` +
       `<div>Fee/Mgn: <strong style="color:${sz.feePctOnMargin > 3 ? 'var(--warn-text,#fbbf24)' : 'var(--text-1)'};">${sz.feePctOnMargin}%</strong></div>` +
       `<div>Margin: <strong style="color:var(--text-1);">${sz.marginInr != null ? '₹' + sz.marginInr.toLocaleString('en-IN') : 'FX pend'}</strong></div>` +
       `<div>Notional: <strong style="color:var(--text-1);">${sz.notionalInr != null ? '₹' + sz.notionalInr.toLocaleString('en-IN') : 'FX pend'}</strong></div>` +
@@ -11143,6 +11149,26 @@ function renderTvSignalCard(sym, tf, box, tl) {
   _syncSignalTicketHtfBias(sym, tf, box.direction);
 }
 
+function _collectChartKeyLevels(kd) {
+  const bo = window.TradeAIBreakout;
+  if (!bo || typeof bo.detectKeyLevels !== 'function' || !kd || !Array.isArray(kd.closes) || kd.closes.length < 16) {
+    return { sr_supports: [], sr_resistances: [] };
+  }
+  const n = kd.closes.length - 1; // completed bars only (match chart)
+  const lvls = bo.detectKeyLevels({
+    o: (kd.opens || []).slice(0, n).map(Number),
+    h: (kd.highs || []).slice(0, n).map(Number),
+    l: (kd.lows || []).slice(0, n).map(Number),
+    c: (kd.closes || []).slice(0, n).map(Number),
+    v: (kd.volumes || []).slice(0, n).map(Number),
+    t: (kd.times || []).slice(0, n),
+  }, 4) || [];
+  return {
+    sr_supports: lvls.filter((x) => x.kind === 'SUP' && Number(x.price) > 0).map((x) => Number(x.price)),
+    sr_resistances: lvls.filter((x) => x.kind === 'RES' && Number(x.price) > 0).map((x) => Number(x.price)),
+  };
+}
+
 async function validateSignalWithServer() {
   const out = document.getElementById('cxServerPlanOut');
   if (!out || !_lastTradeBox) return;
@@ -11153,6 +11179,7 @@ async function validateSignalWithServer() {
     const timesArr = Array.isArray(kd.times) ? kd.times : [];
     const lastPx = closesArr.length ? Number(closesArr[closesArr.length - 1]) : null;
     const lastTs = timesArr.length >= 2 ? timesArr[timesArr.length - 2] : (timesArr[timesArr.length - 1] || null);
+    const keyLvls = _collectChartKeyLevels(kd);
     const res = await fetch(`${API}/api/risk/dynamic-sl-tp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -11165,10 +11192,12 @@ async function validateSignalWithServer() {
         entry: _lastTradeBox.entry,
         current_price: Number.isFinite(lastPx) && lastPx > 0 ? lastPx : undefined,
         last_candle_ts: lastTs != null ? new Date(lastTs).toISOString() : undefined,
-        highs: Array.isArray(kd.highs) ? kd.highs.slice(-60) : [],
-        lows: Array.isArray(kd.lows) ? kd.lows.slice(-60) : [],
-        closes: closesArr.slice(-60),
-        volumes: Array.isArray(kd.volumes) ? kd.volumes.slice(-60) : [],
+        highs: Array.isArray(kd.highs) ? kd.highs.slice(-120) : [],
+        lows: Array.isArray(kd.lows) ? kd.lows.slice(-120) : [],
+        closes: closesArr.slice(-120),
+        volumes: Array.isArray(kd.volumes) ? kd.volumes.slice(-120) : [],
+        sr_supports: keyLvls.sr_supports,
+        sr_resistances: keyLvls.sr_resistances,
         capital_inr: _slTpPrefs.capitalInr,
         risk_pct: Math.min(1.0, _slTpPrefs.riskPct),
         mode: _slTpPrefs.mode,
@@ -11205,7 +11234,9 @@ async function validateSignalWithServer() {
     const beInfo = d.backtest_edge
       ? ` · Edge: <strong>${d.backtest_edge.expectancy_r >= 0 ? '+' : ''}${Number(d.backtest_edge.expectancy_r).toFixed(3)}R</strong> (N=${d.backtest_edge.n}${d.backtest_edge.veto_no_trade ? ' VETO' : ''})`
       : '';
-    const planHtml = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong> · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}${beInfo}${trendTxt}${feeCompTxt}<br>${escapeHtml(d.explanation || '')}${warnHtml}`;
+    const fillTsTxt = d.entry_fill_timestamp ? ` · ${_fmtIstStamp(d.entry_fill_timestamp, true)} IST` : '';
+    const fillMetaTxt = d.entry_fill_price != null ? ` · Fill <strong>${escapeHtml(String(d.entry_fill_price))}</strong> (${escapeHtml(d.entry_fill_source || 'EST')}${escapeHtml(fillTsTxt)})` : '';
+    const planHtml = `<strong>${escapeHtml(dec)}</strong> v${escapeHtml(d.calculation_version || '')} · cost_R <strong>${d.cost_r ?? '—'}</strong> · Fill R:R <strong>${d.rr_at_fill ?? '—'}</strong>${fillMetaTxt} · Net R:R <strong>${d.net_rr_tp1 ?? '—'}R</strong> · SL ${d.sl_pct_distance ?? '—'}% (${d.sl_atr_distance ?? '—'} ATR) · Q: <strong>${q.score ?? '—'}/100 (${escapeHtml(qLabel)})</strong> · News: ${escapeHtml(nc.sentiment || 'UNKNOWN')} / ${escapeHtml(nc.event_risk_action || 'DATA_UNAVAILABLE')}${beInfo}${trendTxt}${feeCompTxt}<br>${escapeHtml(d.explanation || '')}${warnHtml}`;
     _uiSt.planKey = _planKey;
     _uiSt.planHtml = planHtml;
     if (_lastTradeBox && nc && Object.keys(nc).length) {
@@ -11304,7 +11335,7 @@ async function trackCurrentSignalCard() {
           tp3: _lastTradeBox.tp3 || null,
           atr: _lastTradeBox.atr || 0,
           cost_be_offset: (Number(_lastTradeBox.costBeOffset) > 0 ? Number(_lastTradeBox.costBeOffset) : null),
-          scaled_out_pct: Number(document.getElementById('caScale')?.value ?? 0) || 0,
+          scaled_out_pct: (() => { const el = document.getElementById('caScale'); return (el && el.value !== '') ? Number(el.value) : 50; })(),
           sl_mode: _slTpPrefs.trailMode,
           sl_basis: _lastTradeBox.slBasis || '',
           strategy_variant: _lastTradeBox.source === 'OB_SETUP' ? 'OB_SETUP' : 'NO_CHOPPY_TL',
@@ -11552,7 +11583,8 @@ function _validateCustomFormInputs() {
   const sl = parsePos('caSl');
   const tp1 = parsePos('caTp1');
   const tp2 = parsePos('caTp2');
-  const scalePct = Number(document.getElementById('caScale')?.value ?? 0) || 0;
+  const _scaleEl = document.getElementById('caScale');
+  const scalePct = (_scaleEl && _scaleEl.value !== '') ? Number(_scaleEl.value) : 50;
   const slMode = (document.getElementById('caSlMode')?.value || 'ATR').toUpperCase();
   const levRaw = Number(document.getElementById('caLev')?.value ?? 1);
   const lev = Number.isFinite(levRaw) ? Math.max(1, Math.min(20, levRaw)) : 1;
@@ -11623,7 +11655,7 @@ function _validateCustomFormInputs() {
         });
         if (lev > 1 && sz && sz.liqStatus === 'LIQ_BEFORE_SL') {
           const fmtP = bo.fmtPrice ? bo.fmtPrice : (x) => Number(x).toFixed(2);
-          errors.push(`LIQ_BEFORE_SL: est. liquidation ${fmtP(sz.estLiqPrice)} triggers before SL ${fmtP(sl)} at ${lev}x (max safe: ${sz.maxSafeLeverage}x).`);
+          errors.push(`LIQ_BEFORE_SL: est. liquidation ${fmtP(sz.estLiqPrice)} triggers before SL ${fmtP(sl)} at ${lev}x (max before liquidation: ${sz.maxSafeLeverage}x).`);
           badIds.add('caLev');
         }
       }
@@ -11693,6 +11725,19 @@ function _ensureFillSafeTp(dir, entry, sl, tp1, tp2, targetRr = 1.51, slipBps = 
   return { tp1: t1, tp2: t2, adjusted };
 }
 
+function _canOfferFixTp1(msg, fillRr = null) {
+  if (_caCostBlocked || _caStaleBlocked || _caNoTradeBlocked) return false;
+  const s = String(msg || '');
+  if (!s.includes('FILL_RR_BELOW_MIN')) return false;
+  if (/STALE_PRICE|NO_TRADE|NEGATIVE_BACKTEST_EDGE|BACKTEST_VETO_|LOW_NET_RR|NET_RR_BELOW_MIN|HIGH_COST|NEGATIVE_NET_REWARD|TIMEFRAME_15M_DISABLED|MAX_OPEN_POSITIONS|CRYPTO_CLUSTER_RISK_CAP|CIRCUIT_BREAKER_ACTIVE|CONSECUTIVE_LOSS_HALT|DAILY_LOSS_LIMIT_HIT/i.test(s)) {
+    return false;
+  }
+  if (fillRr !== null && fillRr !== undefined && !(Number(fillRr) > 0)) return false;
+  const m = s.match(/fill\s+R:R\s+(-?\d+(?:\.\d+)?)x/i);
+  if (m && !(Number(m[1]) > 0)) return false;
+  return true;
+}
+
 function bumpCustomTp1ToFillRr() {
   const dirEl = document.getElementById('caDir');
   const entEl = document.getElementById('caEntry');
@@ -11718,7 +11763,8 @@ function bumpCustomTp1ToFillRr() {
   updateCustomFormPreview();
 }
 
-function updateCustomFormPreview() {
+function updateCustomFormPreview(opts) {
+  const preserveCostBlock = Boolean(opts && opts.preserveCostBlock);
   _populateCaSymList();
   if (!_liveUsdInrRate && typeof _ensureLiveUsdInr === 'function') _ensureLiveUsdInr();
   const v = _validateCustomFormInputs();
@@ -11771,7 +11817,7 @@ function updateCustomFormPreview() {
         `<span>Notional: <b>${sz.notionalInr != null ? '₹' + sz.notionalInr.toLocaleString('en-IN') : (_fxBlocked403 ? 'FX off' : 'FX pend')}</b></span>` +
         `<span>Margin: <b>${sz.marginInr != null ? '₹' + sz.marginInr.toLocaleString('en-IN') : (_fxBlocked403 ? 'FX off' : 'FX pend')}</b></span>` +
         `<span>Liq (approx): <b${liqBlocked ? ' class="cx-ca-bad"' : ''}>${v.lev > 1 && sz.estLiqPrice != null ? fmtP(sz.estLiqPrice) : 'None (Spot)'}</b></span>` +
-        `<span>Max Safe: <b>${sz.maxSafeLeverage}×</b></span>` +
+        `<span>Max before liquidation: <b>${sz.maxSafeLeverage}×</b></span>` +
         `<span>Fee/Margin: <b>${sz.feePctOnMargin}%</b></span>` +
         levBadge +
         `<div class="cx-ca-note">Paper calc only · approx isolated MMR 0.5% (exchange tier/MMR varies) · 8h funding varies · India VDA tax/TDS rules apply${v.lev > 1 ? ' (futures tax differs by exchange)' : ''}</div>`
@@ -11780,9 +11826,27 @@ function updateCustomFormPreview() {
       const moodWarn = (moodTxt && ((v.dir === 'LONG' && moodTxt.includes('BEAR')) || (v.dir === 'SHORT' && moodTxt.includes('BULL'))))
         ? ` <span class="cx-ca-warn">⚠ Counter-trend vs ${escapeHtml(moodTxt)}</span>`
         : '';
+      const overCostLocal = v.estCostR > 0.2;
+      if (overCostLocal) {
+        _caCostBlocked = true;
+        _caCostBlockReason = `NO_TRADE: est. fee drag ${v.estCostR.toFixed(2)}R > 0.20R max (structural stop kept)`;
+      } else if (!preserveCostBlock) {
+        _caCostBlocked = false;
+        _caCostBlockReason = '';
+      }
+      const boxMatch = Boolean(_lastTradeBox && String(_lastTradeBox.symbol || '').toUpperCase() === v.sym);
+      const boxNoTrade = Boolean(boxMatch && String(_lastTradeBox.status || '').toUpperCase() === 'NO_TRADE');
+      if (boxNoTrade) {
+        _caNoTradeBlocked = true;
+        _caNoTradeBlockReason = _lastTradeBox.blockReason || 'NO_TRADE: chart setup blocked';
+      } else if (!preserveCostBlock) {
+        _caNoTradeBlocked = false;
+        _caNoTradeBlockReason = '';
+      }
       const fillEst = _calcEstFillRr(v.dir, v.entry, v.sl, v.tp1, 7);
+      const allowPreviewFix = Boolean(fillEst && fillEst.rr > 0 && fillEst.rr + 1e-6 < 1.5 && !_caCostBlocked && !_caStaleBlocked && !_caNoTradeBlocked && !boxNoTrade);
       const fillWarn = (fillEst && fillEst.rr + 1e-6 < 1.5)
-        ? ` <span class="cx-ca-warn">(${fillEst.rr.toFixed(2)}x @ fill &lt; 1.50x)</span> <button type="button" class="cx-ca-fix-btn" onclick="bumpCustomTp1ToFillRr()">Fix TP1 (1.50x @ fill)</button>`
+        ? ` <span class="cx-ca-warn">(${fillEst.rr.toFixed(2)}x @ fill &lt; 1.50x)</span>${allowPreviewFix ? ' <button type="button" class="cx-ca-fix-btn" onclick="bumpCustomTp1ToFillRr()">Fix TP1 (1.50x @ fill)</button>' : ''}`
         : '';
       prev.innerHTML = `<span><b>${escapeHtml(v.sym)} ${escapeHtml(v.dir)}</b> · ${escapeHtml(v.tf.toUpperCase())} · <b>${v.lev > 1 ? `${v.lev}× ISO` : '1× Spot'}</b></span>` +
         `<span>SL Dist: <b>${fmtP(Math.abs(v.entry - v.sl))}</b> (${v.riskPct.toFixed(2)}%)</span>` +
@@ -11793,15 +11857,25 @@ function updateCustomFormPreview() {
         moodWarn +
         szHtml +
         `<div id="caBackendCostPreview" class="cx-pa-cost-box">Checking backend fee+spread+slippage model...</div>`;
+      _syncCaAddBtnState();
       _scheduleBackendCostPreview(v);
     } else if (errEl && errEl.classList.contains('is-on') && v.errors.length) {
+      _caCostBlocked = false;
+      _caCostBlockReason = '';
+      _syncCaAddBtnState();
       prev.textContent = v.suggestedDir
         ? `Fix side below to preview ${v.suggestedDir} Risk, R:R, and fee drag.`
         : 'Fix the highlighted input below to preview Risk, R:R, and fee drag.';
     } else if (v.suggestedDir) {
+      _caCostBlocked = false;
+      _caCostBlockReason = '';
+      _syncCaAddBtnState();
       prev.innerHTML = `<span class="cx-ca-warn">${escapeHtml(v.errors[0])}</span>` +
         `<button type="button" class="cx-ca-fix-btn" onclick="switchCustomSide('${v.suggestedDir}')">Switch to ${v.suggestedDir}</button>`;
     } else {
+      _caCostBlocked = false;
+      _caCostBlockReason = '';
+      _syncCaAddBtnState();
       prev.textContent = v.errors.length ? v.errors[0] : 'Enter Symbol, Entry, Stop Loss, and TP1 to preview Risk, R:R, and fee drag.';
     }
   }
@@ -11871,22 +11945,22 @@ async function autoFillCustomSlTp(opts) {
     return;
   }
 
-  // 1) Matching active chart setup / REF box with valid geometry (>= 1.5R)
+  // 1) Single Source of Truth: Matching active chart setup / REF box (same Hybrid SL/TP as chart!)
   const b = (typeof _lastTradeBox === 'object' && _lastTradeBox) ? _lastTradeBox : null;
   const bSym = b ? String(b.symbol || selectedCoinSymbol || '').trim().toUpperCase() : '';
-  if (b && bSym === sym && String(b.direction || '').toUpperCase() === dir) {
+  const bTf = b ? String(b.sourceTf || tf).trim().toLowerCase() : '';
+  if (b && bSym === sym && String(b.direction || '').toUpperCase() === dir && bTf === tf) {
     const be = Number(b.entry), bsl = Number(b.sl), btp1 = Number(b.tp1), btp2 = Number(b.tp2);
+    const entryCloseToBox = be > 0 && Math.abs(entry - be) / be <= 0.005;
     const okGeom = dir === 'LONG' ? (bsl > 0 && bsl < be && btp1 > be) : (btp1 > 0 && btp1 < be && bsl > be);
-    const rrOk = okGeom && Math.abs(btp1 - be) / Math.abs(be - bsl) >= 1.5 - 1e-6;
-    const refFillEst = okGeom ? _calcEstFillRr(dir, be, bsl, btp1, 7) : null;
-    const refFillOk = Boolean(refFillEst && refFillEst.rr + 1e-6 >= 1.5);
-    if (okGeom && rrOk && refFillOk && !useBackend) {
+    if (okGeom && entryCloseToBox) {
       entEl.value = _roundAutoPx(be);
       slEl.value = _roundAutoPx(bsl);
       tp1El.value = _roundAutoPx(btp1);
       if (tp2El) tp2El.value = btp2 > 0 ? _roundAutoPx(btp2) : _roundAutoPx(dir === 'LONG' ? be + Math.abs(be - bsl) * 2.5 : Math.max(1e-8, be - Math.abs(be - bsl) * 2.5));
       [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
-      if (hintEl) hintEl.textContent = `Auto: Chart ${b.isReference ? 'REF' : 'Setup'} (${sym} ${tf.toUpperCase()}) · paper only`;
+      const bStatus = String(b.status || '').toUpperCase() === 'NO_TRADE' ? ' · NO_TRADE' : '';
+      if (hintEl) hintEl.textContent = `Auto: Chart ${b.isReference ? 'REF' : 'Setup'} Hybrid SL (${sym} ${tf.toUpperCase()}${bStatus}) — matches chart`;
       updateCustomFormPreview();
       return;
     }
@@ -11905,21 +11979,57 @@ async function autoFillCustomSlTp(opts) {
       atr = Number(bo.calcAtr14(closedH, closedL, closedC) || 0);
     }
   }
-  if (atr > 0) {
-    const risk = Math.max(atr * 1.8, entry * 0.0025);
-    const sl = dir === 'LONG' ? Math.max(1e-8, entry - risk) : entry + risk;
-    const rawTp1 = dir === 'LONG' ? entry + risk * 1.6 : Math.max(1e-8, entry - risk * 1.6);
-    const rawTp2 = dir === 'LONG' ? entry + risk * 2.5 : Math.max(1e-8, entry - risk * 2.5);
-    const safeTp = _ensureFillSafeTp(dir, entry, sl, rawTp1, rawTp2, 1.51, 7);
-    slEl.value = _roundAutoPx(sl);
-    tp1El.value = _roundAutoPx(safeTp.tp1);
-    if (tp2El) tp2El.value = _roundAutoPx(safeTp.tp2);
-    [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
-    const costR = (0.0020 * entry) / risk;
-    if (hintEl) {
-      hintEl.textContent = `Auto: ATR14×1.8 (${tf.toUpperCase()} completed) · ${safeTp.adjusted ? 'TP1 1.51R @ fill (+7bps adj)' : 'TP1 1.6R'} / TP2 2.5R${costR > 0.2 ? ' · ⚠ fee drag ' + costR.toFixed(2) + 'R' : ''}`;
+  if (atr > 0 && !useBackend) {
+    const bo = window.TradeAIBreakout;
+    const sharedBox = (bo && typeof bo.buildTradeBoxLevels === 'function' && kd && Array.isArray(kd.closes) && kd.closes.length >= 16)
+      ? bo.buildTradeBoxLevels(
+          { o: kd.opens, h: kd.highs, l: kd.lows, c: kd.closes, v: kd.volumes, t: kd.times },
+          { broken: false, direction: dir },
+          null,
+          { symbol: sym, tf, market: 'CRYPTO', slTpMode: _slTpPrefs.mode || 'HYBRID', trailMode: _slTpPrefs.trailMode || 'ATR', includeRefLevels: true, returnBlocked: true, currentPrice: entry },
+        )
+      : null;
+    if (sharedBox && Number(sharedBox.sl) > 0 && Number(sharedBox.tp1) > 0) {
+      slEl.value = _roundAutoPx(Number(sharedBox.sl));
+      tp1El.value = _roundAutoPx(Number(sharedBox.tp1));
+      if (tp2El && Number(sharedBox.tp2) > 0) tp2El.value = _roundAutoPx(Number(sharedBox.tp2));
+      [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
+      const sRisk = Math.abs(entry - Number(sharedBox.sl));
+      const costR = sRisk > 0 ? (0.0020 * entry) / sRisk : 999;
+      if (String(sharedBox.status || '').toUpperCase() === 'NO_TRADE') {
+        _caNoTradeBlocked = true;
+        _caNoTradeBlockReason = String(sharedBox.blockReason || 'NO_TRADE');
+        if (hintEl) hintEl.innerHTML = `<span class="cx-ca-bad">NO_TRADE · ${escapeHtml(_caNoTradeBlockReason)}</span>`;
+        updateCustomFormPreview({ preserveCostBlock: true });
+      } else if (costR > 0.2) {
+        _caCostBlocked = true;
+        _caCostBlockReason = `NO_TRADE: cost_R ${costR.toFixed(2)}R > 0.20R max (structural stop kept)`;
+        if (hintEl) hintEl.innerHTML = `<span class="cx-ca-bad">${escapeHtml(_caCostBlockReason)}</span>`;
+        updateCustomFormPreview({ preserveCostBlock: true });
+      } else {
+        if (hintEl) hintEl.textContent = `Auto: ${sharedBox.slBasis || 'Hybrid SL'} (${tf.toUpperCase()}) — matches chart`;
+        updateCustomFormPreview();
+      }
+    } else {
+      const risk = Math.max(atr * 1.8, entry * 0.0025);
+      const sl = dir === 'LONG' ? Math.max(1e-8, entry - risk) : entry + risk;
+      const rawTp1 = dir === 'LONG' ? entry + risk * 1.6 : Math.max(1e-8, entry - risk * 1.6);
+      const rawTp2 = dir === 'LONG' ? entry + risk * 2.5 : Math.max(1e-8, entry - risk * 2.5);
+      const safeTp = _ensureFillSafeTp(dir, entry, sl, rawTp1, rawTp2, 1.51, 7);
+      slEl.value = _roundAutoPx(sl);
+      tp1El.value = _roundAutoPx(safeTp.tp1);
+      if (tp2El) tp2El.value = _roundAutoPx(safeTp.tp2);
+      [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
+      const costR = (0.0020 * entry) / risk;
+      if (hintEl) {
+        if (costR > 0.2) {
+          hintEl.innerHTML = `<span class="cx-ca-bad">NO_TRADE · cost_R ${costR.toFixed(2)}R &gt; 0.20R max (structural stop kept)</span>`;
+        } else {
+          hintEl.textContent = `Auto: ATR14×1.8 (${tf.toUpperCase()} completed) · ${safeTp.adjusted ? 'TP1 1.51R @ fill (+7bps adj)' : 'TP1 1.6R'} / TP2 2.5R`;
+        }
+      }
+      updateCustomFormPreview();
     }
-    updateCustomFormPreview();
   }
 
   // 3) Authoritative backend Hybrid Structure+ATR upgrade when requested or ATR missing locally
@@ -11937,6 +12047,7 @@ async function autoFillCustomSlTp(opts) {
         entEl.value = _roundAutoPx(entry);
       }
     }
+    const autoKeyLvls = _collectChartKeyLevels(kd);
     const payload = {
       symbol: sym,
       market: 'CRYPTO',
@@ -11945,6 +12056,8 @@ async function autoFillCustomSlTp(opts) {
       highs: closedH.slice(-120),
       lows: closedL.slice(-120),
       closes: closedC.slice(-120),
+      sr_supports: autoKeyLvls.sr_supports,
+      sr_resistances: autoKeyLvls.sr_resistances,
       atr_override: atr > 0 ? atr : null,
       capital_inr: (_slTpPrefs.capitalOverride ? _slTpPrefs.capitalInr : (_paperCapitalSync.synced ? _paperCapitalSync.capitalInr : null)),
       risk_pct: _slTpPrefs.riskPct || 0.5,
@@ -11963,17 +12076,42 @@ async function autoFillCustomSlTp(opts) {
     const pTp1 = Number(plan.tp1 || 0);
     const pTp2 = Number(plan.tp2 || 0);
     if (pSl > 0 && pTp1 > 0) {
-      const safePlanTp = _ensureFillSafeTp(dir, entry, pSl, pTp1, pTp2, 1.51, 7);
+      const verdict = String(plan.verdict || '');
+      // Never push TP1 beyond a front-run opposing resistance/support or override a server NO_TRADE
+      const canAdjustFillTp = (plan.front_run_level == null && verdict !== 'NO_TRADE' && plan.block_reason !== 'OPPOSING_LEVEL_TOO_CLOSE');
+      const safePlanTp = canAdjustFillTp ? _ensureFillSafeTp(dir, entry, pSl, pTp1, pTp2, 1.51, 7) : { tp1: pTp1, tp2: pTp2, adjusted: false };
       slEl.value = _roundAutoPx(pSl);
       tp1El.value = _roundAutoPx(safePlanTp.tp1);
       if (tp2El && safePlanTp.tp2 > 0) tp2El.value = _roundAutoPx(safePlanTp.tp2);
       [slEl, tp1El, tp2El].forEach((el) => { if (el) el.dataset.auto = '1'; });
-      const verdict = String(plan.verdict || '');
       const basis = String(plan.sl_basis || 'HYBRID');
       const blk = plan.block_reason ? ` · ${plan.block_reason}` : '';
       const adj = safePlanTp.adjusted ? ' · TP1 adj 1.51x @ fill' : '';
-      if (hintEl) hintEl.textContent = `Auto: ${basis} (${verdict}${blk}${adj})`;
-      updateCustomFormPreview();
+      const pCostR = Number(plan.cost_r || 0);
+      if (plan.block_reason === 'STALE_PRICE') {
+        _caStaleBlocked = true;
+        _caStaleBlockReason = String(plan.invalidation_reason || 'NO_TRADE: STALE_PRICE');
+        if (hintEl) hintEl.innerHTML = `<span class="cx-ca-bad">${escapeHtml(_caStaleBlockReason)}</span>`;
+        _syncCaAddBtnState();
+        updateCustomFormPreview({ preserveCostBlock: true });
+      } else if (pCostR > 0.2) {
+        _caCostBlocked = true;
+        _caCostBlockReason = `NO_TRADE: cost_R ${pCostR.toFixed(2)}R > 0.20R max (${basis} structural stop kept)`;
+        if (hintEl) hintEl.innerHTML = `<span class="cx-ca-bad">${escapeHtml(_caCostBlockReason)}</span>`;
+        _syncCaAddBtnState();
+        updateCustomFormPreview({ preserveCostBlock: true });
+      } else if (verdict === 'NO_TRADE') {
+        _caNoTradeBlocked = true;
+        _caNoTradeBlockReason = String(plan.invalidation_reason || `NO_TRADE${blk}`);
+        if (hintEl) hintEl.innerHTML = `<span class="cx-ca-bad">${escapeHtml(_caNoTradeBlockReason)}</span>`;
+        _syncCaAddBtnState();
+        updateCustomFormPreview({ preserveCostBlock: true });
+      } else {
+        _caStaleBlocked = false;
+        _caNoTradeBlocked = false;
+        if (hintEl) hintEl.textContent = `Auto: ${basis} (${verdict}${blk}${adj})`;
+        updateCustomFormPreview();
+      }
     } else if (hintEl) {
       hintEl.textContent = plan.block_reason ? `Backend note: ${plan.block_reason}` : 'Auto SL/TP unavailable — enter manually.';
     }
@@ -12134,8 +12272,17 @@ async function breakevenPaperAlertUi(alertId) {
 async function submitCustomPaperAlert(ev) {
   ev.preventDefault();
   if (_caSubmitInFlight) return;
-  const v = _validateCustomFormInputs();
   const errEl = document.getElementById('caFormErr');
+  if (_caCostBlocked || _caStaleBlocked || _caNoTradeBlocked) {
+    if (errEl) {
+      errEl.textContent = _caStaleBlockReason || _caCostBlockReason || _caNoTradeBlockReason || 'NO_TRADE: trade blocked by cost/stale/edge guard.';
+      errEl.classList.add('is-on');
+      errEl.scrollIntoView({ block: 'nearest' });
+    }
+    _syncCaAddBtnState();
+    return;
+  }
+  const v = _validateCustomFormInputs();
   if (v.errors.length) {
     _renderCustomErrEl(errEl, v);
     v.badIds.forEach((id) => document.getElementById(id)?.classList.add('is-invalid'));
@@ -12198,6 +12345,7 @@ async function submitCustomPaperAlert(ev) {
         sl_mode: v.slMode,
         leverage: v.lev,
         margin_mode: v.marginMode,
+        strategy_variant: 'MANUAL',
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -12217,10 +12365,14 @@ async function submitCustomPaperAlert(ev) {
   } catch (err) {
     if (errEl) {
       const msg = String((err && err.message) || err);
-      const fixBtn = msg.includes('FILL_RR_BELOW_MIN')
+      const fixBtn = _canOfferFixTp1(msg)
         ? ` <button type="button" class="cx-ca-fix-btn" onclick="bumpCustomTp1ToFillRr()">Fix TP1 (1.50x @ fill)</button>`
         : '';
-      errEl.innerHTML = `Rejected: ${escapeHtml(msg)}${fixBtn}`;
+      const parts = msg.split(/\s*\|\s*/).filter(Boolean);
+      const rendered = parts.length > 1
+        ? parts.map((p) => `<div>• ${escapeHtml(p)}</div>`).join('')
+        : escapeHtml(msg);
+      errEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:2px;"><div><b>Rejected:</b></div>${parts.length > 1 ? rendered : `<div>${rendered}${fixBtn}</div>`}${parts.length > 1 && fixBtn ? `<div>${fixBtn}</div>` : ''}</div>`;
       errEl.classList.add('is-on');
     }
   } finally {
@@ -12231,9 +12383,41 @@ async function submitCustomPaperAlert(ev) {
 
 let _caCostTimer = null;
 let _caCostSeq = 0;
+let _caCostBlocked = false;
+let _caCostBlockReason = '';
+let _caStaleBlocked = false;
+let _caStaleBlockReason = '';
+let _caNoTradeBlocked = false;
+let _caNoTradeBlockReason = '';
+function _syncCaAddBtnState() {
+  const btn = document.getElementById('caAddBtn');
+  if (!btn || _caSubmitInFlight) return;
+  if (_caStaleBlocked) {
+    btn.disabled = true;
+    btn.textContent = 'NO_TRADE (STALE_PRICE)';
+    btn.title = _caStaleBlockReason || 'NO_TRADE: stale/mismatched price';
+  } else if (_caCostBlocked) {
+    btn.disabled = true;
+    btn.textContent = 'NO_TRADE (cost_R > 0.20)';
+    btn.title = _caCostBlockReason || 'NO_TRADE: round-trip cost exceeds 0.20R max';
+  } else if (_caNoTradeBlocked) {
+    btn.disabled = true;
+    btn.textContent = 'NO_TRADE';
+    btn.title = _caNoTradeBlockReason || 'NO_TRADE: blocked by gate/veto';
+  } else {
+    btn.disabled = false;
+    btn.textContent = 'Add Paper Trade';
+    btn.title = '';
+  }
+}
 function _scheduleBackendCostPreview(v) {
   if (_caCostTimer) { clearTimeout(_caCostTimer); _caCostTimer = null; }
-  if (!v || !v.sym || !(v.entry > 0) || !(v.sl > 0) || !(v.tp1 > 0) || v.errors.length) return;
+  if (!v || !v.sym || !(v.entry > 0) || !(v.sl > 0) || !(v.tp1 > 0) || v.errors.length) {
+    _caCostBlocked = false;
+    _caCostBlockReason = '';
+    _syncCaAddBtnState();
+    return;
+  }
   const seq = ++_caCostSeq;
   _caCostTimer = setTimeout(async () => {
     try {
@@ -12254,13 +12438,33 @@ function _scheduleBackendCostPreview(v) {
         el.textContent = `Cost preview unavailable: ${data.detail || res.status}`;
         return;
       }
-      const stCls = ca.cost_status === 'OK' ? 'color:var(--bull-text,#4ade80)' : 'color:var(--warn-text,#f59e0b)';
+      const staleHit = Boolean(data.stale_price || ca.cost_status === 'STALE_PRICE');
+      if (staleHit) {
+        _caStaleBlocked = true;
+        _caStaleBlockReason = String(data.reason || 'NO_TRADE: STALE_PRICE');
+      } else {
+        _caStaleBlocked = false;
+        _caStaleBlockReason = '';
+      }
+      const overCost = Number(ca.full_cost_r || 0) > Number(ca.max_cost_r_limit || 0.2);
+      if (overCost) {
+        _caCostBlocked = true;
+        _caCostBlockReason = `NO_TRADE: cost_R ${Number(ca.full_cost_r).toFixed(2)}R > ${Number(ca.max_cost_r_limit || 0.2).toFixed(2)}R max (SL ${ca.sl_distance_pct}%, RT ${ca.full_cost_bps_rt} bps — structural stop kept)`;
+      } else {
+        _caCostBlocked = false;
+        _caCostBlockReason = '';
+      }
+      _syncCaAddBtnState();
+      const stCls = overCost
+        ? 'color:var(--bear-text,#f87171)'
+        : (ca.cost_status === 'OK' ? 'color:var(--bull-text,#4ade80)' : 'color:var(--warn-text,#f59e0b)');
+      const gateLbl = overCost ? `NO_TRADE · Cost Gate: ${escapeHtml(ca.cost_status)}` : `Cost Gate: ${escapeHtml(ca.cost_status)}`;
       const warns = Array.isArray(ca.cost_warnings) && ca.cost_warnings.length
-        ? `<div style="color:var(--warn-text,#f59e0b);margin-top:2px;">⚠ ${ca.cost_warnings.map((w) => escapeHtml(w)).join(' · ')}</div>`
+        ? `<div style="color:${overCost ? 'var(--bear-text,#f87171)' : 'var(--warn-text,#f59e0b)'};margin-top:2px;">⚠ ${ca.cost_warnings.map((w) => escapeHtml(w)).join(' · ')}</div>`
         : '';
       const boF = window.TradeAIBreakout;
       const fmtR = (n) => (Number.isFinite(Number(n)) ? (boF && boF.fmtPrice ? boF.fmtPrice(Number(n)) : Number(n).toFixed(2)) : '—');
-      el.innerHTML = `<span style="font-weight:600;${stCls};">Cost Gate: ${escapeHtml(ca.cost_status)}</span> · `
+      el.innerHTML = `<span style="font-weight:700;${stCls};">${gateLbl}</span> · `
         + `Gross Reward: <b>${fmtR(ca.expected_gross_reward_pts)}</b> (${ca.expected_gross_rr}x) · `
         + `Cost RT: <b>${ca.full_cost_bps_rt} bps</b> (fee ${ca.fee_bps_rt} + sp ${ca.spread_bps_rt} + slip ${ca.slippage_bps_rt}) = <b>${ca.full_cost_r.toFixed(2)}R</b> · `
         + `Net Reward: <b>${fmtR(ca.expected_net_reward_pts)}</b> · Net R:R: <b>1:${ca.expected_net_rr}</b> · `
@@ -12406,7 +12610,10 @@ function _renderPaperAlertsList(alerts, stObj) {
           _buildBreakdownTableHtml('By Symbol', stObj.by_symbol, pfMasked) +
           _buildBreakdownTableHtml('By Timeframe', stObj.by_timeframe, pfMasked) +
           _buildBreakdownTableHtml('By Strategy', stObj.by_strategy, pfMasked) +
-        `</div>`;
+        `</div>` +
+        ((stObj.manual_stats && stObj.manual_stats.trades > 0)
+          ? `<div style="font-size:.6rem;color:var(--text-3);margin-top:4px;">MANUAL (excluded from strategy stats): <b>N=${stObj.manual_stats.trades}</b> · Gross ${stObj.manual_stats.gross_r >= 0 ? '+' : ''}${Number(stObj.manual_stats.gross_r).toFixed(2)}R · Net* ${stObj.manual_stats.net_r != null ? (stObj.manual_stats.net_r >= 0 ? '+' : '') + Number(stObj.manual_stats.net_r).toFixed(2) + 'R' : '—'}</div>`
+          : '');
     }
   }
   if (!box) return;
@@ -12531,7 +12738,7 @@ function _renderPaperAlertsList(alerts, stObj) {
     const beHist = Array.isArray(a.be_history) ? a.be_history : [];
     const trHist = Array.isArray(a.trail_history) ? a.trail_history : [];
     const moveHtml = (beHist.length || trHist.length)
-      ? `<span>BE: <b>${beHist.length ? fmtP(beHist[beHist.length - 1].price) : '—'}</b> · Trail moves: <b>${trHist.length}</b>${trHist.length ? ` (last ${fmtP(trHist[trHist.length - 1].price)})` : ''}</span>`
+      ? `<span>BE: <b>${beHist.length && beHist[beHist.length - 1].price != null ? fmtP(beHist[beHist.length - 1].price) : '—'}</b> · Trail moves: <b>${trHist.length}</b>${trHist.length ? ` (last ${fmtP(trHist[trHist.length - 1].price)})` : ''}</span>`
       : '';
     const exitHtml = (!isOpen && a.exit_reason)
       ? `<span>Exit: <b>${escapeHtml(a.exit_reason)}</b>${a.exit_price != null ? ` @ ${fmtP(a.exit_price)}` : ''}</span>`
@@ -12561,6 +12768,9 @@ function _renderPaperAlertsList(alerts, stObj) {
       `</div>` +
       `<div class="cx-pa-nums">` +
         `<span>Entry: <b>${fmtP(a.entry)}</b></span>` +
+        (a.entry_fill_price != null
+          ? `<span>Fill: <b>${fmtP(a.entry_fill_price)}</b> (${escapeHtml(a.fill_source || 'EST')}${a.fill_timestamp_utc ? ` · ${escapeHtml(_fmtIstStamp(a.fill_timestamp_utc, true))} IST` : ''})</span>`
+          : '') +
         `<span>SL: <b>${fmtP(a.current_sl)}${beTag}</b></span>` +
         `<span>TP1: <b>${fmtP(a.tp1)}</b></span>` +
         `<span>TP2: <b>${fmtP(a.tp2)}</b></span>` +

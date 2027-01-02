@@ -170,7 +170,10 @@ def test_partitioned_slot_buckets_prevent_crypto_starving_nse(tmp_path, monkeypa
     from agents.execution.currency import FXRateService
     from agents.execution.paper_trading import PaperTradingEngine
     from agents.execution.autonomous_daemon import AutonomousExecutionDaemon
+    from agents.execution import dynamic_sl_tp as _dsl
     from config import settings
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
 
     FXRateService.get_instance().set_test_rate("USDT", "INR", 85.0)
     FXRateService.get_instance().set_test_rate("USD", "INR", 84.5)

@@ -294,7 +294,9 @@ def test_valuation_reuses_slashed_crypto_alias_from_market_data():
     assert tr["current_price"] == pytest.approx(0.0708)
 
 
-def test_reconcile_open_trades_matches_crypto_alias_and_closes_breached_stop(tmp_path):
+def test_reconcile_open_trades_matches_crypto_alias_and_closes_breached_stop(tmp_path, monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     engine = PaperTradingEngine(initial_capital=500000.0, log_file=str(tmp_path / "doge_reconcile.json"))
     fx_svc = FXRateService.get_instance()
     fx_svc.set_test_rate("USDT", "INR", Decimal("85.00"))

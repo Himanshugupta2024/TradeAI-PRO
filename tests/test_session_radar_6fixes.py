@@ -21,6 +21,22 @@ def _isolated_state(monkeypatch):
     monkeypatch.setattr(tg, "send_lifecycle_event_batch", lambda *a, **kw: 0)
     monkeypatch.setattr(tg, "send_session_radar_batch", lambda *a, **kw: {"sent": 0, "skipped_dedup": 0, "errors": []})
     monkeypatch.setattr(tg, "send_session_radar_halt_notice", lambda *a, **kw: {"sent": True, "reason": "sent"})
+    # Isolate Tracker 1 (PaperTradingEngine singleton) so prior tests' open trades cannot pollute combined slot count.
+    from types import SimpleNamespace
+    _empty_engine = SimpleNamespace(
+        open_trades=[],
+        capital=100000.0,
+        initial_capital=100000.0,
+        _daily_pnl={},
+        get_risk_state=lambda: {
+            "max_open_positions": 5,
+            "consecutive_losses": 0,
+            "max_consecutive_losses": 3,
+            "daily_loss_limit_pct": 3.0,
+            "circuit_breaker_active": False,
+        },
+    )
+    monkeypatch.setattr("api.service._get_engine", lambda: _empty_engine)
     yield mem
 
 
@@ -233,6 +249,9 @@ def test_fix3_closed_radar_alerts_trigger_daily_halt_and_reset_ist_midnight(monk
 
 # ── Fix 4: Expire PENDING radar alerts after 6 candles; never close ACTIVE ───
 def test_fix4_pending_radar_alert_expires_after_6_bars_but_active_stays_open(monkeypatch):
+    import agents.execution.dynamic_sl_tp as _dsl
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     monkeypatch.setattr(settings, "SESSION_RADAR_PENDING_EXPIRY_BARS", 6)
     al_pend = sl_mod.track_paper_signal({
         "symbol": "ETHUSDT",
@@ -268,20 +287,23 @@ def test_fix4_pending_radar_alert_expires_after_6_bars_but_active_stays_open(mon
 
 # ── Fix 5: At most 2 open radar alerts per market & direction ────────────────
 def test_fix5_max_2_open_radar_alerts_per_market_and_direction(monkeypatch):
+    import agents.execution.dynamic_sl_tp as _dsl
+
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     monkeypatch.setattr(settings, "SESSION_RADAR_MAX_OPEN_PER_MARKET_DIR", 2)
     monkeypatch.setattr("agents.execution.market_control.is_market_enabled", lambda m: True)
 
-    # First 2 CRYPTO SHORT alerts allowed
-    a1 = sl_mod.track_paper_signal({"symbol": "BTCUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 50000, "sl": 51000, "tp1": 48000, "strategy_variant": "SESSION_RADAR"})
-    a2 = sl_mod.track_paper_signal({"symbol": "ETHUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 2000, "sl": 2050, "tp1": 1900, "strategy_variant": "SESSION_RADAR"})
+    # First 2 CRYPTO SHORT alerts allowed (non-cluster symbols so MAX_RADAR_MARKET_DIR_OPEN is tested, not BTC/ETH/SOL cluster cap)
+    a1 = sl_mod.track_paper_signal({"symbol": "ADAUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 0.50, "sl": 0.51, "tp1": 0.48, "strategy_variant": "SESSION_RADAR"})
+    a2 = sl_mod.track_paper_signal({"symbol": "AVAXUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 20, "sl": 20.5, "tp1": 19, "strategy_variant": "SESSION_RADAR"})
     assert a1["id"] and a2["id"]
 
     # 3rd CRYPTO SHORT directly blocked in track_paper_signal
     with pytest.raises(ValueError, match="MAX_RADAR_MARKET_DIR_OPEN"):
-        sl_mod.track_paper_signal({"symbol": "SOLUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 100, "sl": 105, "tp1": 90, "strategy_variant": "SESSION_RADAR"})
+        sl_mod.track_paper_signal({"symbol": "DOTUSDT", "market": "CRYPTO", "direction": "SHORT", "timeframe": "4h", "entry": 5, "sl": 5.25, "tp1": 4.5, "strategy_variant": "SESSION_RADAR"})
 
     # Opposite direction (CRYPTO LONG) and different market (FOREX SHORT) still allowed!
-    a3 = sl_mod.track_paper_signal({"symbol": "AVAXUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "4h", "entry": 10, "sl": 9.5, "tp1": 11, "strategy_variant": "SESSION_RADAR"})
+    a3 = sl_mod.track_paper_signal({"symbol": "LINKUSDT", "market": "CRYPTO", "direction": "LONG", "timeframe": "4h", "entry": 10, "sl": 9.5, "tp1": 11, "strategy_variant": "SESSION_RADAR"})
     a4 = sl_mod.track_paper_signal({"symbol": "EUR/USD", "market": "FOREX", "direction": "SHORT", "timeframe": "4h", "entry": 1.08, "sl": 1.085, "tp1": 1.07, "strategy_variant": "SESSION_RADAR"})
     assert a3["id"] and a4["id"]
 

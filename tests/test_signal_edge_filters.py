@@ -76,7 +76,9 @@ def test_regime_sizing_and_correlation_cluster_cap():
     assert hedge_ok["allowed"] is True
 
 
-def test_signal_lifecycle_strategy_attribution_scorecard():
+def test_signal_lifecycle_strategy_attribution_scorecard(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
     track_paper_signal({
         "symbol": "BTCUSDT",

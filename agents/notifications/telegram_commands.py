@@ -20,7 +20,7 @@ from agents.notifications import telegram_alerts as tg
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_COMMANDS = ("/help", "/status", "/portfolio", "/risk", "/today", "/radar", "/alerts", "/pnl", "/price")
+SUPPORTED_COMMANDS = ("/help", "/status", "/health", "/portfolio", "/risk", "/today", "/radar", "/alerts", "/pnl", "/price")
 _MUTATING_BLOCKED = {"/buy", "/sell", "/trade", "/execute", "/close", "/cancel", "/reset", "/config", "/set", "/delete", "/kill", "/toggle"}
 
 
@@ -170,6 +170,90 @@ def _cmd_alerts() -> str:
     return "\n".join(lines)
 
 
+def _collect_system_health_lines() -> List[str]:
+    """On-demand system health snapshot (DB, daemon heartbeat, ML gate, open incidents)."""
+    from datetime import datetime, timezone
+
+    out: List[str] = []
+    try:
+        from db.connection import check_db_connectivity
+
+        db_ok = check_db_connectivity()
+        out.append(f"DB: {'OK' if db_ok else 'DOWN'}")
+    except Exception:
+        out.append("DB: unavailable")
+
+    try:
+        from agents.execution.market_control import is_nse_activity_window_active
+        from db.runtime_state import get_runtime_state
+
+        w_raw = get_runtime_state("autonomous_worker:latest_status")
+        nse_open, nse_reason = is_nse_activity_window_active()
+        max_age = 45 if nse_open else 85
+        ts_raw = w_raw.get("timestamp") if isinstance(w_raw, dict) else None
+        if ts_raw:
+            dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_min = (datetime.now(timezone.utc) - dt).total_seconds() / 60.0
+            hb_lbl = "OK" if age_min <= max_age else "STALE"
+            out.append(f"Daemon heartbeat: {hb_lbl} ({age_min:.0f}m ago, limit {max_age}m | {nse_reason})")
+        else:
+            out.append(f"Daemon heartbeat: no data ({nse_reason})")
+    except Exception:
+        out.append("Daemon heartbeat: unavailable")
+
+    try:
+        from agents.ai_engine.ml_promotion_gate import load_active_ml_gate
+
+        g = load_active_ml_gate()
+        if isinstance(g, dict):
+            st = "VALIDATED" if g.get("approved") else "GATED"
+            out.append(f"ML gate: {st}")
+    except Exception:
+        out.append("ML gate: unavailable")
+
+    try:
+        from db.connection import SessionLocal
+        from db.models import AlertIncidentState
+
+        with SessionLocal() as db:
+            open_incs = (
+                db.query(AlertIncidentState)
+                .filter(AlertIncidentState.state == "OPEN")
+                .order_by(AlertIncidentState.incident_key.asc())
+                .all()
+            )
+        if not open_incs:
+            out.append("Open incidents: 0 (all clear)")
+        else:
+            keys = ", ".join(str(i.incident_key) for i in open_incs[:5])
+            out.append(f"Open incidents ({len(open_incs)}): {keys}")
+    except Exception:
+        out.append("Open incidents: unavailable")
+
+    try:
+        from agents.notifications.config import get_env_status_summary
+
+        env_st = get_env_status_summary()
+        push_mode = (
+            "OFF (on-demand via /status or /health)"
+            if env_st.get("system_alerts_on_demand_only")
+            else "dedicated system channel"
+        )
+        out.append(f"System push alerts: {push_mode}")
+    except Exception:
+        pass
+    return out
+
+
+def _cmd_health() -> str:
+    lines = ["TradeAI PRO · System Health (On-Demand)"]
+    lines.extend(_collect_system_health_lines())
+    lines.append("Read-only — trading channel stays clean of system alerts.")
+    return "\n".join(lines)
+
+
 def _cmd_status() -> str:
     lines = ["TradeAI PRO · System Status"]
     try:
@@ -179,6 +263,8 @@ def _cmd_status() -> str:
         lines.append(f"Crypto/FX research allowed: {is_crypto_research_allowed()}")
     except Exception:
         lines.append("Market control: unavailable")
+
+    lines.extend(_collect_system_health_lines())
 
     try:
         from agents.analytics.feedback_loop import get_multi_market_learning_status
@@ -315,7 +401,8 @@ def _cmd_today() -> str:
 def _cmd_help() -> str:
     return (
         "TradeAI PRO Bot Commands (Read-Only · Paper-Only)\n"
-        "/status          - System, market focus, ML gate & alert status\n"
+        "/status          - System, market focus, heartbeat, ML gate & alert status\n"
+        "/health          - On-demand DB, daemon heartbeat & open incidents\n"
         "/portfolio       - Authoritative Net Ledger equity & positions\n"
         "/risk            - Circuit breaker, heat, drawdown & loss halt\n"
         "/today           - Today's IST realized Net P&L & health\n"
@@ -351,6 +438,8 @@ def handle_telegram_command(raw_text: str) -> Optional[str]:
         return _cmd_radar()
     if cmd == "/status":
         return _cmd_status()
+    if cmd == "/health":
+        return _cmd_health()
     if cmd == "/portfolio":
         return _cmd_portfolio()
     if cmd == "/risk":

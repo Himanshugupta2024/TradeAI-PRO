@@ -611,10 +611,12 @@ async def place_paper_trade_endpoint(payload: dict, account_id: str = Depends(ge
         risk_state_reader=_acct_risk_reader,
     )
     if not gate["allowed"]:
+        all_reasons = list(dict.fromkeys(str(r) for r in (gate.get("reasons") or []) if r))
+        err_msg = " | ".join(all_reasons) if all_reasons else gate["reason"]
         return JSONResponse(
             status_code=400,
             content={
-                "error": gate["reason"],
+                "error": err_msg,
                 "verdict": gate["verdict"],
                 "code": gate["code"],
                 "reasons": gate["reasons"],

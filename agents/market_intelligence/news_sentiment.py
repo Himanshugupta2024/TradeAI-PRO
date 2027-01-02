@@ -38,9 +38,20 @@ _BEARISH_TERMS: Dict[str, float] = {
 }
 
 _CRITICAL_IMPACT_TERMS: tuple[str, ...] = (
-    "fomc", "interest rate", "rate decision", "rate hike", "rate cut", "rbi policy", "repo rate", "mpc",
+    "fomc", "federal open market committee", "interest rate", "rate decision", "rate hike", "rate cut", "rbi policy", "repo rate", "mpc",
     "hack", "hacked", "exploit", "bankruptcy", "insolvency", "sebi order", "sec charges", "emergency",
     "war", "halt", "exchange outage", "ban", "cpi", "nfp", "nonfarm", "gdp", "ppi", "inflation",
+)
+
+_RETROSPECTIVE_HACK_SUMMARY_RE = re.compile(
+    r"\b(?:hack|exploit)\s+losses\s+(?:fall|fell|drop|dropped|decline|declined|slip|slipped|ease|eased|down)\b",
+    re.IGNORECASE,
+)
+
+# Relief phrasing where a bearish noun (selling/outflows/losses) is declining rather than worsening
+_EASING_PRESSURE_RE = re.compile(
+    r"\b(?:selling|outflows?|losses?|liquidations?|pressure)\s+(?:fall|falls|fell|drop|drops|dropped|decline|declines|declined|ease|eases|eased|slow|slows|slowed|cool|cools|cooled)\b",
+    re.IGNORECASE,
 )
 
 _HIGH_IMPACT_TERMS: tuple[str, ...] = (
@@ -103,6 +114,9 @@ def classify_news_item(
             if _is_negated(k):
                 bull_hits.append(f"no {k}")
                 bull_sum += wt * 0.5
+            elif k in ("falls", "falling", "drop", "drops", "decline", "declines", "outflows", "outflow", "liquidations", "liquidation") and _EASING_PRESSURE_RE.search(text):
+                bull_hits.append(f"{k} easing")
+                bull_sum += 0.20
             else:
                 bear_hits.append(k)
                 bear_sum += wt
@@ -119,10 +133,16 @@ def classify_news_item(
     else:
         sentiment = "NEUTRAL"
 
-    if any(_has_word(text, k) for k in _CRITICAL_IMPACT_TERMS):
+    crit_hits = [k for k in _CRITICAL_IMPACT_TERMS if _has_word(text, k)]
+    is_retro_hack_drop = (
+        bool(crit_hits)
+        and all(k in ("hack", "exploit") for k in crit_hits)
+        and bool(_RETROSPECTIVE_HACK_SUMMARY_RE.search(text))
+    )
+    if crit_hits and not is_retro_hack_drop:
         impact = "CRITICAL"
         impact_score = 0.95
-    elif any(_has_word(text, k) for k in _HIGH_IMPACT_TERMS):
+    elif is_retro_hack_drop or any(_has_word(text, k) for k in _HIGH_IMPACT_TERMS):
         impact = "HIGH_IMPACT"
         impact_score = 0.75
     elif any(_has_word(text, k) for k in _MEDIUM_IMPACT_TERMS):

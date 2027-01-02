@@ -774,7 +774,7 @@
           const breached = dir === 'SHORT' ? (estLiqPrice <= slN || liqDist <= slPct) : (estLiqPrice >= slN || liqDist <= slPct);
           liqStatus = breached ? 'LIQ_BEFORE_SL' : (liqDist < slPct * 1.25 ? 'LIQ_BUFFER_TIGHT' : 'OK');
           if (breached) {
-            errors.push(`LIQ_BEFORE_SL at ${lev}x (max safe: ${maxSafeLeverage}x).`);
+            errors.push(`LIQ_BEFORE_SL at ${lev}x (max before liquidation: ${maxSafeLeverage}x).`);
           }
         }
       }

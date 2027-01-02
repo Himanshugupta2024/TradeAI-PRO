@@ -17,6 +17,8 @@ def _engine() -> tuple[PaperTradingEngine, str]:
 
 
 def test_blocks_trade_when_portfolio_heat_exceeds_limit(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.5)
     monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 0.5)
     monkeypatch.setattr(settings, "MAX_PORTFOLIO_HEAT_PCT", 0.008)
@@ -39,6 +41,8 @@ def test_blocks_trade_when_portfolio_heat_exceeds_limit(monkeypatch):
 
 
 def test_halves_position_size_for_correlated_open_trade(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.5)
     monkeypatch.setattr(settings, "MAX_RISK_PER_TRADE_PCT", 0.5)
     monkeypatch.setattr(settings, "CORRELATION_GROUPS", [["BTCUSDT", "ETHUSDT"]])

@@ -1031,7 +1031,8 @@ class PaperTradingEngine:
             risk_state_reader=_self_risk_reader,
         )
         if not gate["allowed"]:
-            self.last_rejection_reason = str(gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED")
+            all_reasons = list(dict.fromkeys(str(r) for r in (gate.get("reasons") or []) if r))
+            self.last_rejection_reason = " | ".join(all_reasons) if all_reasons else str(gate["reason"] or f"{gate['code']}: ENTRY_GATE_BLOCKED")
             log.warning("BLOCKED by entry_gate: %s", self.last_rejection_reason)
             return None
 

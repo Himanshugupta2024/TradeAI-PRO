@@ -284,7 +284,9 @@ def test_paper_engine_blocks_inverted_geometry_and_quarantines_legacy(monkeypatc
 def test_reconcile_open_trades_books_partial_tp1_and_labels_trail_exit(tmp_path, monkeypatch):
     """Startup replay must mirror live partial TP1 booking and label trailed stops honestly."""
     from agents.execution import paper_trading as pt_mod
+    from agents.execution import dynamic_sl_tp as _dsl
 
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     monkeypatch.setattr(pt_mod, "set_runtime_state", lambda *a, **kw: None)
     monkeypatch.setattr(pt_mod, "get_runtime_state", lambda *a, **kw: None)
     eng = PaperTradingEngine(initial_capital=100_000.0, log_file=str(tmp_path / "rec_tp1.json"))

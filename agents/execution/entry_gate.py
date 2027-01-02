@@ -334,15 +334,19 @@ def evaluate_entry_gate(
             "TIMEFRAME_15M_DISABLED: 15m signals are disabled in config/risk_profiles.json.",
         )
 
-    # 2. Backtest negative-edge veto (only where chart-parity bucket exists & N >= min_sample)
-    if strat_u:
-        edge_info = get_chart_backtest_edge(mkt_u, tf_c, strategy=strat_u)
-        if edge_info and edge_info.get("veto_no_trade"):
-            _block(
-                "NEGATIVE_BACKTEST_EDGE",
-                f"NEGATIVE_BACKTEST_EDGE: {mkt_u}:{tf_c} {strat_u} expectancy "
-                f"{edge_info.get('expectancy_r')}R over N={edge_info.get('n')} trades.",
-            )
+    # 2. Backtest negative-edge veto (applies to explicit strategy AND MANUAL/unlabeled via TRENDLINE_BREAKOUT bucket)
+    edge_info = get_chart_backtest_edge(mkt_u, tf_c, strategy=strat_u) if strat_u else None
+    if edge_info is None:
+        ref_edge = get_chart_backtest_edge(mkt_u, tf_c, strategy="TRENDLINE_BREAKOUT")
+        if ref_edge and ref_edge.get("veto_no_trade"):
+            edge_info = ref_edge
+    if edge_info and edge_info.get("veto_no_trade"):
+        _block(
+            "NEGATIVE_BACKTEST_EDGE",
+            f"NEGATIVE_BACKTEST_EDGE: {mkt_u}:{tf_c} {strat_u or 'TRENDLINE_BREAKOUT'} "
+            f"(bucket {edge_info.get('strategy', 'TRENDLINE_BREAKOUT')}) expectancy "
+            f"{edge_info.get('expectancy_r')}R over N={edge_info.get('n')} trades.",
+        )
 
     # 3. Fill R:R gate (minimum 1.50x after slippage/spread)
     min_fill_rr = float(rules.get("min_fill_rr", 1.5))

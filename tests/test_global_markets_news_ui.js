@@ -74,6 +74,29 @@ assert.ok(html.includes('href="https://finance.yahoo.com/quote/GC=F"'), 'Valid h
 const emptyHtml = ui._buildNewsHtml([], { unavailable: true });
 assert.ok(emptyHtml.includes('data-gmn-retry'), 'Missing Retry button on unavailable');
 
+// 4b. MIXED + STALE pills & sentiment reason tooltip
+const staleMixedHtml = ui._buildNewsHtml([
+  {
+    _market: 'GLOBAL',
+    headline: 'FOMC minutes released',
+    source: 'Fed Press',
+    sentiment: 'MIXED',
+    impact: 'CRITICAL',
+    is_stale: true,
+    reason: 'Deterministic rule match: mixed cues.',
+    published_at_utc: '2026-12-01T12:00:00Z',
+    source_url: 'https://www.federalreserve.gov/test',
+  },
+]);
+assert.ok(staleMixedHtml.includes('is-mixed'), 'Missing MIXED sentiment pill class');
+assert.ok(staleMixedHtml.includes('is-stale'), 'Missing STALE pill class');
+assert.ok(staleMixedHtml.includes('MACRO'), 'Missing MACRO label for GLOBAL market');
+assert.ok(staleMixedHtml.includes('title="Deterministic rule match: mixed cues."'), 'Missing sentiment reason tooltip');
+
+// 4c. High-impact empty filter state
+const hiEmptyHtml = ui._buildNewsHtml([], { unavailable: false, highOnly: true });
+assert.ok(hiEmptyHtml.includes('data-gmn-high'), 'Missing Show all toggle on high-impact empty state');
+
 // 5. Verify src/worker.js includes /api/intelligence/news in public cacheable & news sets
 const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'worker.js'), 'utf8');
 const hits = workerSrc.match(/\/api\/intelligence\/news/g) || [];

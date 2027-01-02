@@ -11,9 +11,10 @@ All default spread/slippage/fee constants are explicitly tagged as
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from agents.execution.currency import to_decimal
 from agents.execution.trade_costs import estimate_trade_costs
@@ -291,6 +292,52 @@ _COMMODITY_SPECS["SILVERM"] = _COMMODITY_SPECS["SILVER"]
 _COMMODITY_SPECS["CRUDEOILM"] = _COMMODITY_SPECS["CRUDEOIL"]
 
 
+def _price_tier_crypto_tick(ref: Decimal) -> Decimal:
+    """Price-aware fallback tick size so sub-$20 crypto never rounds to $0.01 / $0.10."""
+    if ref <= Decimal("0"):
+        return Decimal("0.00001")
+    if ref < Decimal("0.0001"):
+        return Decimal("0.00000001")
+    if ref < Decimal("0.01"):
+        return Decimal("0.000001")
+    if ref < Decimal("0.1"):
+        return Decimal("0.00001")
+    if ref < Decimal("1"):
+        return Decimal("0.0001")
+    if ref < Decimal("10"):
+        return Decimal("0.001")
+    return Decimal("0.01")
+
+
+def effective_tick_size(
+    spec: ContractSpec,
+    reference_price: float | Decimal,
+    symbol: str = "",
+) -> Tuple[Decimal, bool]:
+    """Return `(tick_size, was_adjusted)` with exchange-safe crypto precision.
+
+    Prevents static `CRYPTO_SPOT.tick_size = 0.01` / `CRYPTO_PERP.tick_size = 0.10`
+    from corrupting low-price coins (e.g. DOGE 0.04645 -> 0.05 = +7.64% fake slippage).
+    """
+    base_tick = spec.tick_size
+    if spec.market not in ("CRYPTO_SPOT", "CRYPTO_PERP"):
+        return base_tick, False
+    ref = to_decimal(reference_price)
+    if symbol:
+        try:
+            from agents.intraday_engine.types import get_instrument_tick_size
+            sym_tick = Decimal(str(get_instrument_tick_size(symbol)))
+            if sym_tick > Decimal("0") and (ref <= Decimal("0") or sym_tick <= ref * Decimal("0.001")):
+                return sym_tick, sym_tick != base_tick
+        except Exception:
+            pass
+    if ref > Decimal("0") and base_tick > ref * Decimal("0.0005"):
+        adj = _price_tier_crypto_tick(ref)
+        if adj < base_tick:
+            return adj, True
+    return base_tick, False
+
+
 def resolve_contract_spec(symbol: str, *, market_hint: str = "") -> ContractSpec:
     """Resolve Decimal contract specifications for NSE, F&O, Crypto, Forex, or Commodity."""
     sym = str(symbol or "").strip().upper()
@@ -301,9 +348,25 @@ def resolve_contract_spec(symbol: str, *, market_hint: str = "") -> ContractSpec
         key = ticker_map.get(sym, sym)
         return _COMMODITY_SPECS.get(key, _COMMODITY_DEFAULT_SPEC)
     if hint == "CRYPTO_PERP":
-        return _CRYPTO_PERP_SPEC
+        base = _CRYPTO_PERP_SPEC
+        try:
+            from agents.intraday_engine.types import get_instrument_tick_size
+            sym_tick = Decimal(str(get_instrument_tick_size(sym)))
+            if sym_tick > Decimal("0") and sym_tick != base.tick_size:
+                return replace(base, tick_size=sym_tick)
+        except Exception:
+            pass
+        return base
     if hint == "CRYPTO" or hint == "CRYPTO_SPOT" or sym.endswith("USDT") or sym.endswith("FDUSD"):
-        return _CRYPTO_PERP_SPEC if "PERP" in sym else _CRYPTO_SPOT_SPEC
+        base = _CRYPTO_PERP_SPEC if "PERP" in sym else _CRYPTO_SPOT_SPEC
+        try:
+            from agents.intraday_engine.types import get_instrument_tick_size
+            sym_tick = Decimal(str(get_instrument_tick_size(sym)))
+            if sym_tick > Decimal("0") and sym_tick != base.tick_size:
+                return replace(base, tick_size=sym_tick)
+        except Exception:
+            pass
+        return base
     if hint == "FOREX" or (len(sym) == 7 and sym[3] in ("/", "_") and sym.replace("/", "").replace("_", "").isalpha()):
         return _FOREX_JPY_SPEC if "JPY" in sym else _FOREX_MAJOR_SPEC
 
@@ -340,6 +403,7 @@ def simulate_realistic_fill(
     bid: Optional[float] = None,
     ask: Optional[float] = None,
     slippage_bps: Optional[float] = None,
+    symbol: str = "",
 ) -> Dict[str, Any]:
     """
     Compute realistic side-aware paper fill incorporating bid/ask spread and
@@ -348,8 +412,9 @@ def simulate_realistic_fill(
     d = str(direction or "LONG").strip().upper()
     is_buy = (d in ("LONG", "BUY")) if is_entry else (d in ("SHORT", "SELL"))
     ref = to_decimal(reference_price)
+    ts_iso = datetime.now(timezone.utc).isoformat()
     if ref <= Decimal("0"):
-        return {"fill_price": 0.0, "spread_cost_bps": 0.0, "slippage_bps": 0.0, "source": "INVALID_PRICE"}
+        return {"fill_price": 0.0, "spread_cost_bps": 0.0, "slippage_bps": 0.0, "source": "INVALID_PRICE", "timestamp_utc": ts_iso}
 
     if bid is not None and ask is not None and bid > 0 and ask >= bid:
         base_px = to_decimal(ask if is_buy else bid)
@@ -368,11 +433,16 @@ def simulate_realistic_fill(
         slip_b = Decimal("0")
     mult_sl = Decimal("1") + (slip_b / Decimal("10000")) * (Decimal("1") if is_buy else Decimal("-1"))
     raw_fill = base_px * mult_sl
-    tick_fill = quantize_price_to_tick(raw_fill, spec.tick_size)
+    eff_tick, tick_adjusted = effective_tick_size(spec, ref, symbol=symbol)
+    tick_fill = quantize_price_to_tick(raw_fill, eff_tick)
 
     return {
         "fill_price": float(tick_fill),
+        "raw_fill_price": float(raw_fill),
         "reference_price": float(ref),
+        "tick_size_used": str(eff_tick),
+        "tick_adjusted": tick_adjusted,
+        "timestamp_utc": ts_iso,
         "side": "BUY" if is_buy else "SELL",
         "half_spread_bps": round(float(half_spread_bps), 3),
         "slippage_bps": round(float(slip_b), 3),

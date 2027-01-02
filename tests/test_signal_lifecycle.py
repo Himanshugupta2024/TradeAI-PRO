@@ -45,6 +45,7 @@ def _clean_lifecycle(monkeypatch):
         return merged
 
     monkeypatch.setattr(_dst, "get_rule_switches", _fixture_rules)
+    monkeypatch.setattr(_dst, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     # Stub combined risk state reader for isolated lifecycle math/replay tests
     # (fail-closed behavior is explicitly tested in tests/test_entry_gate.py).
     monkeypatch.setattr(
@@ -932,7 +933,9 @@ def test_analytics_gross_vs_net_wr_pf_edges_drawdown_streaks_and_cross_tf():
     assert st["max_consecutive_net_losses"] >= 2
     assert set(st["by_symbol"].keys()) == {"BTCUSDT", "ETHUSDT"}
     assert set(st["by_timeframe"].keys()) == {"15m", "1h", "4h"}
-    assert set(st["by_strategy"].keys()) == {"MANUAL", "NO_CHOPPY_TL"}
+    assert "MANUAL" not in st["by_strategy"]
+    assert set(st["by_strategy"].keys()) == {"NO_CHOPPY_TL"}
+    assert st["manual_stats"]["trades"] == 3
     t2_row = next(a for a in res["alerts"] if a["id"] == "t2")
     assert len(t2_row["be_history"]) == 1
     assert len(t2_row["trail_history"]) == 1

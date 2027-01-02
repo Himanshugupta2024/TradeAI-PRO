@@ -116,3 +116,36 @@ def test_market_news_and_events_api_routes(monkeypatch):
     r_ev = client.get("/api/intelligence/events?market=CRYPTO&symbol=BTCUSDT")
     assert r_ev.status_code == 200
     assert r_ev.json()["paper_only"] is True
+
+
+def test_fluff_filter_easing_pressure_and_fomc_minutes():
+    from agents.market_intelligence.news_sentiment import classify_news_item
+
+    now = datetime(2027, 1, 2, 14, 0, tzinfo=timezone.utc)
+    raw = [
+        {
+            "headline": "Her Late Mother Kept 24 Gold Coins in a Box of Christmas Ornaments",
+            "source": "Yahoo Finance Gold",
+            "source_url": "https://finance.yahoo.com/a",
+            "published_at_utc": now.isoformat(),
+        },
+        {
+            "headline": "Could $5,000 in Avalanche or Solana Become $25,000 by 2030?",
+            "source": "Yahoo Finance BTC",
+            "source_url": "https://finance.yahoo.com/b",
+            "published_at_utc": now.isoformat(),
+        },
+        {
+            "headline": "Minutes of the Federal Open Market Committee, December 8-9, 2026",
+            "source": "Federal Reserve Press",
+            "source_url": "https://www.federalreserve.gov/m",
+            "published_at_utc": now.isoformat(),
+        },
+    ]
+    res = normalize_and_verify_news(raw, market="GLOBAL", as_of_utc=now)
+    assert res["noise_filtered"] == 2
+    assert res["count"] == 1
+    assert res["items"][0]["impact"] == "CRITICAL"
+
+    relief = classify_news_item("Bitcoin ETF Selling Falls 75%. Is a Relief Coming?")
+    assert relief["sentiment"] != "BEARISH"

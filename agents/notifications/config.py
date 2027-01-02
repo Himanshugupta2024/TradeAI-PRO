@@ -83,12 +83,24 @@ def get_bot_token() -> str:
     return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 
 
+def is_system_trading_fallback_allowed() -> bool:
+    """System alerts NEVER fall back into the Trading chat unless explicitly opted in."""
+    return os.getenv("TELEGRAM_SYSTEM_ALLOW_TRADING_FALLBACK", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def get_chat_id(target: str = "TRADING") -> str:
-    """Resolve Trading or System chat ID dynamically, falling back to TELEGRAM_CHAT_ID."""
+    """Resolve Trading or System chat ID dynamically.
+
+    SYSTEM alerts stay strictly isolated (empty string when TELEGRAM_SYSTEM_CHAT_ID is unset)
+    so system/heartbeat/recovery messages never pollute the Trading channel.
+    """
     tgt = str(target or "TRADING").strip().upper()
     fallback = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if tgt == "SYSTEM":
-        return os.getenv("TELEGRAM_SYSTEM_CHAT_ID", "").strip() or fallback
+        sys_chat = os.getenv("TELEGRAM_SYSTEM_CHAT_ID", "").strip()
+        if sys_chat:
+            return sys_chat
+        return fallback if is_system_trading_fallback_allowed() else ""
     return os.getenv("TELEGRAM_TRADING_CHAT_ID", "").strip() or fallback
 
 
@@ -120,12 +132,14 @@ def get_env_status_summary() -> Dict[str, Any]:
     default_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     trading_chat = os.getenv("TELEGRAM_TRADING_CHAT_ID", "").strip()
     system_chat = os.getenv("TELEGRAM_SYSTEM_CHAT_ID", "").strip()
+    sys_fallback_on = is_system_trading_fallback_allowed()
     return {
         "enabled": is_alerts_enabled(),
         "token_set": bool(get_bot_token()),
         "default_chat_set": bool(default_chat),
         "trading_chat_set": bool(trading_chat or default_chat),
-        "system_chat_set": bool(system_chat or default_chat),
+        "system_chat_set": bool(system_chat or (default_chat and sys_fallback_on)),
+        "system_alerts_on_demand_only": not bool(system_chat or (default_chat and sys_fallback_on)),
         "dual_chat_split": bool(trading_chat and system_chat and trading_chat != system_chat),
         "webhook_secret_set": bool(os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()),
         "lifecycle_auto_push": os.getenv("TELEGRAM_LIFECYCLE_AUTO_PUSH", "true").strip().lower() not in {"0", "false", "no", "off"},

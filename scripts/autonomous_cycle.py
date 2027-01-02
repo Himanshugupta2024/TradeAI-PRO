@@ -1739,13 +1739,14 @@ async def run_single_autonomous_cycle(
                         )
                         if not _gate_res["allowed"]:
                             _bump_skip(skip_reasons, _gate_res["code"])
-                            logger.info("[EntryGate] BLOCKED %s %s: %s", cand["direction"], cand["symbol"], _gate_res["reason"])
+                            _all_g_reasons = " | ".join(dict.fromkeys(str(r) for r in (_gate_res.get("reasons") or []) if r)) or _gate_res["reason"]
+                            logger.info("[EntryGate] BLOCKED %s %s: %s", cand["direction"], cand["symbol"], _all_g_reasons)
                             _record_skipped_candidate(
                                 cand,
                                 sig_prefix="entrygate",
                                 run_id=run_id,
                                 today_str=today_str,
-                                reason=_gate_res["reason"],
+                                reason=_all_g_reasons,
                                 posture=posture,
                                 daemon=daemon,
                                 engine_inst=engine_inst,

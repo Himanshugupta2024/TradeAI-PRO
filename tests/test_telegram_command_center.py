@@ -33,6 +33,8 @@ def _clean_tg_tables(monkeypatch):
     monkeypatch.delenv("TELEGRAM_SYSTEM_CHAT_ID", raising=False)
     monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "true")
     monkeypatch.setattr(tg_cfg, "_load_runtime_raw", lambda: {})
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     yield
     with SessionLocal() as db:
         db.query(NotificationOutbox).delete()
@@ -166,7 +168,7 @@ def test_priority_drain_order_critical_to_low(monkeypatch):
     assert seen_texts == ["CRIT", "HIGH", "MED", "LOW"]
 
 
-def test_dual_chat_routing_and_single_chat_fallback(monkeypatch):
+def test_dual_chat_routing_and_no_system_leak_to_trading_chat(monkeypatch):
     sent_chats = []
 
     def _post(url, **kwargs):
@@ -177,19 +179,23 @@ def test_dual_chat_routing_and_single_chat_fallback(monkeypatch):
         return resp
 
     monkeypatch.setattr(requests, "post", _post)
-    # Single chat fallback
-    tg_not.enqueue_notification(category="DB_DOWN", event_id="ev_fb_sys", body_html="db down")
-    assert sent_chats[-1] == "10001"
+    # Without TELEGRAM_SYSTEM_CHAT_ID, system alerts stay strictly on-demand (never pollute Trading chat 10001)
+    r_sys = tg_not.enqueue_notification(category="DB_DOWN", event_id="ev_fb_sys", body_html="db down")
+    assert r_sys["sent"] is False
+    assert r_sys["status"] == "ON_DEMAND_ONLY"
+    assert r_sys["reason"] == "system_alerts_on_demand_only"
+    assert sent_chats == []
 
-    # Separate Trading + System chats
+    # Separate Trading + System chats route cleanly
     monkeypatch.setenv("TELEGRAM_TRADING_CHAT_ID", "20001")
     monkeypatch.setenv("TELEGRAM_SYSTEM_CHAT_ID", "30001")
     tg_not.enqueue_notification(category="SL_HIT", event_id="ev_dual_tr", body_html="sl hit")
     tg_not.enqueue_notification(category="DB_DOWN", event_id="ev_dual_sy", body_html="db down")
-    assert sent_chats[-2:] == ["20001", "30001"]
+    assert sent_chats == ["20001", "30001"]
 
 
 def test_incident_dedup_and_single_recovery(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_SYSTEM_CHAT_ID", "30001")
     calls, fn = _mock_post(200)
     monkeypatch.setattr(requests, "post", fn)
     rows = [{"market": "COMMODITY", "provider": "YAHOO", "badge": "STALE", "delay_seconds": 3600}]
@@ -204,6 +210,33 @@ def test_incident_dedup_and_single_recovery(monkeypatch):
     with SessionLocal() as db:
         inc = db.query(AlertIncidentState).filter(AlertIncidentState.incident_key == "INC_FEED_COMMODITY").first()
         assert inc.state == "RESOLVED" and inc.suppressed_count == 4
+
+
+def test_system_alerts_on_demand_and_offhours_heartbeat_threshold(monkeypatch):
+    calls, fn = _mock_post(200)
+    monkeypatch.setattr(requests, "post", fn)
+    # Saturday 19:50 IST (off-hours / weekend — 60m crypto cadence)
+    sat_now = datetime(2027, 1, 2, 14, 20, tzinfo=timezone.utc)
+    hb_49m = (sat_now - timedelta(minutes=49)).isoformat()
+    hb_90m = (sat_now - timedelta(minutes=90)).isoformat()
+
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, *a, **kw: {"timestamp": hb_49m} if k == "autonomous_worker:latest_status" else None)
+    r_49 = tg_mon.run_all_health_monitors(dispatch_now=True, now_utc=sat_now, feed_health_rows=[])
+    assert r_49["heartbeat"]["sent"] is False
+    assert r_49["heartbeat"]["reason"] == "not_open"
+    assert len(calls) == 0
+
+    # 90m stale records INC_DAEMON_HEARTBEAT in DB for /health & /status, with ZERO Telegram push
+    monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, *a, **kw: {"timestamp": hb_90m} if k == "autonomous_worker:latest_status" else None)
+    r_90 = tg_mon.run_all_health_monitors(dispatch_now=True, now_utc=sat_now, feed_health_rows=[])
+    assert r_90["heartbeat"]["status"] == "ON_DEMAND_ONLY"
+    assert len(calls) == 0
+
+    health_txt = tg_cmd.handle_telegram_command("/health")
+    assert "INC_DAEMON_HEARTBEAT" in health_txt
+    assert "on-demand" in health_txt.lower()
+    status_txt = tg_cmd.handle_telegram_command("/status")
+    assert "Daemon heartbeat:" in status_txt
 
 
 def test_readonly_commands_and_auth_and_mutating_rejection():
@@ -381,6 +414,7 @@ def test_b2_b6_b7_photo_outbox_legacy_key_and_stable_event_id(monkeypatch):
 def test_b3_monitors_feed_health_and_cancelled_setup_invalidation(monkeypatch):
     from agents.execution import signal_lifecycle as sl_mod
 
+    monkeypatch.setenv("TELEGRAM_SYSTEM_CHAT_ID", "30001")
     calls, fn = _mock_post(200)
     monkeypatch.setattr(requests, "post", fn)
     monkeypatch.setenv("TELEGRAM_USE_OUTBOX_IN_TESTS", "1")

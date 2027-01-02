@@ -33,6 +33,22 @@ MAX_CACHE_ENTRIES = 64
 DEFAULT_STALE_HOURS = 72.0
 
 
+# Filter personal-finance inheritance stories & retail clickbait so trader news stays signal-dense
+_LOW_SIGNAL_FLUFF_RE = re.compile(
+    r"(?:\bher late (?:mother|father|brother|sister|husband|wife|uncle|aunt)\b"
+    r"|\bhis late (?:mother|father|brother|sister|husband|wife|uncle|aunt)\b"
+    r"|\bcould\s+\$[\d,]+(?:\.\d+)?\s+in\s+.{1,45}\s+become\s+\$[\d,]+"
+    r"|\bif you (?:had\s+)?invested\s+\$[\d,]+"
+    r"|\$1 million for ten years\b"
+    r"|\bkept\s+\d+\s+gold coins in a box\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_low_signal_fluff(headline: str) -> bool:
+    return bool(_LOW_SIGNAL_FLUFF_RE.search(str(headline or "")))
+
+
 def _fingerprint(headline: str) -> str:
     clean = re.sub(r"[^a-z0-9\s]", "", str(headline or "").lower())
     tokens = [t for t in clean.split() if len(t) > 2 and t not in ("the", "and", "for", "with", "from", "that", "into")]
@@ -77,6 +93,7 @@ def normalize_and_verify_news(
     skipped_invalid = 0
     skipped_future = 0
     skipped_dup = 0
+    noise_filtered = 0
 
     for row in raw_items or []:
         if not isinstance(row, dict):
@@ -87,6 +104,9 @@ def normalize_and_verify_news(
         url = str(row.get("source_url") or row.get("link") or "").strip()
         if not headline or not src or not url or not url.startswith(("http://", "https://")):
             skipped_invalid += 1
+            continue
+        if _is_low_signal_fluff(headline):
+            noise_filtered += 1
             continue
 
         pub_dt = _parse_dt(row.get("published_at_utc") or row.get("pub_date"))
@@ -221,6 +241,7 @@ def normalize_and_verify_news(
         "dedup_skipped": skipped_dup,
         "invalid_skipped": skipped_invalid,
         "future_leak_blocked": skipped_future,
+        "noise_filtered": noise_filtered,
         "as_of_utc": collected_iso,
         "paper_only": True,
     }
@@ -364,6 +385,7 @@ def get_market_news_intelligence(
             "dedup_skipped": norm["dedup_skipped"],
             "invalid_skipped": norm["invalid_skipped"],
             "future_leak_blocked": norm["future_leak_blocked"],
+            "noise_filtered": norm.get("noise_filtered", 0),
             "archive_status": archive_status,
         },
         "as_of_utc": norm["as_of_utc"],

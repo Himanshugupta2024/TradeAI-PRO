@@ -861,7 +861,7 @@
           <div class="ce-pd-field"><label>Stop Loss</label><input type="number" step="any" data-ce-in="sl" /></div>
           <div class="ce-pd-field"><label>TP1 (1.5x+)</label><input type="number" step="any" data-ce-in="tp1" /></div>
           <div class="ce-pd-field"><label>TP2 (opt)</label><input type="number" step="any" data-ce-in="tp2" /></div>
-          <div class="ce-pd-field"><label>TP1 Scale-Out</label><select data-ce-in="scale"><option value="0">0% Runner</option><option value="50">50% Partial</option></select></div>
+          <div class="ce-pd-field"><label>TP1 Scale-Out</label><select data-ce-in="scale"><option value="0">0% Runner</option><option value="50" selected>50% Partial</option></select></div>
           <div class="ce-pd-field"><label>SL Trail</label><select data-ce-in="trail"><option value="ATR">ATR</option><option value="EMA">EMA</option><option value="STRUCTURE">STRUCTURE</option></select></div>
           <div class="ce-pd-field" style="justify-content:flex-end;"><button type="button" class="ce-pd-primary" data-ce-pd="submit">Add Paper Trade</button></div>
         </div>

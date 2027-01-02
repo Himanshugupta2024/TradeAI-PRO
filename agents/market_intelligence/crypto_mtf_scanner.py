@@ -428,12 +428,34 @@ def evaluate_crypto_mtf_symbol(
     rs_in = dict(risk_state or {})
     est_fees_inr = 0.0
     est_slippage_inr = 0.0
-    if fx_usd_inr and isinstance(all_in_cost, dict):
+    if (
+        fx_usd_inr
+        and entry_px
+        and tp_px
+        and direction
+        and entry_inr
+        and sl_inr
+        and cap_inr > 0
+        and abs(entry_inr - sl_inr) > 0
+    ):
         try:
-            fee_usd = float(all_in_cost.get("trading_fee") or 0.0) + float(all_in_cost.get("funding_cost") or 0.0)
-            slip_usd = float(all_in_cost.get("rollover_cost") or 0.0)
-            est_fees_inr = round(max(0.0, fee_usd * fx_usd_inr), 2)
-            est_slippage_inr = round(max(0.0, slip_usd * fx_usd_inr), 2)
+            eff_risk_pct = float(rs_in.get("max_risk_pct") or 1.0)
+            sized_qty = round((cap_inr * eff_risk_pct / 100.0) / abs(entry_inr - sl_inr), 6)
+            if sized_qty > 0:
+                sized_cost = estimate_market_all_in_costs(
+                    symbol=sym,
+                    direction=direction,
+                    entry_price=entry_px,
+                    exit_price=tp_px,
+                    quantity=sized_qty,
+                    market_hint=mkt_hint,
+                    holding_hours=24.0 if m_clean == "perp" else 0.0,
+                    funding_rate_8h=deriv.get("funding_rate") if m_clean == "perp" else None,
+                )
+                fee_usd = float(sized_cost.get("trading_fee") or 0.0) + float(sized_cost.get("funding_cost") or 0.0)
+                slip_usd = float(sized_cost.get("rollover_cost") or 0.0)
+                est_fees_inr = round(max(0.0, fee_usd * fx_usd_inr), 2)
+                est_slippage_inr = round(max(0.0, slip_usd * fx_usd_inr), 2)
         except (TypeError, ValueError):
             est_fees_inr = 0.0
             est_slippage_inr = 0.0

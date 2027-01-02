@@ -277,6 +277,14 @@ def enqueue_notification(
     if not force_enabled and not is_alerts_enabled():
         return {"sent": False, "queued": False, "reason": "disabled", "status": "DISABLED"}
 
+    if eff_target == "SYSTEM" and not get_chat_id("SYSTEM"):
+        return {
+            "sent": False,
+            "queued": False,
+            "reason": "system_alerts_on_demand_only",
+            "status": "ON_DEMAND_ONLY",
+        }
+
     if not get_bot_token() or not get_chat_id(eff_target):
         return {"sent": False, "queued": False, "reason": "not_configured", "status": "NOT_CONFIGURED"}
 

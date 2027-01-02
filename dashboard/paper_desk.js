@@ -697,7 +697,15 @@
         headers: _authHeaders(),
         cache: 'no-store',
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        if ((res.status === 429 || res.status === 503) && !state.desk) {
+          const eqUsd = document.getElementById('pdEquityUsd');
+          const eqInr = document.getElementById('pdEquityInr');
+          if (eqUsd) eqUsd.textContent = 'Loading…';
+          if (eqInr) eqInr.textContent = 'Loading…';
+        }
+        throw new Error(`HTTP ${res.status}`);
+      }
       state.desk = await res.json();
       _renderAll();
       _syncWsSubscriptions();
@@ -775,7 +783,10 @@
       if (!(entry > 0) || !(atr > 0)) {
         throw new Error('Live price/ATR unavailable for ' + sym + ' — enter Entry price manually or switch symbol.');
       }
-      const capInr = Number(((state.desk || {}).equity || {}).total_equity_inr || 100000);
+      const capInr = Number(((state.desk || {}).equity || {}).total_equity_inr || 0);
+      if (!(capInr > 0)) {
+        throw new Error('Loading… desk equity unavailable — retry once /api/paper/desk loads.');
+      }
       const dynRes = await fetch(`${API_BASE}/api/risk/dynamic-sl-tp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -905,7 +916,10 @@
         promptAdminKey(() => submitPaperTrade());
         throw new Error(data.detail || data.error || 'Admin authorization required');
       }
-      if (!res.ok || data.error) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+      if (!res.ok || data.error) {
+        const msg = (Array.isArray(data.reasons) && data.reasons.length) ? data.reasons.join(' | ') : (data.detail || data.error || `HTTP ${res.status}`);
+        throw new Error(msg);
+      }
       _toast(`Paper trade placed: ${p.symbol} ${p.direction} @ ${p.entry}`, false);
       toggleTicket(false);
       await refresh(false);

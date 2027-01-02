@@ -320,8 +320,19 @@ def run_all_health_monitors(
 
         w_raw = get_runtime_state("autonomous_worker:latest_status")
         if isinstance(w_raw, dict):
+            # Off-hours/weekends run hourly crypto cycles (60m cadence), so use 85m threshold
+            # instead of 45m to eliminate false alarms at :50 every hour.
+            hb_max_age_min = 85
+            try:
+                from agents.execution.market_control import is_nse_activity_window_active
+
+                nse_open, _ = is_nse_activity_window_active(now_utc)
+                hb_max_age_min = 45 if nse_open else 85
+            except Exception:
+                hb_max_age_min = 85
             out["heartbeat"] = check_daemon_heartbeat(
                 last_heartbeat_iso=w_raw.get("timestamp"),
+                max_age_minutes=hb_max_age_min,
                 dispatch_now=dispatch_now,
                 now_utc=now_utc,
             )

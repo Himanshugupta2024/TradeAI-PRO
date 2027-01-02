@@ -222,7 +222,7 @@ def normalize_market(market: str) -> str:
     m = str(market or "CRYPTO").strip().upper()
     if m in MARKET_PROFILES:
         return m
-    if m in ("NSE", "EQUITY", "STOCK", "STOCKS"):
+    if m in ("NSE", "EQUITY", "STOCK", "STOCKS", "ORDERBLOCK", "INDEX_MOVERS"):
         return "NSE_EQUITY"
     if m in ("FUTURES", "FNO", "F&O", "INDEX", "NIFTY", "BANKNIFTY"):
         return "INDEX_FUTURES"
@@ -1009,20 +1009,32 @@ def build_dynamic_sl_tp_plan(
     if actual_fill_price is not None and float(actual_fill_price) > 0:
         entry_fill_px = float(actual_fill_price)
         fill_source = "ACTUAL_FILL"
+        fill_timestamp = calculated_at
     else:
-        sim_in = simulate_realistic_fill(dir_u, entry_f, spec=spec, is_entry=True)
-        entry_fill_px = float(sim_in["fill_price"]) if float(sim_in.get("fill_price") or 0) > 0 else entry_f
+        sim_in = simulate_realistic_fill(dir_u, entry_f, spec=spec, is_entry=True, symbol=symbol)
+        entry_fill_px = float(sim_in["fill_price"]) if float(sim_in.get("fill_price") or 0) > 0 else 0.0
         fill_source = str(sim_in.get("quote_mode") or "ESTIMATED_SPREAD")
-    risk_at_fill = (entry_fill_px - sl) if dir_u == "LONG" else (sl - entry_fill_px)
-    reward_at_fill = (tp1 - entry_fill_px) if dir_u == "LONG" else (entry_fill_px - tp1)
-    rr_at_fill = round(reward_at_fill / risk_at_fill, 2) if risk_at_fill > 0 else 0.0
-    min_fill_rr = float(rules.get("min_fill_rr", 1.5))
+        fill_timestamp = str(sim_in.get("timestamp_utc") or calculated_at)
+    fill_dev_pct = (abs(entry_fill_px - entry_f) / entry_f) if (entry_f > 0 and entry_fill_px > 0) else 1.0
+    stale_fill_blocked = False
     fill_rr_blocked = False
-    if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
-        fill_rr_blocked = True
+    min_fill_rr = float(rules.get("min_fill_rr", 1.5))
+    if entry_fill_px <= 0 or fill_dev_pct > 0.02:
+        stale_fill_blocked = True
+        rr_at_fill = None
         blockers.append(
-            f"FILL_RR_BELOW_MIN: R:R at fill price {round_price(entry_fill_px, entry_f)} is {rr_at_fill:.2f} (< {min_fill_rr:.2f} minimum)."
+            f"STALE_PRICE: fill price {round_price(entry_fill_px, entry_f)} deviates {fill_dev_pct * 100.0:.2f}% "
+            f"from entry {round_price(entry_f, entry_f)} (source={fill_source}, ts={fill_timestamp})."
         )
+    else:
+        risk_at_fill = (entry_fill_px - sl) if dir_u == "LONG" else (sl - entry_fill_px)
+        reward_at_fill = (tp1 - entry_fill_px) if dir_u == "LONG" else (entry_fill_px - tp1)
+        rr_at_fill = round(reward_at_fill / risk_at_fill, 2) if risk_at_fill > 0 else 0.0
+        if bool(rules.get("enforce_fill_rr_gate", True)) and rr_at_fill + 1e-9 < min_fill_rr:
+            fill_rr_blocked = True
+            blockers.append(
+                f"FILL_RR_BELOW_MIN: R:R at fill price {round_price(entry_fill_px, entry_f)} is {rr_at_fill:.2f} (< {min_fill_rr:.2f} minimum)."
+            )
 
     fx_used: Optional[float] = None
     fx_source = "UNAVAILABLE"
@@ -1258,7 +1270,9 @@ def build_dynamic_sl_tp_plan(
     elif blockers or rr1 + 1e-9 < req_min_rr:
         verdict = "NO_TRADE"
         signal_decision = "NO_TRADE"
-        if tf_15m_blocked:
+        if stale_fill_blocked:
+            block_reason = "STALE_PRICE"
+        elif tf_15m_blocked:
             block_reason = "TIMEFRAME_15M_DISABLED"
         elif futures_only_blocked:
             block_reason = "FUTURES_ONLY"
@@ -1288,7 +1302,7 @@ def build_dynamic_sl_tp_plan(
             block_reason = "NET_RR_BELOW_MIN"
         else:
             block_reason = "GUARDRAIL_BLOCK"
-        invalidation_reason = blockers[0] if blockers else block_reason
+        invalidation_reason = " | ".join(dict.fromkeys(blockers)) if blockers else block_reason
     elif entry_extended:
         verdict = "NO_TRADE"
         block_reason = "WAIT_FOR_PULLBACK"
@@ -1308,7 +1322,7 @@ def build_dynamic_sl_tp_plan(
     elif verdict == "NO_TRADE" and signal_decision in ("WAIT_FOR_PULLBACK", "WAIT_FOR_RETEST", "INVALID_TRADE_PLAN", "SL_HIT", "EXPIRED"):
         explanation = f"{signal_decision}: {invalidation_reason}"
     elif verdict == "NO_TRADE" and blockers:
-        explanation = f"NO_TRADE ({block_reason}): {blockers[0]}"
+        explanation = f"NO_TRADE ({block_reason}): {' | '.join(dict.fromkeys(blockers))}"
     else:
         explanation = f"{dir_u} {symbol} validated on {mkt} ({mode_u}): SL {sl} ({sl_basis}), TP1 {tp1} ({rr1:.2f}R gross / {net_rr1:.2f}R net), quality {quality['score']}/100 ({quality['label']})."
 
@@ -1335,6 +1349,7 @@ def build_dynamic_sl_tp_plan(
         "entry": round_price(entry_f, entry_f),
         "entry_fill_price": round_price(entry_fill_px, entry_f),
         "entry_fill_source": fill_source,
+        "entry_fill_timestamp": fill_timestamp,
         "entry_extension_atr": entry_ext_atr,
         "trade_eligibility": trade_eligibility,
         "futures_only": futures_only_blocked,

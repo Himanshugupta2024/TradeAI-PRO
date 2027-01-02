@@ -146,8 +146,10 @@ def test_normalize_price_to_tick_directions():
     assert normalize_price_to_tick("DOGEUSDT", 0.071231, "CEIL") == 0.07124
 
 
-def test_short_paper_trade_geometry_and_raw_preservation():
+def test_short_paper_trade_geometry_and_raw_preservation(monkeypatch):
     """Verify PaperTradingEngine validates SHORT geometry and preserves raw vs final values."""
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     engine = PaperTradingEngine(initial_capital=500000.0)
     engine.trades = []
     engine._cooldowns.clear()

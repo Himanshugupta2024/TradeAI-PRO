@@ -26,6 +26,8 @@ def _isolated(monkeypatch):
     monkeypatch.setattr("db.runtime_state.get_runtime_state", lambda k, default=None: mem.get(k, default))
     monkeypatch.setattr("db.runtime_state.set_runtime_state", lambda k, v: mem.__setitem__(k, v))
     monkeypatch.setattr(tg, "send_lifecycle_event_batch", lambda *a, **kw: 0)
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     yield mem
 
 

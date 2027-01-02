@@ -97,7 +97,9 @@ def test_long_nse_exact_decimal_sizing_and_structure():
     assert plan_net_veto["block_reason"] in ("FILL_RR_BELOW_MIN", "NET_RR_BELOW_MIN")
 
 
-def test_news_event_blackout_and_reduced_risk_never_widens_sl():
+def test_news_event_blackout_and_reduced_risk_never_widens_sl(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     base = build_dynamic_sl_tp_plan(
         market="CRYPTO", symbol="BTCUSDT", direction="LONG", entry=50000.0,
         atr_override=500.0, mode="ATR_ONLY", regime_override="TRENDING", fx_rate_to_inr=85.0,
@@ -123,7 +125,9 @@ def test_news_event_blackout_and_reduced_risk_never_widens_sl():
 def test_lifecycle_idempotent_duplicate_events_and_golden_fixture(monkeypatch):
     import json
     from pathlib import Path
+    from agents.execution import dynamic_sl_tp as _dsl
 
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda _k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda _k, _v: None)
@@ -150,7 +154,9 @@ def test_lifecycle_idempotent_duplicate_events_and_golden_fixture(monkeypatch):
             assert nudged is case["expected_nudged"]
 
 
-def test_tiny_ob_noise_floor_prevents_absurd_rr():
+def test_tiny_ob_noise_floor_prevents_absurd_rr(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     plan = build_dynamic_sl_tp_plan(
         market="CRYPTO",
         symbol="BTCUSDT",
@@ -194,7 +200,9 @@ def test_round_number_anti_stop_hunt_nudge():
     assert nudged_s > 2000.0
 
 
-def test_crypto_leverage_liquidation_veto():
+def test_crypto_leverage_liquidation_veto(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     plan = build_dynamic_sl_tp_plan(
         market="CRYPTO",
         symbol="BTCUSDT",
@@ -210,7 +218,9 @@ def test_crypto_leverage_liquidation_veto():
     assert plan["block_reason"] == "LIQUIDATION_PROXIMITY_FAIL"
 
 
-def test_crypto_india_vda_post_tax_breakeven_and_fx_guard():
+def test_crypto_india_vda_post_tax_breakeven_and_fx_guard(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     plan = build_dynamic_sl_tp_plan(
         market="CRYPTO",
         symbol="BTCUSDT",
@@ -260,6 +270,8 @@ def test_trailing_sl_uses_true_entry_and_ema20_mode(monkeypatch):
 
 
 def test_signal_lifecycle_50pct_scale_out_blended_points(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda _k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda _k, _v: None)
@@ -289,7 +301,9 @@ def test_signal_lifecycle_50pct_scale_out_blended_points(monkeypatch):
     assert al["points_booked"] == pytest.approx(4.1, abs=0.001)
 
 
-def test_dynamic_sl_tp_api_endpoint_no_store():
+def test_dynamic_sl_tp_api_endpoint_no_store(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     client = TestClient(app)
     resp = client.post("/api/risk/dynamic-sl-tp", json={
         "symbol": "BTCUSDT",
@@ -312,7 +326,9 @@ def test_dynamic_sl_tp_api_endpoint_no_store():
     assert body["tp1"] < body["tp2"] < body["tp3"]
 
 
-def test_stop_too_tight_for_fees_and_true_be_offset():
+def test_stop_too_tight_for_fees_and_true_be_offset(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     # BTC at 50,000 with tiny 15m OB stop (0.16% = 80 pts): legacy fee-floor blocks with STOP_TOO_TIGHT_FOR_FEES
     plan = build_dynamic_sl_tp_plan(
         market="CRYPTO",
@@ -335,6 +351,8 @@ def test_stop_too_tight_for_fees_and_true_be_offset():
 
 
 def test_signal_lifecycle_auto_true_be_offset_from_profile(monkeypatch):
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     reset_lifecycle_memory()
     monkeypatch.setattr("agents.execution.signal_lifecycle.get_runtime_state", lambda _k: None)
     monkeypatch.setattr("agents.execution.signal_lifecycle.set_runtime_state", lambda _k, _v: None)

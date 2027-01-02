@@ -124,12 +124,14 @@ def test_session_gate_boundary_conditions():
     assert reason == "NSE_POST_MARKET"
 
 
-def test_eod_squareoff_equities_closed_crypto_exempt():
+def test_eod_squareoff_equities_closed_crypto_exempt(monkeypatch):
     """
     Verify that check_eod_squareoff at 15:15 IST squares off all open intraday equities
     while exempting crypto pairs.
     """
     from agents.execution.paper_trading import PaperTradingEngine
+    from agents.execution import dynamic_sl_tp as _dsl
+    monkeypatch.setattr(_dsl, "_CHART_EDGE_CFG", {"min_sample_for_veto": 30, "buckets": {}})
     import tempfile
     import os
     import uuid

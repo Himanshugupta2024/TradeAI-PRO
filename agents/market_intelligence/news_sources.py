@@ -65,7 +65,7 @@ PUBLIC_RSS_SOURCES: Tuple[Dict[str, Any], ...] = (
         "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
         "category": "CENTRAL_BANK",
         "reliability": 0.98,
-        "markets": ("FOREX", "COMMODITY", "CRYPTO", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS"),
+        "markets": ("FOREX", "COMMODITY", "CRYPTO", "GLOBAL", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS"),
     },
     {
         "name": "RBI Press Releases",
@@ -79,14 +79,28 @@ PUBLIC_RSS_SOURCES: Tuple[Dict[str, Any], ...] = (
         "url": "https://www.ecb.europa.eu/rss/press.html",
         "category": "CENTRAL_BANK",
         "reliability": 0.97,
-        "markets": ("FOREX",),
+        "markets": ("FOREX", "GLOBAL"),
     },
     {
         "name": "Bank of England News",
         "url": "https://www.bankofengland.co.uk/rss/news",
         "category": "CENTRAL_BANK",
         "reliability": 0.96,
-        "markets": ("FOREX",),
+        "markets": ("FOREX", "GLOBAL"),
+    },
+    {
+        "name": "FXStreet News",
+        "url": "https://www.fxstreet.com/rss/news",
+        "category": "FOREX_NEWS",
+        "reliability": 0.86,
+        "markets": ("FOREX", "GLOBAL"),
+    },
+    {
+        "name": "Yahoo Finance S&P 500",
+        "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC&region=US&lang=en-US",
+        "category": "GLOBAL_MACRO",
+        "reliability": 0.85,
+        "markets": ("GLOBAL",),
     },
     {
         "name": "Cointelegraph RSS",
@@ -127,6 +141,20 @@ PUBLIC_RSS_SOURCES: Tuple[Dict[str, Any], ...] = (
     {
         "name": "Yahoo Finance Gold",
         "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=GC=F&region=US&lang=en-US",
+        "category": "COMMODITY_NEWS",
+        "reliability": 0.84,
+        "markets": ("COMMODITY",),
+    },
+    {
+        "name": "Yahoo Finance WTI Crude",
+        "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=CL=F&region=US&lang=en-US",
+        "category": "COMMODITY_NEWS",
+        "reliability": 0.85,
+        "markets": ("COMMODITY", "GLOBAL"),
+    },
+    {
+        "name": "Yahoo Finance Silver",
+        "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SI=F&region=US&lang=en-US",
         "category": "COMMODITY_NEWS",
         "reliability": 0.84,
         "markets": ("COMMODITY",),
@@ -219,17 +247,28 @@ def fetch_public_rss_news(
     # Keep BTC-specific Yahoo feed off non-BTC crypto symbols (e.g. ETHUSDT, SOLUSDT, DOGEUSDT)
     if mkt_u == "CRYPTO" and sym_u and not sym_u.startswith("BTC"):
         sources = [s for s in sources if s["name"] != "Yahoo Finance BTC"]
-    if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") or sym_u:
+    _MARKET_GNEWS_QUERIES = {
+        "GLOBAL": ("S&P 500 Nasdaq Federal Reserve markets when:3d", "US", "US:en"),
+        "FOREX": ("EUR USD forex DXY dollar central bank when:3d", "US", "US:en"),
+        "COMMODITY": ("gold crude oil OPEC silver copper natural gas when:3d", "US", "US:en"),
+        "CRYPTO": ("Bitcoin Ethereum crypto ETF when:2d", "US", "US:en"),
+    }
+    if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") or sym_u or mkt_u in _MARKET_GNEWS_QUERIES:
         clean_hint = _GOOGLE_QUERY_HINTS.get(sym_u)
         if clean_hint:
             query = f"{clean_hint} when:7d"
+            gl, ceid = ("IN", "IN:en") if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") else ("US", "US:en")
         elif mkt_u in ("NSE_EQUITY", "ORDERBLOCK", "FNO") and sym_u:
             query = f"{sym_u.replace('.NS', '')} NSE stock India when:7d"
+            gl, ceid = "IN", "IN:en"
         elif sym_u:
             query = f"{sym_u} market news when:7d"
+            gl, ceid = ("IN", "IN:en") if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") else ("US", "US:en")
+        elif mkt_u in _MARKET_GNEWS_QUERIES:
+            query, gl, ceid = _MARKET_GNEWS_QUERIES[mkt_u]
         else:
             query = "RBI NIFTY India markets when:7d"
-        gl, ceid = ("IN", "IN:en") if mkt_u in ("NSE_EQUITY", "INDEX_FUTURES", "ORDERBLOCK", "FNO", "INDEX_MOVERS") else ("US", "US:en")
+            gl, ceid = "IN", "IN:en"
         sources.append({
             "name": "Google News RSS",
             "url": f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-{gl}&gl={gl}&ceid={ceid}",

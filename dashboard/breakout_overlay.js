@@ -1136,23 +1136,44 @@
       }
       const risk = Math.max(Math.abs(entry - sl), entry * 0.0025);
       sl = dir === 'LONG' ? entry - risk : entry + risk;
-      const tp1 = dir === 'LONG' ? entry + risk * 1.5 : Math.max(0.000001, entry - risk * 1.5);
-      const tp2 = dir === 'LONG' ? entry + risk * 2.0 : Math.max(0.000001, entry - risk * 2.0);
-      const tp3 = dir === 'LONG' ? entry + risk * 3.0 : Math.max(0.000001, entry - risk * 3.0);
+      // Same opposing-level front-run check used by TRENDLINE_BREAKOUT (never place TP1 past resistance/support)
+      const refLevels = detectKeyLevels(evalOhlc, opts.srLookback || 4);
+      const refFrBuf = Math.max(atr * prof.frontRunAtr, entry * 0.001);
+      const refOppArr = dir === 'LONG'
+        ? refLevels.filter((x) => x.kind === 'RES').map((x) => x.price - refFrBuf).filter((p) => p > entry).sort((a, b) => a - b)
+        : refLevels.filter((x) => x.kind === 'SUP').map((x) => x.price + refFrBuf).filter((p) => p > 0 && p < entry).sort((a, b) => b - a);
+      const refNearestOpp = refOppArr.length ? refOppArr[0] : null;
+      const refMaxTp1Dist = Math.max(risk * minRr, atr * prof.maxTp1Atr);
+      let oppBlockedReason = null;
+      let tp1;
+      if (refNearestOpp != null && Math.abs(refNearestOpp - entry) / risk < minRr - 1e-6) {
+        oppBlockedReason = `OPPOSING_LEVEL_TOO_CLOSE (${(Math.abs(refNearestOpp - entry) / risk).toFixed(2)}R < ${minRr}R)`;
+        tp1 = refNearestOpp;
+      } else if (refNearestOpp != null && Math.abs(refNearestOpp - entry) <= refMaxTp1Dist) {
+        tp1 = refNearestOpp;
+      } else {
+        tp1 = dir === 'LONG' ? entry + risk * 1.5 : Math.max(0.000001, entry - risk * 1.5);
+      }
+      const refRr1 = Number((Math.abs(tp1 - entry) / risk).toFixed(2));
+      const tp2 = dir === 'LONG' ? entry + risk * Math.max(2.0, refRr1 + 0.5) : Math.max(0.000001, entry - risk * Math.max(2.0, refRr1 + 0.5));
+      const tp3 = dir === 'LONG' ? entry + risk * Math.max(3.0, Math.abs(tp2 - entry) / risk + 1.0) : Math.max(0.000001, entry - risk * Math.max(3.0, Math.abs(tp2 - entry) / risk + 1.0));
       const refBox = {
         direction: dir, entry, sl, tp1, tp2, tp3,
         entryZoneLow: entry - risk * 0.14, entryZoneHigh: entry + risk * 0.14,
-        rr1: 1.5, rr2: 2.0, rr3: 3.0,
+        rr1: refRr1,
+        rr2: Number((Math.abs(tp2 - entry) / risk).toFixed(2)),
+        rr3: Number((Math.abs(tp3 - entry) / risk).toFixed(2)),
+        frontRunLevel: refNearestOpp != null ? Number((dir === 'LONG' ? refNearestOpp + refFrBuf : refNearestOpp - refFrBuf).toFixed(_pxDec(entry))) : null,
         atr, source: 'REF_PLAN', sourceTf: tfStr, symbol: sym,
         slBasis, structuralRef: slBasis,
         slPct: entry > 0 ? Number(((risk / entry) * 100).toFixed(2)) : null,
         slAtr: atr > 0 ? Number((risk / atr).toFixed(2)) : null,
         atrBuffer: Number((atr * prof.slAtrBuf).toFixed(6)),
-        invalidationReason: dir === 'LONG' ? `Price <= SL ${fmtPrice(sl)} invalidates ref level` : `Price >= SL ${fmtPrice(sl)} invalidates ref level`,
+        invalidationReason: oppBlockedReason || (dir === 'LONG' ? `Price <= SL ${fmtPrice(sl)} invalidates ref level` : `Price >= SL ${fmtPrice(sl)} invalidates ref level`),
         calculatedAt, lastCandleTs, trailMode,
-        isReference: true, valid: false, status: 'REF_ONLY', signalDecision: 'NO_TRADE',
-        blockReason: 'NO_BREAKOUT (reference levels only)',
-        quality: { passed: false, status: 'NO_BREAKOUT', regime: classifyRegime(ohlc, opts.fullCloses), checks: [], blockers: ['No confirmed breakout yet'] },
+        isReference: true, valid: false, status: oppBlockedReason ? 'NO_TRADE' : 'REF_ONLY', signalDecision: 'NO_TRADE',
+        blockReason: oppBlockedReason || 'NO_BREAKOUT (reference levels only)',
+        quality: { passed: false, status: oppBlockedReason ? 'FILTER_BLOCKED' : 'NO_BREAKOUT', regime: classifyRegime(ohlc, opts.fullCloses), checks: [], blockers: oppBlockedReason ? [oppBlockedReason] : ['No confirmed breakout yet'] },
       };
       const rGeo = validateTradePlanGeometry(refBox, currentPrice, { symbol: sym, tf: tfStr, lastCandleTs });
       refBox.geometry = rGeo;

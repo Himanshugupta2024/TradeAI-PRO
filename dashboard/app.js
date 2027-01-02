@@ -8611,7 +8611,7 @@ async function takePaperTrade(symbol, direction, entry, stopLoss, target, atr, s
 
 
 
-            const reason = data.error || (data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `HTTP ${res.status}`);
+            const reason = (Array.isArray(data.reasons) && data.reasons.length) ? data.reasons.join(' | ') : (data.error || (data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `HTTP ${res.status}`));
 
 
 
